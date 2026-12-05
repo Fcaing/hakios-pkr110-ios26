@@ -8,3 +8,4 @@
 # program is not in the image fails on its own and the rest still run.
 /annibale/bin/annsh &
 /annibale/bin/trollstorehelper watch &
+/annibale/bin/accel26-service &

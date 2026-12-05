@@ -418,6 +418,14 @@ SYSCTL_PROC(_kern_annibale, OID_AUTO, als_lux, CTLTYPE_INT | CTLFLAG_RW | CTLFLA
     NULL, 0, sysctl_als_lux, "I", "ambient light sensor illuminance in lux");
 SYSCTL_PROC(_kern_annibale, OID_AUTO, prox_near, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     NULL, 0, sysctl_prox_near, "I", "proximity sensor state (0 = far, 1 = near)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, accel_x, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &ssc_accel_milli[0], 0, "ADSP SSC accelerometer X in mm/s^2");
+SYSCTL_INT(_kern_annibale, OID_AUTO, accel_y, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &ssc_accel_milli[1], 0, "ADSP SSC accelerometer Y in mm/s^2");
+SYSCTL_INT(_kern_annibale, OID_AUTO, accel_z, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &ssc_accel_milli[2], 0, "ADSP SSC accelerometer Z in mm/s^2");
+SYSCTL_UINT(_kern_annibale, OID_AUTO, accel_count, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &ssc_accel_count, 0, "ADSP SSC accelerometer sample count");
 
 /* ---- /dev/annibale-sensors character device ------------------------------------------------- */
 

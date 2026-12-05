@@ -349,12 +349,13 @@ cam_native_sensor_power(bool up)
 				ok = (reg_rd(tlmm_base, GPIO_WIDE_VANA * 0x1000u + 4u) & 2u) ==
 				    (power[i].value != 0 ? 2u : 0);
 			} else {
-				ok = annibale_rpmh_regulator("ldom3", 2800u, power[i].value != 0, ANNIBALE_RPMH_MODE_NONE);
+				ok = annibale_rpmh_regulator("ldom4", 2800u, power[i].value != 0, ANNIBALE_RPMH_MODE_NONE);
 			}
 			break;
 		case 2:
-			ok = power[i].value == 0 || power[i].value == (back ? 1u : 1200000u);
-			ok = ok && annibale_rpmh_regulator(back ? "ldoi1" : "ldom1", back ? 1152u : 1200u,
+			ok = power[i].value == 0 ||
+			    (back ? power[i].value == 1u : (power[i].value == 1050000u || power[i].value == 1200000u));
+			ok = ok && annibale_rpmh_regulator(back ? "ldoi1" : "ldom1", back ? 1152u : 1050u,
 			    power[i].value != 0,
 			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
 			break;
@@ -415,7 +416,8 @@ static bool
 cam_native_apply_exposure_regs(bool force)
 {
 	if (cam_native_exposure_lines == 0 || cam_native_gain == 0 ||
-	    (!cam_native_is_ov20b_m4(cam_profile) && !cam_native_is_ovx8000_m24(cam_profile))) {
+	    (!cam_native_is_ov20b_m4(cam_profile) && !cam_native_is_imx471_m1(cam_profile) &&
+	     !cam_native_is_ovx8000_m24(cam_profile))) {
 		return true;
 	}
 	uint32_t fll = cam_native_frame_lines;
@@ -424,6 +426,40 @@ cam_native_apply_exposure_regs(bool force)
 	if (!force && fll == cam_native_applied_frame_lines &&
 	    lines == cam_native_applied_exposure_lines &&
 	    gain == cam_native_applied_gain) {
+		return true;
+	}
+	if (cam_native_is_imx471_m1(cam_profile)) {
+		uint32_t g = MIN(MAX(gain, IMX471_M1_GAIN_UNITY), IMX471_M1_GAIN_MAX);
+		uint32_t gain_code = 1024u - (262144u / g);
+		if (gain_code > 960u) {
+			gain_code = 960u;
+		}
+		const struct {
+			uint16_t reg;
+			uint8_t val;
+		} imx_ops[] = {
+			{ 0x0104u, 0x01u },
+			{ 0x0340u, (uint8_t)((fll >> 8) & 0xffu) },
+			{ 0x0341u, (uint8_t)(fll & 0xffu) },
+			{ 0x0202u, (uint8_t)((lines >> 8) & 0xffu) },
+			{ 0x0203u, (uint8_t)(lines & 0xffu) },
+			{ 0x0204u, (uint8_t)((gain_code >> 8) & 0x03u) },
+			{ 0x0205u, (uint8_t)(gain_code & 0xffu) },
+			{ 0x0104u, 0x00u },
+		};
+		for (size_t k = 0; k < sizeof(imx_ops) / sizeof(imx_ops[0]); k++) {
+			if (!od_i2c_write_bytes(GPIO_SE9_I2C_SDA, GPIO_SE9_I2C_SCL, front_slave_addr,
+			    (uint8_t)(imx_ops[k].reg >> 8), (uint8_t)imx_ops[k].reg,
+			    imx_ops[k].val, 3u)) {
+				say("sensor %u exposure register %#x failed\n",
+				    cam_profile->sensor, imx_ops[k].reg);
+				return false;
+			}
+			cam_native_exp_writes++;
+		}
+		cam_native_applied_frame_lines = fll;
+		cam_native_applied_exposure_lines = lines;
+		cam_native_applied_gain = gain;
 		return true;
 	}
 	/* OV20B40 0x3500..0x3502 stores integration lines in Q4 fixed-point ([3:0] fractional). */
@@ -618,6 +654,9 @@ cam_native_register_table(uint32_t table, uint32_t count)
 	}
 	const struct annibale_camera_register *entries = cam_profile_registers(table);
 	for (uint32_t i = 0; i < count; i++) {
+		if (entries[i].operation == 0xffu) {
+			continue;
+		}
 		bool ok = cam_profile->sensor == 1u ?
 		    wide_bus_write(wide_slave_addr, (uint8_t)(entries[i].address >> 8),
 		    (uint8_t)entries[i].address, (uint8_t)entries[i].value, 3u) :

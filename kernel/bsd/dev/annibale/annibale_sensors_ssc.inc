@@ -59,7 +59,7 @@ static bool ssc_need_suid_lookup, ssc_als_sub_pending, ssc_prox_sub_pending, ssc
 static uint16_t ssc_txn_id;
 static struct ssc_suid ssc_als_suid, ssc_prox_suid, ssc_accel_suid;
 static uint32_t ssc_resp_logs, ssc_als_logs, ssc_prox_logs, ssc_ind_count, ssc_rx_diag_logs;
-static uint32_t ssc_cfg_logs, ssc_accel_count;
+static uint32_t ssc_cfg_logs, ssc_accel_count, ssc_lookup_ticks, ssc_lookup_attempts;
 static int32_t ssc_accel_milli[3];   /* latest accel sample, milli m/s^2 in the sensor frame */
 static uint64_t ssc_accel_ts;
 
@@ -431,7 +431,7 @@ ssc_handle_suid_event(const uint8_t *buf, size_t len)
 	/* Record discovered SUIDs under sensors_lck; actual QRTR send runs in sensors_ssc_tick()
 	 * outside qrtr_calling to avoid self-deadlock if glink_take_their_intent() polls RX. */
 	lck_mtx_lock(&sensors_lck);
-	if (strcmp(dtype, "ambient_light") == 0 && !ssc_als_suid.valid) {
+	if ((strcmp(dtype, "ambient_light") == 0 || strcmp(dtype, "ambient_light_rear") == 0) && !ssc_als_suid.valid) {
 		ssc_als_suid = first;
 		ssc_als_sub_pending = true;
 	} else if (strcmp(dtype, "proximity") == 0 && !ssc_prox_suid.valid) {
@@ -736,6 +736,7 @@ ssc_qrtr_server(void *context __unused, bool arrived, uint32_t service, uint32_t
 	ssc_srv_port = port;
 	ssc_srv_up = true;
 	ssc_need_suid_lookup = true;
+	ssc_lookup_attempts = 0;
 	lck_mtx_unlock(&sensors_lck);
 	say("sensors-ssc: SNS_CLIENT online at node %u port %u\n", node, port);
 }
@@ -743,7 +744,7 @@ ssc_qrtr_server(void *context __unused, bool arrived, uint32_t service, uint32_t
 static void
 sensors_ssc_tick(void)
 {
-	bool up, do_lookup, do_als, do_prox, do_accel;
+	bool up, do_lookup, need_als, need_prox, need_accel, do_als, do_prox, do_accel;
 	struct ssc_suid als_suid, prox_suid, accel_suid;
 
 	if (ssc_port == NULL) {
@@ -757,8 +758,16 @@ sensors_ssc_tick(void)
 	}
 
 	lck_mtx_lock(&sensors_lck);
-	do_lookup = ssc_srv_up && ssc_need_suid_lookup;
-	ssc_need_suid_lookup = false;
+	ssc_lookup_ticks++;
+	need_als = !ssc_als_suid.valid;
+	need_prox = !ssc_prox_suid.valid;
+	need_accel = !ssc_accel_suid.valid;
+	do_lookup = ssc_srv_up && (ssc_need_suid_lookup ||
+	    ((need_als || need_prox || need_accel) && ssc_lookup_attempts < 36u && (ssc_lookup_ticks % 20u) == 0u));
+	if (do_lookup) {
+		ssc_need_suid_lookup = false;
+		ssc_lookup_attempts++;
+	}
 	do_als = ssc_srv_up && ssc_als_sub_pending && ssc_als_suid.valid;
 	ssc_als_sub_pending = false;
 	als_suid = ssc_als_suid;
@@ -771,10 +780,19 @@ sensors_ssc_tick(void)
 	lck_mtx_unlock(&sensors_lck);
 
 	if (do_lookup) {
-		ssc_send_suid_lookup("ambient_light");
-		ssc_send_suid_lookup("proximity");
-		ssc_send_suid_lookup("registry");
-		ssc_send_suid_lookup("accel");
+		if (need_als) {
+			ssc_send_suid_lookup("ambient_light");
+			ssc_send_suid_lookup("ambient_light_rear");
+		}
+		if (need_prox) {
+			ssc_send_suid_lookup("proximity");
+		}
+		if (ssc_lookup_attempts == 1u) {
+			ssc_send_suid_lookup("registry");
+		}
+		if (need_accel) {
+			ssc_send_suid_lookup("accel");
+		}
 	}
 	if (do_als) {
 		int err = ssc_send_pb(als_suid.low, als_suid.high, SNS_STD_SENSOR_MSGID_ON_CHANGE, NULL, 0);

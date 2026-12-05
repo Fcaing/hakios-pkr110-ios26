@@ -221,11 +221,11 @@ struct cam_vrm_rail {
 
 static const struct cam_vrm_rail cam_vrm_rails[] = {
 	{ "bobb2",  3296u, ANNIBALE_RPMH_MODE_AUTO, false }, /* pm_humu_bob2: rear camera BOB parent */
-	{ "ldom1",  1200u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm8010m_l1: front OV20B DVDD (1.056..1.200 V) */
+	{ "ldom1",  1050u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm8010m_l1: PKR110 front IMX471 DVDD (1.05 V) */
 	{ "ldoi1",  1152u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_v8i_l1: rear wide OV50E DVDD (1.152 V) */
 	{ "ldom5",  1800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l5: front OV20B DOVDD (1.8 V, no mode reg) */
 	{ "ldob10", 1800u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_humu_l10: rear wide OV50E DOVDD (1.8 V) */
-	{ "ldom3",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l3: front OV20B AVDD (2.8 V, no mode reg) */
+	{ "ldom4",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l4: PKR110 front IMX471 AVDD (2.8 V, no mode reg) */
 	{ "ldob8",  3104u, ANNIBALE_RPMH_MODE_HPM,  true  }, /* pm_humu_l8: rear wide VCM AF (3.104 V, enabled only by back sensor sequence) */
 };
 
@@ -397,7 +397,7 @@ cam_mux_front_se9_od(void)
 	}
 }
 
-/* Read-only SPMI v7 observer snapshot for PM8010M L1M (0xC40), L3M (0xC42), L5M (0xC44). */
+/* Read-only SPMI v7 observer snapshot for PM8010M L1M (0xC40), L4M (0xC43), L5M (0xC44). */
 static void
 cam_spmi_front_ldo_probe(const char *tag)
 {
@@ -416,7 +416,7 @@ cam_spmi_front_ldo_probe(const char *tag)
 	    (reg_rd(cam_spmi_core, 0u) & 0xf0000000u) != 0x70000000u) {
 		return;
 	}
-	static const uint16_t ppids[3] = { 0x0c40u, 0x0c42u, 0x0c44u };
+	static const uint16_t ppids[3] = { 0x0c40u, 0x0c43u, 0x0c44u };
 	uint32_t max_apid = reg_rd(cam_spmi_core, 4u) & 0x7ffu;
 	if (max_apid > 0x400u) {
 		max_apid = 0x400u;
@@ -871,9 +871,9 @@ cci0_apply_exposure(uint32_t exp_lines, uint32_t gain)
 #define WIDE_SENSOR_ID_REG            0x300au
 #define WIDE_SENSOR_ID_EXPECTED       0x5650u
 #define WIDE_SENSOR_ID_MASK           0x0000ffffu
-#define FRONT_SENSOR_ID_REG           0x300bu
-#define FRONT_SENSOR_ID_EXPECTED      0x2042u
-#define FRONT_SENSOR_ID_MASK          0xffffffffu
+#define FRONT_SENSOR_ID_REG           0x0016u
+#define FRONT_SENSOR_ID_EXPECTED      0x0471u
+#define FRONT_SENSOR_ID_MASK          0x0000ffffu
 
 static bool
 sensor_id_matches(uint16_t raw, uint16_t expected, uint32_t mask)

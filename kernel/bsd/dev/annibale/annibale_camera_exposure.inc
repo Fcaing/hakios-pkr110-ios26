@@ -24,6 +24,15 @@
 #define OV20B_M4_GAIN_MAX       4088u
 #define OV20B_M4_BLACK_10BIT    64u
 
+#define IMX471_M1_FLL_MIN       4304u
+#define IMX471_M1_FLL_MAX       8608u
+#define IMX471_M1_MARGIN        18u
+#define IMX471_M1_LINE_NS       8000u
+#define IMX471_M1_GAIN_UNITY    256u
+#define IMX471_M1_GAIN_DEFAULT  512u
+#define IMX471_M1_GAIN_MAX      4096u
+#define IMX471_M1_BLACK_10BIT   64u
+
 #define OVX8000_M24_FLL_MIN     6250u
 #define OVX8000_M24_FLL_MAX     12500u
 #define OVX8000_M24_MARGIN      32u
@@ -60,6 +69,13 @@ cam_native_is_ov20b_m4(const struct annibale_camera_profile *p)
 {
 	return p != NULL && p->sensor == 2u && p->mode == 4u &&
 	       p->width == 2592u && p->height == 1458u;
+}
+
+static bool
+cam_native_is_imx471_m1(const struct annibale_camera_profile *p)
+{
+	return p != NULL && p->sensor == 2u && p->mode == 4u &&
+	       p->width == 2304u && p->height == 1728u;
 }
 
 static bool
@@ -109,6 +125,10 @@ cam_native_exposure_defaults(const struct annibale_camera_profile *p)
 		cam_native_frame_lines = OV20B_M4_FLL_MIN;
 		cam_native_exposure_lines = OV20B_M4_FLL_MIN - OV20B_M4_MARGIN;
 		cam_native_gain = OV20B_M4_GAIN_DEFAULT;
+	} else if (cam_native_is_imx471_m1(p)) {
+		cam_native_frame_lines = IMX471_M1_FLL_MIN;
+		cam_native_exposure_lines = IMX471_M1_FLL_MIN - IMX471_M1_MARGIN;
+		cam_native_gain = IMX471_M1_GAIN_DEFAULT;
 	} else if (cam_native_is_ovx8000_m24(p)) {
 		cam_native_frame_lines = OVX8000_M24_FLL_MIN;
 		cam_native_exposure_lines = OVX8000_M24_FLL_MIN - OVX8000_M24_MARGIN;
@@ -133,6 +153,15 @@ cam_native_exposure_set(const struct annibale_camera_profile *p,
 		cam_native_frame_lines = fll;
 		cam_native_exposure_lines = MIN(MAX(lines, 4u), max_lines);
 		cam_native_gain = MIN(MAX(gain, OV20B_M4_GAIN_UNITY), OV20B_M4_GAIN_MAX);
+		return true;
+	}
+	if (cam_native_is_imx471_m1(p)) {
+		uint32_t fll = frame_lines >= IMX471_M1_FLL_MIN ?
+		    MIN(frame_lines, IMX471_M1_FLL_MAX) : IMX471_M1_FLL_MIN;
+		uint32_t max_lines = fll - IMX471_M1_MARGIN;
+		cam_native_frame_lines = fll;
+		cam_native_exposure_lines = MIN(MAX(lines, 4u), max_lines);
+		cam_native_gain = MIN(MAX(gain, IMX471_M1_GAIN_UNITY), IMX471_M1_GAIN_MAX);
 		return true;
 	}
 	if (cam_native_is_ovx8000_m24(p)) {
@@ -178,6 +207,17 @@ cam_native_frame_exposure(const struct annibale_camera_profile *p,
 		f->frame_lines_min = OV20B_M4_FLL_MIN;
 		f->frame_lines_max = OV20B_M4_FLL_MAX;
 		f->margin = OV20B_M4_MARGIN;
+	} else if (cam_native_is_imx471_m1(p)) {
+		f->black = IMX471_M1_BLACK_10BIT;
+		f->exposure_lines = lines;
+		f->line_ns = IMX471_M1_LINE_NS;
+		f->gain = gain;
+		f->gain_unity = IMX471_M1_GAIN_UNITY;
+		f->gain_max = IMX471_M1_GAIN_MAX;
+		f->frame_lines = frame_lines;
+		f->frame_lines_min = IMX471_M1_FLL_MIN;
+		f->frame_lines_max = IMX471_M1_FLL_MAX;
+		f->margin = IMX471_M1_MARGIN;
 	} else if (cam_native_is_ovx8000_m24(p)) {
 		f->black = OVX8000_M24_BLACK_10BIT;
 		f->exposure_lines = lines;

@@ -105,6 +105,40 @@ static vm_offset_t arb_core, arb_cnfg, arb_obsrvr;
 #define BATTMGR_TYPE_NOTIFY     2u
 #define BATTMGR_OP_BAT_INFO     0x0001u         /* also MCA_READ when size == 276 */
 #define BATTMGR_OP_CHG_CTRL     0x0002u         /* also MCA_WRITE when size == 276 */
+#define BATTMGR_OP_REQUEST_NOTIF 0x0004u        /* standard qcom_battmgr notification subscribe */
+#define BATTMGR_OP_BAT_PROP_GET 0x0030u         /* standard qcom_battmgr battery property get */
+#define BATTMGR_OP_BAT_PROP_SET 0x0031u         /* standard qcom_battmgr battery property set */
+#define BATTMGR_OP_USB_PROP_GET 0x0032u         /* standard qcom_battmgr USB property get */
+#define BATTMGR_OP_USB_PROP_SET 0x0033u         /* standard qcom_battmgr USB property set */
+
+#define QB_USB_COUNT            8u
+#define QB_BAT_COUNT            12u
+#define QB_USB_ONLINE           0u
+#define QB_USB_VOLT_NOW         1u
+#define QB_USB_VOLT_MAX         2u
+#define QB_USB_CURR_NOW         3u
+#define QB_USB_CURR_MAX         4u
+#define QB_USB_INPUT_CURR_LIM   5u
+#define QB_USB_TYPE             6u
+#define QB_USB_ADAP_TYPE        7u
+#define QB_BAT_STATUS           0u
+#define QB_BAT_CHG_CTRL_LIM     10u
+#define QB_BAT_CHG_CTRL_LIM_MAX 11u
+
+struct qcom_battmgr_req {
+	uint32_t owner;
+	uint32_t type;
+	uint32_t opcode;
+	uint32_t battery;
+	uint32_t property;
+	uint32_t value;
+};
+
+struct qcom_answer {
+	int32_t  value;
+	uint32_t result;
+	uint64_t at;
+};
 
 #define MCA_PROP_CHG_STATUS     0x2001u         /* 4B: the charger's state, enum chgr_state */
 #define MCA_PROP_CHG_TYPE       0x2002u
@@ -189,6 +223,9 @@ static struct {
 	struct charge_limits applied;
 	uint32_t seq;
 	struct mca_answer mca[MCA_KEPT];
+	struct qcom_answer qb_usb[QB_USB_COUNT];
+	struct qcom_answer qb_bat[QB_BAT_COUNT];
+	uint32_t qb_rx_logs;
 	int      (*tx_fn)(const void *data, uint32_t len);
 	bool     notified;      /* a notification came since the battery thread last looked; its wait event */
 	uint32_t notices;       /* notifications since boot, and the last one's opcode, notification and value */
@@ -444,6 +481,35 @@ annibale_pmic_glink_rx(const void *data, uint32_t len)
 		pmic_glink_state.notice_value = len >= 20 ? (int32_t)header[4] : 0;
 		pmic_glink_state.notified = true;
 		thread_wakeup((event_t)&pmic_glink_state.notified);
+	}
+	/* Standard Qualcomm qcom_battmgr property response: owner, type, opcode, prop, value, result (24B) */
+	if (header[1] == BATTMGR_TYPE_REQ &&
+	    (header[2] == BATTMGR_OP_BAT_PROP_GET || header[2] == BATTMGR_OP_USB_PROP_GET ||
+	     header[2] == BATTMGR_OP_BAT_PROP_SET || header[2] == BATTMGR_OP_USB_PROP_SET ||
+	     header[2] == BATTMGR_OP_REQUEST_NOTIF)) {
+		uint32_t op = header[2], prop = header[3];
+		int32_t val = len >= 20 ? (int32_t)header[4] : 0;
+		uint32_t rc = len >= 24 ? header[5] : 0;
+		if (pmic_glink_state.qb_rx_logs < 32u) {
+			pmic_glink_state.qb_rx_logs++;
+			printf("battery: battmgr rx len=%u op=%#x prop=%u val=%d rc=%u\n", len, op, prop, val, rc);
+		}
+		if (op == BATTMGR_OP_USB_PROP_GET && prop < QB_USB_COUNT) {
+			pmic_glink_state.qb_usb[prop].result = rc;
+			pmic_glink_state.qb_usb[prop].at = now;
+			if (rc == 0) {
+				pmic_glink_state.qb_usb[prop].value = val;
+			}
+		} else if (op == BATTMGR_OP_BAT_PROP_GET && prop < QB_BAT_COUNT) {
+			pmic_glink_state.qb_bat[prop].result = rc;
+			pmic_glink_state.qb_bat[prop].at = now;
+			if (rc == 0) {
+				pmic_glink_state.qb_bat[prop].value = val;
+			}
+		}
+	} else if (len >= 20 && header[1] != BATTMGR_TYPE_NOTIFY && pmic_glink_state.qb_rx_logs < 16u) {
+		pmic_glink_state.qb_rx_logs++;
+		printf("battery: glink rx len=%u type=%u op=%#x h3=%#x h4=%#x\n", len, header[1], header[2], header[3], header[4]);
 	}
 	/*
 	 * Xiaomi MCA 280-byte response: owner, type, opcode(1=read,2=write), property, result, seq, value
@@ -729,6 +795,81 @@ pmic_glink_write_limits(const struct charge_limits *limits, bool pause)
  * LIMITS on every sample with a temperature, NULL without one (the charger keeps what it was told).
  * Changed limits are written at once, the same ones again every third sample.
  */
+static bool
+qb_recent(bool is_usb, uint32_t prop, int32_t *value)
+{
+	uint64_t window = 0, now = mach_absolute_time();
+	bool ok = false;
+
+	nanoseconds_to_absolutetime(MCA_RECENT_NS, &window);
+	lck_mtx_lock(&pmic_glink_lock);
+	const struct qcom_answer *a = is_usb ? &pmic_glink_state.qb_usb[prop] : &pmic_glink_state.qb_bat[prop];
+	if (a->at != 0 && a->result == 0 && a->at >= (now > window ? now - window : 0)) {
+		ok = true;
+		*value = a->value;
+	}
+	lck_mtx_unlock(&pmic_glink_lock);
+	return ok;
+}
+
+static void
+pmic_glink_qcom_send(uint32_t opcode, uint32_t property, uint32_t value)
+{
+	struct qcom_battmgr_req req;
+	int (*tx_fn)(const void *data, uint32_t len) = NULL;
+
+	lck_mtx_lock(&pmic_glink_lock);
+	tx_fn = pmic_glink_state.tx_fn;
+	lck_mtx_unlock(&pmic_glink_lock);
+	if (tx_fn == NULL) {
+		return;
+	}
+	req.owner = BATTMGR_OWNER;
+	req.type = BATTMGR_TYPE_REQ;
+	req.opcode = opcode;
+	req.battery = 0;
+	req.property = property;
+	req.value = value;
+	if (tx_fn(&req, sizeof(req)) != 0) {
+		trace_refused++;
+	}
+}
+
+static void
+pmic_glink_poll_qcom(int32_t temp_hundredths)
+{
+	static const uint32_t usb_props[] = {
+		QB_USB_ONLINE, QB_USB_VOLT_NOW, QB_USB_VOLT_MAX, QB_USB_CURR_NOW,
+		QB_USB_CURR_MAX, QB_USB_INPUT_CURR_LIM, QB_USB_TYPE, QB_USB_ADAP_TYPE
+	};
+	static const uint32_t bat_props[] = {
+		QB_BAT_STATUS, QB_BAT_CHG_CTRL_LIM, QB_BAT_CHG_CTRL_LIM_MAX
+	};
+	bool first = false;
+
+	lck_mtx_lock(&pmic_glink_lock);
+	if (pmic_glink_state.tx_fn == NULL) {
+		lck_mtx_unlock(&pmic_glink_lock);
+		return;
+	}
+	if (!pmic_glink_state.applied_set) {
+		pmic_glink_state.applied_set = true;
+		first = true;
+	}
+	lck_mtx_unlock(&pmic_glink_lock);
+
+	if (first) {
+		pmic_glink_qcom_send(BATTMGR_OP_REQUEST_NOTIF, 0, 0);
+	}
+	for (unsigned i = 0; i < sizeof(usb_props) / sizeof(usb_props[0]); i++) {
+		pmic_glink_qcom_send(BATTMGR_OP_USB_PROP_GET, usb_props[i], 0);
+	}
+	for (unsigned i = 0; i < sizeof(bat_props) / sizeof(bat_props[0]); i++) {
+		pmic_glink_qcom_send(BATTMGR_OP_BAT_PROP_GET, bat_props[i], 0);
+	}
+	(void)temp_hundredths;
+}
+
 static void
 pmic_glink_poll_and_control(const struct charge_limits *limits)
 {
@@ -822,10 +963,14 @@ shown_percent(uint32_t remaining_mah, uint32_t full_mah, uint32_t rsoc)
  * (bits 21:18) 0 is a link in ON (L0, high speed) or U0 (SuperSpeed), the state a host's traffic keeps
  * it in; suspend is 3, disconnected 4.
  */
+
+static uint32_t battery_mode;   /* 1 = K90 BQ27Z561 (GPIO52/53), 2 = PKR110 BQ28Z610 (GPIO66/67, read-only) */
+
 static bool
 usb_host_link(uint32_t dctl, uint32_t dsts)
 {
-	return (dctl & (1u << 31)) != 0 && ((dsts >> 18) & 0x0fu) == 0;
+	uint32_t lnkst = (dsts >> 18) & 0x0fu;
+	return (dctl & (1u << 31)) != 0 && (battery_mode == 2 ? (lnkst <= 3u) : (lnkst == 0));
 }
 
 /*
@@ -921,7 +1066,6 @@ gauge_word(uint8_t reg, uint16_t *value)
 #define SAMPLE_GAP_MS           250
 #define CHGR_POLL_MS            500
 static bool battery_soon;
-static uint32_t battery_mode;   /* 1 = K90 BQ27Z561 (GPIO52/53), 2 = PKR110 BQ28Z610 (GPIO66/67, read-only) */
 
 static bool
 sample(void)
@@ -939,10 +1083,22 @@ sample(void)
 		wr(pin, 4, 0);
 	}
 	/* Only take an idle bus; the charge pump at 0x6e shares these pins. */
-	if ((rd(SDA, 4) & 1) && (rd(SCL, 4) & 1)) {
-		for (; count < sizeof(registers); count++) {
-			if (!gauge_word(registers[count], &values[count])) { break; }
+	unsigned attempts = (battery_mode == 2) ? 3u : 1u;
+	for (unsigned try_idx = 0; try_idx < attempts; try_idx++) {
+		if ((rd(SDA, 4) & 1) && (rd(SCL, 4) & 1)) {
+			count = 0;
+			for (; count < sizeof(registers); count++) {
+				if (!gauge_word(registers[count], &values[count])) { break; }
+			}
+			if (count == sizeof(registers)) { break; }
+			line(SDA, true);
+			line(SCL, true);
 		}
+		if (try_idx + 1u < attempts) {
+			delay_for_interval(2, NSEC_PER_MSEC);
+		}
+	}
+	if (count > 0) {
 		if (count == sizeof(registers) && battery_trace) {
 			traced_ok = true;
 			for (unsigned i = 0; i < TRACE_REGISTERS && traced_ok; i++) {
@@ -1009,13 +1165,63 @@ sample(void)
 	uint64_t asked = mach_absolute_time();
 	if (battery_mode == 2) {
 		uint8_t st = 0;
+		static int last_st = -1;
+		static int32_t last_qb_u = -1, last_qb_mv = -1, last_qb_ma = -1, last_qb_t = -1;
+		pmic_glink_poll_qcom(state.temperature_hundredths);
 		if (spmi_read_reg(&chgr_mod, CHGR_STATUS_1, &st)) {
 			chgr = st & CHGR_STATE_MASK;
 			chgr_now = true;
+			if ((int)st != last_st) {
+				last_st = (int)st;
+				printf("battery: PKR110 CHGR_STATUS_1=%#02x (state=%d)\n", st, chgr);
+			}
 		}
-		bool chg_active = (chgr >= CHGR_TRICKLE && chgr <= CHGR_TERMINATE);
-		state.external = (host_link || chg_active || state.current_ua >= CHARGE_FLOW_UA) ? 1 : 0;
-		state.status = charge_status(state.external, chgr, state.current_ua, percent);
+		int32_t qb_on = 0, qb_mv = 0, qb_cmax = 0, qb_icl = 0, qb_ut = 0, qb_at = 0, qb_bst = -1;
+		bool has_on = qb_recent(true, QB_USB_ONLINE, &qb_on);
+		bool has_v = qb_recent(true, QB_USB_VOLT_NOW, &qb_mv);
+		(void)qb_recent(true, QB_USB_CURR_MAX, &qb_cmax);
+		(void)qb_recent(true, QB_USB_INPUT_CURR_LIM, &qb_icl);
+		bool has_t = qb_recent(true, QB_USB_TYPE, &qb_ut);
+		(void)qb_recent(true, QB_USB_ADAP_TYPE, &qb_at);
+		bool has_bst = qb_recent(false, QB_BAT_STATUS, &qb_bst);
+		if ((has_on && qb_on != last_qb_u) || (has_v && (qb_mv / 1000000) != last_qb_mv) ||
+		    (has_t && qb_ut != last_qb_t) || (qb_cmax != last_qb_ma && qb_cmax > 0)) {
+			last_qb_u = qb_on;
+			last_qb_mv = qb_mv / 1000000;
+			last_qb_t = qb_ut;
+			last_qb_ma = qb_cmax;
+			printf("battery: qcom_battmgr usb_on=%d vbus=%d uV cmax=%d uA icl=%d uA utype=%d adap=%d bst=%d\n",
+			    qb_on, qb_mv, qb_cmax, qb_icl, qb_ut, qb_at, qb_bst);
+		}
+		bool qb_online = (has_on && qb_on > 0) || (has_v && qb_mv > VBUS_PRESENT_UV);
+		bool chg_active = (chgr >= CHGR_TRICKLE && chgr <= CHGR_TAPER);
+		state.external = (qb_online || host_link || chg_active || state.current_ua >= CHARGE_FLOW_UA) ? 1 : 0;
+		if (!state.external) {
+			state.status = 2; /* DISCHARGING */
+		} else if (percent >= 100 && ((has_bst && qb_bst == 4) || chgr == CHGR_TERMINATE)) {
+			state.status = 4; /* FULL */
+		} else if ((has_bst && qb_bst == 1) || chg_active || state.current_ua >= CHARGE_FLOW_UA ||
+		           (percent < 100 && chgr != CHGR_TERMINATE)) {
+			state.status = 1; /* CHARGING: shows charging bolt cleanly on USB and AC chargers */
+		} else {
+			state.status = 3;
+		}
+		state.usb_voltage_uv = (has_v && qb_mv > VBUS_PRESENT_UV) ? qb_mv : (state.external ? 5000000 : 0);
+		state.usb_current_ua = (qb_cmax > 0) ? qb_cmax : ((qb_icl > 0) ? qb_icl : (state.external ? (host_link ? 500000 : 2000000) : 0));
+		int mapped_type = 0;
+		if (has_t && qb_ut > 0) {
+			switch (qb_ut) {
+			case 1: mapped_type = 1; break;             /* SDP */
+			case 2: mapped_type = 2; break;             /* DCP */
+			case 3: mapped_type = 3; break;             /* CDP */
+			case 4: mapped_type = 5; break;             /* USB-C */
+			case 6: case 7: case 8: mapped_type = 6; break; /* PD / PD_DRP / PD_PPS */
+			default: mapped_type = 2; break;
+			}
+		} else if (state.external) {
+			mapped_type = (state.usb_voltage_uv >= 8000000) ? 6 : (host_link ? 1 : 2);
+		}
+		state.usb_type = mapped_type;
 	} else {
 		static struct charge_latch latch = { .band = -1 };
 		struct charge_limits limits;
@@ -1049,7 +1255,7 @@ sample(void)
 	    (type_answered && type_now != type) || (mca_since(MCA_PDOS, asked, &pdo_now) && pdo_now != pdo_ma);
 	was_external = state.external;
 	was_status = state.status;
-	if (state.external) {
+	if (battery_mode != 2 && state.external) {
 		state.usb_voltage_uv = vbus_known && vbus_uv > VBUS_PRESENT_UV ? vbus_uv : 5000000;
 		state.usb_type = state.usb_voltage_uv >= 8000000 ? 6 : (host_link ? 1 : 2);
 		state.usb_current_ua = state.usb_type == 6 ? 3000000 :
