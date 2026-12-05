@@ -252,7 +252,7 @@ cam_native_phy_up(void)
 	if (cam_native_phy_configured) {
 		return true;
 	}
-	bool cphy = cam_profile->sensor == 1u;
+	bool cphy = cam_native_is_back_hw(cam_profile);
 	vm_offset_t *mapping = cphy ? &cam_phy3_base : &cam_phy4_base;
 	if (*mapping == 0) {
 		*mapping = ml_io_map(cphy ? CSIPHY3_PHYS : CSIPHY4_PHYS,
@@ -317,7 +317,7 @@ cam_native_phy_up(void)
 static bool
 cam_native_phy_down(void)
 {
-	bool cphy = cam_profile != NULL && cam_profile->sensor == 1u;
+	bool cphy = cam_native_is_back_hw(cam_profile);
 	vm_offset_t base = cphy ? cam_phy3_base : cam_phy4_base;
 	if (cam_native_phy_supplies != 0 && base != 0) {
 		reg_wr(base, 0x1014u, 0);

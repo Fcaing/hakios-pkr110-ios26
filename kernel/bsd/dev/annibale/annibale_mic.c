@@ -581,6 +581,8 @@ mic_swr_master_on(void)
 	 * offset here (touching it panics), so this master takes no gate write. */
 	s[0x0008 / 4] = 1u; /* COMP_SW_RESET */
 	s[0x0008 / 4] = 1u;
+	__builtin_arm_dsb(0xf);
+	delay_for_interval(2, NSEC_PER_MSEC);
 	bool v2 = ver >= 0x02000000u;
 	uint32_t frame = (1u << 3) | 7u;     /* 50 rows x 16 cols @ 9.6 MHz */
 	s[0x101c / 4] = frame;               /* MCP_FRAME_CTRL_BANK0 */
@@ -647,6 +649,17 @@ mic_configure_va_macro(void)
 	delay_for_interval(1, NSEC_PER_MSEC);
 	regs[0x0008 / 4] &= ~2u;
 	mic_swr_master_on();
+	for (unsigned rec = 0; rec < 2u && mic_wcd_present && mic_wcd_last_dp1 != 0x03u; rec++) {
+		say("WCD9395 DP1=%#x after init; running recovery reset #%u\n", mic_wcd_last_dp1, rec + 1u);
+		mic_wcd939x_power_on();
+		regs[0x0008 / 4] |= 2u;
+		__builtin_arm_dsb(0xf);
+		delay_for_interval(2, NSEC_PER_MSEC);
+		regs[0x0008 / 4] &= ~2u;
+		__builtin_arm_dsb(0xf);
+		delay_for_interval(2, NSEC_PER_MSEC);
+		mic_swr_master_on();
+	}
 	regs[0x0080 / 4] |= 2u; /* FS_BROADCAST_EN */
 	regs[0x0094 / 4] = 0u;  /* release RESET_ALL_DMICS */
 	/* DMIC_CTL's div field is an index into {2,3,4,6,8,16}, matching the
@@ -1375,6 +1388,53 @@ mic_capture_thread(void *arg __unused, wait_result_t w __unused)
 				mic_sweep = 0;
 				say("mic sweep: combo %u live (sample range %d..%d, %u interior), locking\n",
 				    mic_combo_idx, mic_win_min, mic_win_max, mic_win_sig);
+			}
+			if (mic_wcd_present && !mic_sweep) {
+				static const struct { uint8_t mport, lane, sel; } wcd_cands[] = {
+					{2, 2, 1}, {2, 2, 2}, {2, 2, 3}, {2, 2, 4},
+					{2, 1, 1}, {2, 1, 2}, {2, 1, 3}, {2, 1, 4},
+					{2, 0, 1}, {2, 0, 2}, {1, 1, 1}, {1, 1, 2},
+				};
+				static uint32_t wcd_idx = 0, wcd_phase = 0; /* 0=settle, 1=measure */
+				static bool wcd_locked = false;
+				if (!wcd_locked && wcd_idx < (uint32_t)(sizeof(wcd_cands) / sizeof(wcd_cands[0]))) {
+					if (wcd_phase == 0 && mic_win_seen >= 19200u) {
+						mic_win_min = 0x7fffffff;
+						mic_win_max = (int32_t)0x80000000;
+						mic_win_seen = 0;
+						mic_win_sig = 0;
+						wcd_phase = 1;
+					} else if (wcd_phase == 1 && mic_win_seen >= 14400u) {
+						int32_t span = mic_win_max - mic_win_min;
+						say("WCD9395 probe[%u]: mport=%u lane=%u sel=%u dp1=%#x dp2=%#x range=%d..%d\n",
+						    wcd_idx, wcd_cands[wcd_idx].mport, wcd_cands[wcd_idx].lane,
+						    wcd_cands[wcd_idx].sel, mic_wcd_last_dp1, mic_wcd_last_dp2,
+						    mic_win_min, mic_win_max);
+						if (span >= 40 && mic_win_min > -32000 && mic_win_max < 32000) {
+							wcd_locked = true;
+							say("WCD9395 probe: LOCKED idx=%u (mport=%u lane=%u sel=%u)\n",
+							    wcd_idx, wcd_cands[wcd_idx].mport, wcd_cands[wcd_idx].lane,
+							    wcd_cands[wcd_idx].sel);
+						} else if (wcd_idx + 1u < (uint32_t)(sizeof(wcd_cands) / sizeof(wcd_cands[0]))) {
+							uint8_t prev_mp = wcd_cands[wcd_idx].mport;
+							uint8_t prev_ln = wcd_cands[wcd_idx].lane;
+							wcd_idx++;
+							if (wcd_cands[wcd_idx].mport != prev_mp || wcd_cands[wcd_idx].lane != prev_ln) {
+								mic_wcd939x_set_port_lane(wcd_cands[wcd_idx].mport, wcd_cands[wcd_idx].lane);
+							}
+							mic_dmic_sel = wcd_cands[wcd_idx].sel;
+							mic_setup_tx_macro(1, mic_dmic_sel, 1u);
+							mic_win_min = 0x7fffffff;
+							mic_win_max = (int32_t)0x80000000;
+							mic_win_seen = 0;
+							mic_win_sig = 0;
+							wcd_phase = 0;
+						} else {
+							wcd_locked = true;
+							say("WCD9395 probe: exhausted all candidates\n");
+						}
+					}
+				}
 			}
 			lck_mtx_unlock(&amic_lock);
 			if (failed) {

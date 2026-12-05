@@ -31,6 +31,12 @@ cam_profile_validate(const void *data, size_t bytes)
 		0x53, 0x25, 0x27, 0x49, 0x62, 0xff, 0x9b, 0x17,
 		0xe6, 0x90, 0xc3, 0x9f, 0xa3, 0xd4, 0xaf, 0x9e,
 	};
+	static const uint8_t expected_pkr110_back_alias[SHA256_DIGEST_LENGTH] = {
+		0x65, 0x23, 0xa6, 0xad, 0xbc, 0x86, 0x68, 0x91,
+		0x1a, 0x68, 0xd8, 0xba, 0xb5, 0x9a, 0x19, 0x79,
+		0xab, 0x5e, 0x40, 0x35, 0x18, 0x70, 0xa2, 0x77,
+		0xf4, 0x90, 0x38, 0x33, 0x01, 0x25, 0xd0, 0xdf,
+	};
 	const struct annibale_camera_profile *profile = data;
 	uint8_t digest[SHA256_DIGEST_LENGTH];
 	SHA256_CTX context;
@@ -45,7 +51,8 @@ cam_profile_validate(const void *data, size_t bytes)
 	SHA256_Update(&context, data, bytes);
 	SHA256_Final(digest, &context);
 	if (profile->sensor == 1u) {
-		return memcmp(digest, expected_back, sizeof(digest)) == 0 ? 0 : EINVAL;
+		return (memcmp(digest, expected_back, sizeof(digest)) == 0 ||
+		    memcmp(digest, expected_pkr110_back_alias, sizeof(digest)) == 0) ? 0 : EINVAL;
 	}
 	return (memcmp(digest, expected_pkr110_front, sizeof(digest)) == 0 ||
 	    memcmp(digest, expected, sizeof(digest)) == 0) ? 0 : EINVAL;

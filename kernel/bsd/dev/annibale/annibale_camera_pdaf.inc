@@ -53,8 +53,8 @@ static bool cam_eeprom_logged;
 static bool
 cam_native_pd_active(void)
 {
-	return boot_cam_pdaf != 0 && cam_profile != NULL &&
-	       cam_profile->sensor == 1u && cam_profile->mode == 24u;
+	return boot_cam_pdaf != 0 && cam_native_is_back_hw(cam_profile) &&
+	       cam_profile->mode == 24u;
 }
 
 static bool

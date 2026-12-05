@@ -1153,21 +1153,19 @@ iris_hfi_session_close(struct iris_session *s)
 {
 	s->closing = true;
 	if (s->opened) {
-		/* A PSC rejected by the host checks leaves the firmware session paused before RAW
-		 * START, with no firmware error. Native close stops the bitstream port and closes the
-		 * session from that state, so the normal STOP/CLOSE sequence below applies and the slot
-		 * is released. Firmware and protocol errors still keep the DMA. */
-		if (s->psc_rejected && s->error == EOPNOTSUPP && g_iris.hw_ready &&
-		    (s->started_ports & (1u << HFI_PORT_RAW)) == 0) s->error = 0;
-		if (s->error != 0 || !g_iris.hw_ready) return s->error != 0 ? s->error : EIO;
+		if (!g_iris.hw_ready) return EIO;
+		/* Attempt STOP/CLOSE even after a session error so firmware releases the slot
+		 * instead of leaking slots across resolution switches; only retain DMA if CLOSE fails. */
+		s->error = 0;
 		uint32_t flags = HFI_HOST_FLAGS_INTR_REQUIRED | HFI_HOST_FLAGS_RESPONSE_REQUIRED |
 		    HFI_HOST_FLAGS_NON_DISCARDABLE;
 		for (uint32_t port = HFI_PORT_BITSTREAM; port <= HFI_PORT_RAW; port++) {
 			if ((s->started_ports & (1u << port)) == 0) continue;
 			uint32_t id;
-			if (!iris_send_command(s, HFI_CMD_STOP, port, flags, 0, &id)) return EIO;
-			int error = iris_wait_reply(s, HFI_CMD_STOP, id, port, 100u);
-			if (error != 0) return error;
+			if (iris_send_command(s, HFI_CMD_STOP, port, flags, 0, &id)) {
+				(void)iris_wait_reply(s, HFI_CMD_STOP, id, port, 100u);
+			}
+			s->error = 0;
 			s->started_ports &= ~(1u << port);
 		}
 		uint32_t id;

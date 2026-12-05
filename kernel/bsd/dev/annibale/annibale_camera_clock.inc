@@ -185,7 +185,7 @@ cam_native_clocks_up(void)
 	    ((counts >> 20) & 0xfu) == 0) {
 		return false;
 	}
-	bool back = cam_profile->sensor == 1u;
+	bool back = cam_native_is_back_hw(cam_profile);
 	cam_native_rcgs[4].command = back ? CAMCC_PHY3_TIMER_CMD : CAMCC_PHY4_TIMER_CMD;
 	cam_native_branches[3] = back ? CAMCC_PHY3_TIMER_CBCR : CAMCC_PHY4_TIMER_CBCR;
 	cam_native_branches[4] = back ? CAMCC_PHY3_RX_CBCR : CAMCC_PHY4_RX_CBCR;
@@ -323,7 +323,7 @@ cam_native_clocks_down(void)
 static bool
 cam_native_sensor_power(bool up)
 {
-	bool back = cam_profile->sensor == 1u;
+	bool back = cam_native_is_back_hw(cam_profile);
 	const struct annibale_camera_power *power = cam_profile_power(up);
 	uint32_t count = up ? cam_profile->up_count : cam_profile->down_count;
 	for (uint32_t i = 0; i < count; i++) {
@@ -464,7 +464,7 @@ cam_native_apply_exposure_regs(bool force)
 	}
 	/* OV20B40 0x3500..0x3502 stores integration lines in Q4 fixed-point ([3:0] fractional). */
 	uint32_t raw_exp = cam_native_is_ov20b_m4(cam_profile) ? (lines << 4u) : lines;
-	bool back = cam_profile->sensor == 1u;
+	bool back = cam_native_is_back_hw(cam_profile);
 	/*
 	 * Back sensor, as its vendor plugin's FillExposureSettings writes mode 24: 0x3506 is 0xfb from
 	 * 4x analog gain up and 0xf9 below, and the module's group hold (0x3208 0x00, then 0x10, 0xa0)
@@ -657,7 +657,7 @@ cam_native_register_table(uint32_t table, uint32_t count)
 		if (entries[i].operation == 0xffu) {
 			continue;
 		}
-		bool ok = cam_profile->sensor == 1u ?
+		bool ok = cam_native_is_back_hw(cam_profile) ?
 		    wide_bus_write(wide_slave_addr, (uint8_t)(entries[i].address >> 8),
 		    (uint8_t)entries[i].address, (uint8_t)entries[i].value, 3u) :
 		    od_i2c_write_bytes(GPIO_SE9_I2C_SDA, GPIO_SE9_I2C_SCL, front_slave_addr,

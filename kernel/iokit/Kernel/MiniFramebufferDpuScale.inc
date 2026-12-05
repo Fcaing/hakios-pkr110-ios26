@@ -214,7 +214,9 @@ dpu_scale_plan(uint32_t src_w, uint32_t src_h, uint32_t dst_w0, uint32_t dst_w1,
 	out->src_h = src_h;
 	out->dst_h = dst_h;
 	out->stride = stride;
-	out->src_format = (boot_format & ~FLIP_SRC_FORMAT_DX_BIT) | (is_l10r ? FLIP_SRC_FORMAT_DX_BIT : 0u);
+	/* Keep boot_format (8-bit BGRA); l10r pixels are converted in-flight during copy. */
+	(void)is_l10r;
+	out->src_format = boot_format & ~FLIP_SRC_FORMAT_DX_BIT;
 	out->unpack_pattern = boot_unpack;
 	out->phase_step_h = step_h & FLIP_QSEED3_PHASE_STEP_MASK;
 	out->phase_step_v = step_v & FLIP_QSEED3_PHASE_STEP_MASK;
@@ -392,9 +394,21 @@ flip_dpu_scale_prepare(uint8_t * dst_buf, const uint8_t * pixels, uint32_t surf_
 
 static void
 dpu_scale_copy_rows(uint8_t * dst_buf, const uint8_t * pixels, uint32_t stride, uint32_t copy_stride,
-    int32_t sx, int32_t sy, int32_t r0, int32_t r1, bool whole_surf)
+    int32_t sx, int32_t sy, int32_t sw, int32_t r0, int32_t r1, bool whole_surf, uint32_t fmt)
 {
 	if (r1 <= r0) {
+		return;
+	}
+	if (fmt == FLIP_FOURCC_L10R) {
+		uint32_t dst_stride = whole_surf ? stride : copy_stride;
+		uint32_t w = (uint32_t) sw;
+		for (int32_t y = r0; y < r1; y++) {
+			const uint32_t * srow = (const uint32_t *) (const void *) (pixels + (size_t) (sy + y) * (size_t) stride + (size_t) sx * 4u);
+			uint32_t * drow = (uint32_t *) (void *) (dst_buf + (size_t) y * (size_t) dst_stride);
+			for (uint32_t x = 0; x < w; x++) {
+				drow[x] = dpu_scale_l10r_to_bgra(srow[x]);
+			}
+		}
 		return;
 	}
 	if (whole_surf) {
@@ -430,7 +444,7 @@ flip_dpu_scale_draw(uint8_t * dst_buf, const uint8_t * pixels, uint32_t surf_w, 
 	    sx, sy, sw, sh, px0, py0, px1, py1, panel_w, panel_h, &copy_stride, &whole_surf)) {
 		return false;
 	}
-	dpu_scale_copy_rows(dst_buf, pixels, stride, copy_stride, sx, sy, 0, sh, whole_surf);
+	dpu_scale_copy_rows(dst_buf, pixels, stride, copy_stride, sx, sy, sw, 0, sh, whole_surf, fmt);
 	flip_dpu_scale_finish();
 	return true;
 }
@@ -454,7 +468,7 @@ flip_dpu_scale_quiesce(bool poweroff)
 	uint32_t dst_stride = dpuScale.boot[0].ystride0;
 	const uint8_t * src_buf = flip.va[flip.shown];
 	uint8_t * tmp_buf = flip.va[flip.shown ^ 1];
-	bool is_l10r = dpuScale.fmt == FLIP_FOURCC_L10R;
+	bool is_l10r = false; /* already converted to BGRA8888 during dpu_scale_copy_rows */
 
 	if (src_buf != NULL && tmp_buf != NULL && dst_stride >= panel_w * 4u &&
 	    (uint64_t) panel_h * dst_stride <= flip.bytes) {

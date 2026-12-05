@@ -236,7 +236,7 @@ IOMobileFramebuffer::helperMain(void * self, wait_result_t result __unused)
 			y1 = job->by0 + (int32_t) ((int64_t) rows * (index + 2) / fb->fThreads);
 			if (job->dpuScaleCopy) {
 				dpu_scale_copy_rows(job->dstBase, job->pixels, job->stride, job->copyStride,
-				    job->sx, job->sy, y0, y1, job->dpuScaleWhole);
+				    job->sx, job->sy, job->sw, y0, y1, job->dpuScaleWhole, job->pixelFormat);
 			} else {
 				blend = fb->fHelperBlend[index];
 				fb->drawRows(job, y0, y1, blend);
@@ -494,7 +494,7 @@ IOMobileFramebuffer::runHelperRows(RowJob * job, uint32_t * blendRow)
 	IOLockUnlock(fHelperLock);
 	if (job->dpuScaleCopy) {
 		dpu_scale_copy_rows(job->dstBase, job->pixels, job->stride, job->copyStride,
-		    job->sx, job->sy, y0, y1, job->dpuScaleWhole);
+		    job->sx, job->sy, job->sw, y0, y1, job->dpuScaleWhole, job->pixelFormat);
 	} else {
 		drawRows(job, y0, y1, blendRow);
 	}
@@ -528,8 +528,10 @@ IOMobileFramebuffer::drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, in
 		job.pixels = s->pixels();
 		job.stride = s->info.bytesPerRow;
 		job.copyStride = copyStride;
+		job.pixelFormat = s->info.pixelFormat;
 		job.sx = sx;
 		job.sy = sy;
+		job.sw = sw;
 		job.by0 = 0;
 		job.by1 = sh;
 		job.dpuScaleCopy = true;
@@ -537,7 +539,7 @@ IOMobileFramebuffer::drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, in
 		runHelperRows(&job, NULL);
 	} else {
 		dpu_scale_copy_rows(fBase, s->pixels(), s->info.bytesPerRow, copyStride,
-		    sx, sy, 0, sh, wholeSurf);
+		    sx, sy, sw, 0, sh, wholeSurf, s->info.pixelFormat);
 	}
 	/* the copy is the whole display (flip_dpu_scale_prepare): the island on it, scaled with it */
 	bool isL10r = s->info.pixelFormat == FOURCC('l', '1', '0', 'r');
@@ -546,10 +548,14 @@ IOMobileFramebuffer::drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, in
 
 	islandMask(&fIslandCopy, (uint32_t) sw, (uint32_t) sh);
 	for (int32_t y = fIslandCopy.y0; y < fIslandCopy.y0 + fIslandCopy.h; y++) {
-		fb_island_row_from(&fIslandCopy, y,
-		    (uint32_t *) (void *) (fBase + (size_t) y * copyStride),
-		    (const uint32_t *) (const void *) (pixels + (size_t) (sy + y) * srcStride + (size_t) sx * 4u),
-		    isL10r);
+		uint32_t * dstRow = (uint32_t *) (void *) (fBase + (size_t) y * copyStride);
+		if (isL10r) {
+			fb_island_row(&fIslandCopy, y, dstRow, false);
+		} else {
+			fb_island_row_from(&fIslandCopy, y, dstRow,
+			    (const uint32_t *) (const void *) (pixels + (size_t) (sy + y) * srcStride + (size_t) sx * 4u),
+			    false);
+		}
 	}
 	flip_dpu_scale_finish();
 	return true;

@@ -74,8 +74,14 @@ cam_native_is_ov20b_m4(const struct annibale_camera_profile *p)
 static bool
 cam_native_is_imx471_m1(const struct annibale_camera_profile *p)
 {
-	return p != NULL && p->sensor == 2u && p->mode == 4u &&
-	       p->width == 2304u && p->height == 1728u;
+	return p != NULL && p->width == 2304u && p->height == 1728u &&
+	       ((p->sensor == 2u && p->mode == 4u) || (p->sensor == 1u && p->mode == 24u));
+}
+
+static bool
+cam_native_is_back_hw(const struct annibale_camera_profile *p)
+{
+	return p != NULL && p->sensor == 1u && !cam_native_is_imx471_m1(p);
 }
 
 static bool

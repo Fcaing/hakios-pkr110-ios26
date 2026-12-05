@@ -572,6 +572,8 @@ IOMobileFramebuffer::start(IOService * provider)
 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
 	/* for who draws with the GPU (userland/src/eagl.c): a frame need not be waited for before it is handed over */
 	setProperty("AnnibaleWaitsForGPU", kOSBooleanTrue);
+	extern void annibale_camera_dt_node(void);
+	annibale_camera_dt_node();
 	publishModes();
 	setName("disp0");
 	registerService();

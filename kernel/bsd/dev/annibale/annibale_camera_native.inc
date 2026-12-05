@@ -95,7 +95,8 @@ cam_native_front_mode4(void)
 static bool
 cam_native_back_mode24(void)
 {
-	return cam_hw_mmio != 0 && wide_chip_id == WIDE_SENSOR_ID_EXPECTED &&
+	return cam_hw_mmio != 0 &&
+	       (wide_chip_id == WIDE_SENSOR_ID_EXPECTED || front_chip_id == FRONT_SENSOR_ID_EXPECTED) &&
 	       cached_csid_ver == 0x30000004u && cached_ife_ver == 0x20050000u;
 }
 
@@ -239,7 +240,7 @@ cam_native_release(void)
 static int
 cam_native_prepare(void)
 {
-	bool back = cam_profile->sensor == 1u;
+	bool back = cam_native_is_back_hw(cam_profile);
 	if (back ? !cam_native_back_mode24() : !cam_native_front_mode4()) {
 		return ENXIO;
 	}
@@ -308,7 +309,7 @@ cam_native_configure(void)
 	csid_wr(0x1218u, 0);
 	csid_wr(0x1220u, UINT32_MAX);
 	csid_wr(0x1230u, 1u);
-	bool back = cam_profile->sensor == 1u;
+	bool back = cam_native_is_back_hw(cam_profile);
 	uint32_t receive = (cam_profile->lane_count - 1u) | (cam_profile->lane_assign << 4) |
 	    ((back ? 4u : 5u) << 20) | (back ? 1u << 24 : 0);
 	csid_wr(CAM980_RX_CFG0, receive);

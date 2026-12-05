@@ -33,7 +33,7 @@ mic_wcd939x_power_on(void)
 	delay_for_interval(2, NSEC_PER_MSEC);
 	*io = 2u; /* output high */
 	__builtin_arm_dsb(0xf);
-	delay_for_interval(10, NSEC_PER_MSEC);
+	delay_for_interval(20, NSEC_PER_MSEC);
 	say("WCD9395 reset gpio101: cfg=%#x io=%#x\n", *cfg, *io);
 }
 
@@ -70,7 +70,13 @@ swr_wr_raw(volatile uint32_t *s, uint8_t dev, uint16_t reg, uint8_t val)
 	}
 	s[0x5020 / 4] = swr_pack_cmd(val, dev, id, reg);
 	__builtin_arm_dsb(0xf);
-	delay_for_interval(dev == 0x0fu ? 5000u : 200u, NSEC_PER_USEC);
+	for (unsigned i = 0; i < 100u; i++) {
+		if (((s[0x5050 / 4] >> 8) & 0x1fu) == 0u) {
+			break;
+		}
+		delay_for_interval(50, NSEC_PER_USEC);
+	}
+	delay_for_interval(dev == 0x0fu ? 5000u : 250u, NSEC_PER_USEC);
 	return true;
 }
 
@@ -116,6 +122,33 @@ swr_rmw(volatile uint32_t *s, uint8_t dev, uint16_t reg, uint8_t mask, uint8_t v
 }
 
 static void
+mic_wcd939x_prog_slave_dp(volatile uint32_t *s, uint16_t dp_base, uint16_t boff,
+    uint8_t ch_mask, uint8_t si, uint8_t off1, uint8_t lane)
+{
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x02u), 0x00u);        /* DPn_PORTCTRL */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x03u), 0x00u);        /* DPn_BLOCKCTRL1 (1-bit PDM) */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x22u + boff), si);    /* DPn_SAMPLECTRL1 */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x24u + boff), off1);  /* DPn_OFFSETCTRL1 */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x25u + boff), 0x00u); /* DPn_OFFSETCTRL2 */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x26u + boff), 0x0fu); /* DPn_HCTRL (hstart=0,hstop=15) */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x27u + boff), 0x00u); /* DPn_BLOCKCTRL3 */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x28u + boff), lane);  /* DPn_LANECTRL */
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x05u), ch_mask);      /* DPn_PREPARECTRL */
+	uint8_t pst = 0;
+	for (unsigned w = 0; w < 20u; w++) {
+		if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x04u), &pst) &&
+		    (pst & ch_mask) == ch_mask) {
+			break;
+		}
+		delay_for_interval(500, NSEC_PER_USEC);
+	}
+	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(dp_base + 0x20u + boff), ch_mask); /* DPn_CHANNELEN */
+}
+
+static uint8_t mic_wcd_last_pre[4];
+static uint8_t mic_wcd_last_dp1, mic_wcd_last_dp2;
+
+static void
 mic_wcd939x_set_port_lane(uint8_t mport, uint8_t lane)
 {
 	if (mic_wcd_dev == 0 || mic_swrm_base == NULL) {
@@ -127,40 +160,75 @@ mic_wcd939x_set_port_lane(uint8_t mport, uint8_t lane)
 	uint16_t boff = (uint16_t)(nb ? 0x10u : 0x00u);
 	uint32_t mboff = nb ? 0x40u : 0u;
 
-	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(0x00e0u + boff), 0x01); /* HOST_CLK_DIV2_CTL */
-	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(0x0062u + boff), 0x00); /* BUSCLOCK_SCALE */
-	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(0x0122u + boff), 0x01); /* DP1 SAMPLECTRL1 si=1 */
-	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(0x0124u + boff), 0x00); /* DP1 OFFSETCTRL1 */
-	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(0x0128u + boff), lane); /* DP1 LANECTRL */
-	(void)swr_wr_raw(s, mic_wcd_dev, (uint16_t)(0x0120u + boff), 0x0f); /* DP1 CHANNELEN */
+	/* Ensure SCP address pages are 0 before accessing DP1/DP2 registers. */
+	(void)swr_wr_raw(s, mic_wcd_dev, 0x0048u, 0x00u);
+	(void)swr_wr_raw(s, mic_wcd_dev, 0x0049u, 0x00u);
 
-	uint8_t pre_ch = 0, pre_si = 0, pre_ln = 0, pre_hc = 0, post_ch = 0;
+	/* Program DP1 (ADC1..2 = 0x03, proven live on PKR110) and retry until readback confirms latch. */
+	s[0x5008 / 4] = 0xffffffffu;
+	uint8_t pre_ch = 0, pre_si = 0, pre_ln = 0, pre_pc = 0;
 	unsigned rok = 0;
-	if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0120u + boff), &pre_ch)) rok |= 1u;
-	if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0122u + boff), &pre_si)) rok |= 2u;
-	if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0128u + boff), &pre_ln)) rok |= 4u;
-	if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x00e0u + boff), &pre_hc)) rok |= 8u;
+	for (unsigned attempt = 0; attempt < 4u; attempt++) {
+		mic_wcd939x_prog_slave_dp(s, 0x0100u, boff, 0x03u, 0x01u, 0x00u, lane);
+		delay_for_interval(2, NSEC_PER_MSEC);
+		rok = 0;
+		if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0120u + boff), &pre_ch)) rok |= 1u;
+		if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0122u + boff), &pre_si)) rok |= 2u;
+		if (swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0128u + boff), &pre_ln)) rok |= 4u;
+		if (swr_rd_raw(s, mic_wcd_dev, 0x0102u, &pre_pc)) rok |= 8u;
+		if (pre_ch == 0x03u && pre_si == 0x01u && pre_ln == lane) {
+			break;
+		}
+		s[0x0308 / 4] = 1u; /* CMD_FIFO_FLUSH */
+		__builtin_arm_dsb(0xf);
+		delay_for_interval(2, NSEC_PER_MSEC);
+	}
+	mic_wcd_last_pre[0] = pre_ch; mic_wcd_last_pre[1] = pre_si;
+	mic_wcd_last_pre[2] = pre_ln; mic_wcd_last_pre[3] = pre_pc;
+	if (pre_ch != 0x03u || pre_ln != lane) {
+		uint8_t pst = 0, hctrl = 0, scp44 = 0, clk3409 = 0;
+		(void)swr_rd_raw(s, mic_wcd_dev, 0x0104u, &pst);
+		(void)swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0126u + boff), &hctrl);
+		(void)swr_rd_raw(s, mic_wcd_dev, 0x0044u, &scp44);
+		(void)swr_rd_raw(s, mic_wcd_dev, 0x3409u, &clk3409);
+		say("WCD9395 DP1 fail diag: irq=%#x pst=%#x hctrl=%#x scp44=%#x clk3409=%#x\n",
+		    s[0x5000 / 4], pst, hctrl, scp44, clk3409);
+	}
 
 	uint32_t other = (mport == 1u) ? 2u : 1u;
 	s[(0x1124u + (other - 1u) * 0x100u + mboff) / 4] = 0u;
 
 	uint32_t mbase = 0x1120u + (uint32_t)(mport - 1u) * 0x100u;
-	s[(mbase + 0x0cu) / 4] = 0u;
-	s[(mbase + 0x08u + mboff) / 4] = lane;
-	s[(mbase + 0x14u + mboff) / 4] = 0xf0u;
-	s[(mbase + 0x18u + mboff) / 4] = 0u;
-	s[(mbase + 0x04u + mboff) / 4] = (0x0fu << 24) | 1u;
-	s[(0x101cu + mboff) / 4] = (1u << 3) | 7u;
+	s[(mbase + 0x0cu) / 4] = 0u;                      /* SWRM_DP_BLOCK_CTRL_1: 1-bit */
+	s[(mbase + 0x08u + mboff) / 4] = lane;            /* SWRM_DP_PORT_CTRL_2_BANK: lane */
+	s[(mbase + 0x10u + mboff) / 4] = 0u;              /* SWRM_DP_BLOCK_CTRL2_BANK */
+	s[(mbase + 0x14u + mboff) / 4] = 0xf0u;           /* SWRM_DP_PORT_HCTRL_BANK: hstop=15,hstart=0 */
+	s[(mbase + 0x18u + mboff) / 4] = 0u;              /* SWRM_DP_BLOCK_CTRL3_BANK */
+	s[(mbase + 0x04u + mboff) / 4] = (0x0fu << 24) | 1u; /* SWRM_DP_PORT_CTRL_BANK: ch=0x0f, si=1 */
+	s[(0x101cu + mboff) / 4] = (1u << 3) | 7u;        /* 50 rows x 16 cols */
 	__builtin_arm_dsb(0xf);
 
-	(void)swr_wr_raw(s, 0x0fu, (uint16_t)(0x0060u + boff), (1u << 3) | 7u);
-	delay_for_interval(5, NSEC_PER_MSEC);
+	uint32_t b1 = cur;
+	for (unsigned tries = 0; tries < 3u && b1 == cur; tries++) {
+		(void)swr_wr_raw(s, 0x0fu, (uint16_t)(0x0060u + boff), (1u << 3) | 7u);
+		delay_for_interval(6, NSEC_PER_MSEC);
+		b1 = s[0x104c / 4] & 1u;
+		if (b1 == cur) {
+			s[0x0308 / 4] = 1u; /* CMD_FIFO_FLUSH */
+			__builtin_arm_dsb(0xf);
+			delay_for_interval(2, NSEC_PER_MSEC);
+		}
+	}
 
-	uint32_t b1 = s[0x104c / 4] & 1u;
-	(void)swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0120u + boff), &post_ch);
-	say("WCD9395 port=%u lane=%u b=%u->%u pre=%#x/%#x/%#x/%#x(ok=%#x) post=%#x mdp=%#x\n",
-	    mport, lane, cur, b1, pre_ch, pre_si, pre_ln, pre_hc, rok, post_ch,
-	    s[(mbase + 0x04u + mboff) / 4]);
+	uint16_t aoff = (uint16_t)(b1 ? 0x10u : 0x00u);
+	uint8_t post_dp1 = 0, post_dp2 = 0;
+	(void)swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0120u + aoff), &post_dp1);
+	(void)swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0220u + aoff), &post_dp2);
+	mic_wcd_last_dp1 = post_dp1;
+	mic_wcd_last_dp2 = post_dp2;
+	say("WCD9395 port=%u lane=%u b=%u->%u pre=%#x/%#x/%#x/%#x(ok=%#x) post=dp1:%#x/dp2:%#x mdp=%#x\n",
+	    mport, lane, cur, b1, pre_ch, pre_si, pre_ln, pre_pc, rok, post_dp1, post_dp2,
+	    s[(mbase + 0x04u + (b1 ? 0x40u : 0u)) / 4]);
 }
 
 static bool
@@ -277,9 +345,10 @@ mic_wcd939x_init(volatile uint32_t *s)
 	(void)swr_rd_raw(s, wcd_dev, 0x3022, &mb1);
 	(void)swr_rd_raw(s, wcd_dev, 0x3406, &rst);
 	snprintf(mic_wcd_diag, sizeof(mic_wcd_diag),
-	    "WCD9395 diag: OK dev=%u cid=%02x%02x%02x%02x b=%u->%u post=%#x rst=%#x mb1=%#x mdp2=%#x",
+	    "WCD9395 diag: OK dev=%u cid=%02x%02x%02x%02x b=%u->%u pre=%#x/%#x/%#x/%#x post=dp1:%#x/dp2:%#x rst=%#x mb1=%#x mdp2=%#x",
 	    wcd_dev, cid[0], cid[1], cid[2], cid[3], b0, b1,
-	    post_ch, rst, mb1, s[(0x1224u + maoff) / 4]);
+	    mic_wcd_last_pre[0], mic_wcd_last_pre[1], mic_wcd_last_pre[2], mic_wcd_last_pre[3],
+	    mic_wcd_last_dp1, mic_wcd_last_dp2, rst, mb1, s[(0x1224u + maoff) / 4]);
 	say("%s\n", mic_wcd_diag);
 	return true;
 }
@@ -295,10 +364,13 @@ mic_wcd939x_live_diag(void)
 	uint32_t b = s[0x104c / 4] & 1u;
 	uint16_t aoff = (uint16_t)(b ? 0x10u : 0x00u);
 	uint32_t maoff = b ? 0x40u : 0u;
-	uint8_t dp1 = 0, mb1 = 0;
+	uint8_t dp1 = 0, dp2 = 0, mb1 = 0, si1 = 0, ln1 = 0;
 	bool ok1 = swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0120u + aoff), &dp1);
+	bool okd2 = swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0220u + aoff), &dp2);
+	(void)swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0122u + aoff), &si1);
+	(void)swr_rd_raw(s, mic_wcd_dev, (uint16_t)(0x0128u + aoff), &ln1);
 	bool ok2 = swr_rd_raw(s, mic_wcd_dev, 0x3022, &mb1);
-	say("WCD9395 live: slv=%#x b=%u dp1=%#x(%d) mb1=%#x(%d) mdp1=%#x mdp2=%#x\n",
-	    slv, b, dp1, ok1 ? 1 : 0, mb1, ok2 ? 1 : 0,
+	say("WCD9395 live: slv=%#x b=%u dp1=%#x(%d) dp2=%#x(%d) si1=%#x ln1=%#x mb1=%#x(%d) mdp1=%#x mdp2=%#x\n",
+	    slv, b, dp1, ok1 ? 1 : 0, dp2, okd2 ? 1 : 0, si1, ln1, mb1, ok2 ? 1 : 0,
 	    s[(0x1124u + maoff) / 4], s[(0x1224u + maoff) / 4]);
 }
