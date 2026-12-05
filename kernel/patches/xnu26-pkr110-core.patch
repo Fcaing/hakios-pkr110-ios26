@@ -1,0 +1,4335 @@
+diff --git a/Makefile b/Makefile
+index d1aaba5..1000596 100644
+--- a/Makefile
++++ b/Makefile
+@@ -143,8 +143,8 @@ installsrc:
+ 
+ else ifneq ($(findstring xnu_tests,$(RC_ProjectName)),)
+ 
+-export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+-export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
++export SYSCTL_HW_PHYSICALCPU := $(shell nproc)
++export SYSCTL_HW_LOGICALCPU  := $(shell nproc)
+ MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
+ 
+ default: install
+@@ -160,8 +160,8 @@ installsrc:
+ 
+ else ifeq ($(RC_ProjectName),xnu_tests_driverkit)
+ 
+-export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+-export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
++export SYSCTL_HW_PHYSICALCPU := $(shell nproc)
++export SYSCTL_HW_LOGICALCPU  := $(shell nproc)
+ MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
+ 
+ default: install
+@@ -193,8 +193,8 @@ endif
+ # CPUs. If the system does not support SMT, use N+1.
+ # If MAKEJOBS or -jN is passed on the make line, that takes precedence.
+ #
+-export SYSCTL_HW_PHYSICALCPU := $(shell /usr/sbin/sysctl -n hw.physicalcpu)
+-export SYSCTL_HW_LOGICALCPU  := $(shell /usr/sbin/sysctl -n hw.logicalcpu)
++export SYSCTL_HW_PHYSICALCPU := $(shell nproc)
++export SYSCTL_HW_LOGICALCPU  := $(shell nproc)
+ MAKEJOBS := --jobs=$(shell expr $(SYSCTL_HW_LOGICALCPU) + 1)
+ 
+ TOP_TARGETS = \
+diff --git a/SETUP/config/doconf b/SETUP/config/doconf
+index 296699b..404bea5 100755
+--- a/SETUP/config/doconf
++++ b/SETUP/config/doconf
+@@ -1,4 +1,4 @@
+-#!/bin/csh -f
++#!/usr/bin/env -S csh -f
+ set path = ($path .)
+ ######################################################################
+ # HISTORY
+diff --git a/bsd/conf/Makefile.arm64 b/bsd/conf/Makefile.arm64
+index a4d2504..aad7299 100644
+--- a/bsd/conf/Makefile.arm64
++++ b/bsd/conf/Makefile.arm64
+@@ -5,6 +5,11 @@
+ # Inline assembly doesn't interact well with LTO
+ fbt_arm.o_CFLAGS_ADD += $(CFLAGS_NOLTO_FLAG)
+ 
++# libdeflate's arm headers (bsd/miscfs/apfs/libdeflate) include the compiler's own <arm_acle.h>
++# and <arm_neon.h>, which the kernel's include paths do not have: they come after those paths,
++# so the kernel's <stdint.h> and the rest are still the ones found.
++apfs_deflate.o_CFLAGS_ADD += -idirafter $(shell $(CC) -print-resource-dir)/include
++
+ kern_csr.o_INCFLAGS += -I$(SRCROOT)/osfmk
+ kern_debug.o_INCFLAGS += -I$(SRCROOT)/osfmk
+ 
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 60d8aa6..21e3e75 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -108,6 +108,72 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+ bsd/dev/unix_startup.c			standard
+ 
+ bsd/dev/monotonic.c         optional config_cpu_counters
++bsd/dev/annibale/annibale_bt_probe.c		standard
++bsd/dev/annibale/annibale_input.c		standard
++bsd/dev/annibale/annibale_threads.c	standard
++bsd/dev/annibale/annibale_virtio_input.c	standard
++bsd/dev/annibale/annibale_goodix.c	standard
++bsd/dev/annibale/annibale_s3910.c		standard
++bsd/dev/annibale/annibale_battery_state.c	standard
++bsd/dev/annibale/annibale_ufs.c	standard
++bsd/dev/annibale/annibale_ufshc.c	standard
++bsd/dev/annibale/annibale_net.c		standard
++bsd/dev/annibale/annibale_virtio_net.c	standard
++bsd/dev/annibale/annibale_apple80211.c	standard
++bsd/dev/annibale/annibale_gpu_dispatch.c	standard
++bsd/dev/adreno8/adreno8.c	standard
++bsd/dev/adreno8/adreno8_cx.c	standard
++bsd/dev/adreno8/adreno8_clock.c	standard
++bsd/dev/adreno8/adreno8_rpmh.c	standard
++bsd/dev/adreno8/adreno8_gmu.c	standard
++bsd/dev/adreno8/adreno8_smmu.c	standard
++bsd/dev/adreno8/adreno8_translation.c	standard
++bsd/dev/adreno8/adreno8_hfi.c	standard
++bsd/dev/adreno8/adreno8_memory.c	standard
++bsd/dev/adreno8/adreno8_hwsched.c	standard
++bsd/dev/adreno8/adreno8_gpu.c	standard
++bsd/dev/adreno8/adreno8_context.c	standard
++bsd/dev/adreno8/adreno8_bo.c	standard
++bsd/dev/adreno8/adreno8_zap.c	standard
++bsd/dev/adreno8/adreno8_secure.c	standard
++bsd/dev/annibale/annibale_audio.c		standard
++bsd/dev/annibale/annibale_virtio_sound.c	standard
++bsd/dev/annibale/annibale_guard.c		standard
++bsd/dev/annibale/annibale_haptic.c	standard
++bsd/dev/annibale/annibale_image.c		standard
++bsd/dev/annibale/annibale_virtio_blk.c	standard
++bsd/dev/annibale/annibale_sparse.c	standard
++bsd/dev/annibale/annibale_apfs_check.c	optional apfs
++bsd/dev/annibale/annibale_apfs_check_walk.c	optional apfs
++bsd/dev/annibale/annibale_apfs_check_write.c	optional apfs
++bsd/dev/annibale/annibale_qmi.c		standard
++bsd/dev/annibale/annibale_qrtr.c		standard
++bsd/dev/annibale/annibale_lx.c		standard
++bsd/dev/annibale/annibale_sta.c		standard
++bsd/dev/annibale/annibale_torch.c		standard
++bsd/dev/mhi/mhi_pcie.c		standard
++bsd/dev/mhi/mhi_pcie_power.c	standard
++bsd/dev/mhi/mhi_pcie_fw.c		standard
++bsd/dev/mhi/mhi_pcie_wlfw.c		standard
++bsd/dev/mhi/mhi_boot.c		standard
++bsd/dev/annibale/annibale_battery.c		standard
++bsd/dev/annibale/annibale_cpufreq.c		standard
++bsd/dev/annibale/annibale_buttons.c		standard
++bsd/dev/annibale/annibale_bt_uart.c		standard
++bsd/dev/annibale/annibale_bt_hci.c		standard
++bsd/dev/annibale/annibale_bt_ios.c		standard
++bsd/dev/annibale/annibale_audio_amp.c	standard
++bsd/dev/annibale/annibale_audio_reach.c	standard
++bsd/dev/annibale/annibale_adsp.c		standard
++bsd/dev/annibale/annibale_mic.c		standard
++bsd/dev/annibale/annibale_camera.c	standard
++bsd/dev/annibale/annibale_rpmh.c	standard
++bsd/dev/annibale/annibale_iris.c		standard
++bsd/dev/annibale/annibale_iris_hw.c	standard
++bsd/dev/annibale/annibale_iris_hfi.c	standard
++bsd/dev/annibale/annibale_sensors.c	standard
++bsd/dev/annibale/annibale_ipa.c		standard
++bsd/dev/annibale/annibale_modem.c	standard
+ 
+ bsd/libkern/crc32.c			standard
+ bsd/libkern/random.c			standard
+@@ -155,6 +221,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+ bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
+ bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
+ bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
++bsd/miscfs/apfs/apfs_deflate.c		optional apfs
++bsd/miscfs/apfs/apfs_zbitmap.c		optional apfs
++bsd/miscfs/apfs/apfs_lib.c		optional apfs
++bsd/miscfs/apfs/apfs_write.c		optional apfs
++bsd/miscfs/apfs/apfs_store.c		optional apfs
++bsd/miscfs/apfs/apfs_vfsops.c		optional apfs
++bsd/miscfs/apfs/apfs_vnops.c		optional apfs
++bsd/miscfs/ramfs/ramfs.c			optional ramfs
+ 
+ bsd/miscfs/routefs/routefs_ops.c	optional routefs
+ 
+@@ -380,6 +454,7 @@ bsd/security/audit/audit_syscalls.c		standard
+ bsd/security/audit/audit_worker.c		optional config_audit
+ 
+ bsd/pthread/pthread_shims.c		standard
++bsd/pthread/pthread_kext_static.c    standard
+ bsd/pthread/pthread_priority.c		standard
+ bsd/pthread/pthread_workqueue.c		standard
+ 
+@@ -403,6 +478,7 @@ bsd/kern/kern_debug.c			standard
+ bsd/kern/kern_symfile.c			standard
+ bsd/kern/kern_descrip.c			standard
+ bsd/kern/kern_guarded.c			standard
++bsd/kern/kern_minimac.c			optional config_macf
+ bsd/kern/kern_event.c			standard
+ bsd/kern/kern_control.c			optional networking bound-checks
+ bsd/kern/kern_exec.c			standard
+diff --git a/bsd/dev/arm/km.c b/bsd/dev/arm/km.c
+index 3acfc7b..d740b57 100644
+--- a/bsd/dev/arm/km.c
++++ b/bsd/dev/arm/km.c
+@@ -199,6 +199,15 @@ kmioctl(dev_t dev, u_long cmd, caddr_t data, int flag, proc_t p)
+ 		error = EINVAL;
+ 		break;
+ 
++	case TIOCSCTTY:
++		/*
++		 * The console is every daemon's standard error in this system. If
++		 * the first session leader to open it took it for its controlling
++		 * terminal, its exit would revoke the console for all the others.
++		 */
++		error = ENOTTY;
++		break;
++
+ 	/* Bodge in the CLOCAL flag as the km device is always local */
+ 	case TIOCSETA_32:
+ 	case TIOCSETAW_32:
+@@ -246,6 +255,7 @@ fallthrough:
+  *		assumptions here, this routine should be static (and
+  *		inlined, given there is only one call site).
+  */
++
+ int
+ kmputc(__unused dev_t dev, char c)
+ {
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 0906700..d1fc9df 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -36,6 +36,104 @@
+ #include <security/mac_framework.h>
+ #endif
+ 
++#include <sys/attr.h>
++
++/*
++ * Bring-up aid: boot-arg systrace=1 logs every BSD system call that fails,
++ * systrace=2 logs all of them (to the kernel message buffer). For calls that
++ * take a path, the path is shown. systrace_name=NAME keeps it to the processes
++ * of that name: with a whole system running, everybody's failed calls are
++ * megabytes a minute.
++ */
++static TUNABLE(uint32_t, systrace_level, "systrace", 0);
++static TUNABLE_STR(systrace_name, MAXCOMLEN + 1, "systrace_name", "");
++extern const char *syscallnames[];
++
++static void
++systrace_report(struct proc *proc, unsigned short syscode, struct uthread *uthread, int error)
++{
++	/* system calls whose first (or, for the second list, second) argument is a path */
++	static const unsigned short path_arg0[] = {
++		SYS_open, SYS_link, SYS_unlink, SYS_chdir, SYS_mknod, SYS_chmod, SYS_chown, SYS_access, SYS_readlink,
++		SYS_execve, SYS_chroot, SYS_rename, SYS_mkdir, SYS_rmdir, SYS_pathconf, SYS_getattrlist, SYS_setattrlist,
++		SYS_getxattr, SYS_listxattr, SYS_fsctl, SYS_stat64, SYS_lstat64, SYS_statfs64, SYS_open_nocancel,
++		SYS_open_dprotected_np, SYS_symlink, SYS_unmount, SYS_stat64_extended, SYS_lstat64_extended,
++	};
++	static const unsigned short path_arg1[] = {
++		SYS_mount, SYS_posix_spawn, SYS_openat, SYS_openat_nocancel, SYS_fstatat64, SYS_faccessat, SYS_readlinkat,
++		SYS_getattrlistat, SYS_mkdirat, SYS_unlinkat,
++	};
++	char path[160] = "";
++	/*
++	 * Two calls are worth more than their arguments' addresses, because what they ASK is the whole
++	 * of what they do. __mac_syscall carries the policy's name and the request number: this
++	 * kernel's AMFI stand-in answers only 0x5a and 0x60 and returns ENOPOLICY to anything else
++	 * (bsd/kern/kern_minimac.c), so a daemon refused there is refused in a way nothing in user
++	 * space can see -- and a library of ours cannot watch it either, since the call is made inside
++	 * libsystem and dyld interposing only stands between images. The name matters as much as the
++	 * number: the same call goes to Sandbox as well. And sysctl carries its MIB, which is the only
++	 * thing that says what was asked about.
++	 */
++	char detail[112] = "";
++	size_t done;
++
++	if (systrace_level < 2 && (error == 0 || error == EJUSTRETURN || error == ERESTART)) {
++		return;
++	}
++	if (systrace_name[0] != 0 && strncmp(proc->p_comm, systrace_name, MAXCOMLEN) != 0) {
++		return;
++	}
++	for (unsigned i = 0; i < sizeof(path_arg0) / sizeof(path_arg0[0]); i++) {
++		if (path_arg0[i] == syscode) {
++			(void)copyinstr((user_addr_t)uthread->uu_arg[0], path, sizeof(path), &done);
++		}
++	}
++	for (unsigned i = 0; i < sizeof(path_arg1) / sizeof(path_arg1[0]); i++) {
++		if (path_arg1[i] == syscode) {
++			(void)copyinstr((user_addr_t)uthread->uu_arg[1], path, sizeof(path), &done);
++		}
++	}
++	path[sizeof(path) - 1] = 0;
++	if (syscode == SYS___mac_syscall) {
++		char policy[32] = "";
++
++		(void)copyinstr((user_addr_t)uthread->uu_arg[0], policy, sizeof(policy), &done);
++		policy[sizeof(policy) - 1] = 0;
++		snprintf(detail, sizeof(detail), " policy \"%s\" request %lld", policy,
++		    (long long)uthread->uu_arg[1]);
++	} else if (syscode == SYS_sysctl) {
++		int mib[6];
++		unsigned count = (unsigned)uthread->uu_arg[1];
++
++		if (count > 6) {
++			count = 6;
++		}
++		if (count > 0 && copyin((user_addr_t)uthread->uu_arg[0], mib, count * sizeof(mib[0])) == 0) {
++			size_t used = (size_t)snprintf(detail, sizeof(detail), " mib");
++
++			for (unsigned i = 0; i < count && used + 12 < sizeof(detail); i++) {
++				used += (size_t)snprintf(detail + used, sizeof(detail) - used, " %d", mib[i]);
++			}
++		}
++	} else if (syscode == SYS_getattrlist || syscode == SYS_fgetattrlist || syscode == SYS_getattrlistat) {
++		/* the attribute groups asked for and the options decide most of getattrlist's EINVALs */
++		struct attrlist al;
++		unsigned at = syscode == SYS_getattrlistat ? 2 : 1;
++
++		if (copyin((user_addr_t)uthread->uu_arg[at], &al, sizeof(al)) == 0) {
++			snprintf(detail, sizeof(detail), " attrs %u cmn 0x%x vol 0x%x dir 0x%x file 0x%x fork 0x%x opts 0x%llx",
++			    al.bitmapcount, al.commonattr, al.volattr, al.dirattr, al.fileattr, al.forkattr,
++			    (unsigned long long)uthread->uu_arg[at + 3]);
++		}
++	}
++	detail[sizeof(detail) - 1] = 0;
++	printf("systrace: %s[%d] %s(0x%llx, 0x%llx, 0x%llx, 0x%llx)%s%s%s%s = %d\n",
++	    proc->p_comm, proc_getpid(proc), syscallnames[syscode],
++	    (unsigned long long)uthread->uu_arg[0], (unsigned long long)uthread->uu_arg[1],
++	    (unsigned long long)uthread->uu_arg[2], (unsigned long long)uthread->uu_arg[3],
++	    path[0] ? " \"" : "", path, path[0] ? "\"" : "", detail, error);
++}
++
+ #if CONFIG_DTRACE
+ extern int32_t dtrace_systrace_syscall(struct proc *, void *, int *);
+ extern void dtrace_systrace_syscall_return(unsigned short, int, int *);
+@@ -181,6 +279,10 @@ unix_syscall(
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+ 
++	if (__improbable(systrace_level != 0)) {
++		systrace_report(proc, syscode, uthread, error);
++	}
++
+ #if CONFIG_MACF
+ skip_syscall:
+ #endif /* CONFIG_MACF */
+diff --git a/bsd/dev/memdev.c b/bsd/dev/memdev.c
+index d24535d..1cc966a 100644
+--- a/bsd/dev/memdev.c
++++ b/bsd/dev/memdev.c
+@@ -159,7 +159,8 @@ static const struct cdevsw mdevcdevsw = {
+ 
+ struct mdev {
+ 	uint64_t        mdBase;         /* base page number (pages are assumed to be 4K). Multiply by 4096 to find actual address */
+-	uint32_t        mdSize;         /* size in pages (pages are assumed to be 4K). Multiply by 4096 to find actual size. */
++	uint64_t        mdSize;         /* size in pages (pages are assumed to be 4K). Multiply by 4096 to find actual size.
++	                                 * 64 bits wide so that "mdSize << 12" does not wrap for a disk of 4 GB or more. */
+ 	int                     mdFlags;        /* flags */
+ 	int                     mdSecsize;      /* sector size */
+ 	int                     mdBDev;         /* Block device number */
+@@ -179,6 +180,7 @@ int mdevCMajor = -1;
+ static int      mdevioctl(dev_t dev, u_long cmd, caddr_t data, int flag, struct proc *p, int is_char);
+ dev_t           mdevadd(int devid, uint64_t base, unsigned int size, int phys);
+ dev_t           mdevlookup(int devid);
++int             mdevgetkernelrange(dev_t dev, vm_offset_t *base, uint64_t *size);
+ void            mdevremoveall(void);
+ int             mdevgetrange(int devid, uint64_t *base, uint64_t *size);
+ 
+@@ -245,7 +247,9 @@ mdevrw(dev_t dev, struct uio *uio, __unused int ioflag)
+ 	if (uio->uio_offset > (mdev[devid].mdSize << 12)) {
+ 		count = 0;
+ 	} else {
+-		count = imin(uio_resid(uio), (mdev[devid].mdSize << 12) - uio->uio_offset);
++		uint64_t room = (mdev[devid].mdSize << 12) - (uint64_t)uio->uio_offset;
++
++		count = (uint64_t)uio_resid(uio) < room ? (int)uio_resid(uio) : (int)(room > INT_MAX ? INT_MAX : room);
+ 	}
+ 
+ 	status = uiomove64(mdata, count, uio);     /* Move the data */
+@@ -450,8 +454,8 @@ mdevioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag,
+ 		}
+ 		memdev_info->mi_mdev = TRUE;
+ 		memdev_info->mi_phys = (mdev[devid].mdFlags & mdPhys) ? TRUE : FALSE;
+-		memdev_info->mi_base = (uint32_t)mdev[devid].mdBase;
+-		memdev_info->mi_size = mdev[devid].mdSize;
++		memdev_info->mi_base = mdev[devid].mdBase;
++		memdev_info->mi_size = (typeof(memdev_info->mi_size))mdev[devid].mdSize;
+ 		break;
+ 
+ 	default:
+@@ -720,6 +724,26 @@ mdevlookup(int devid)
+ 	return mdev[devid].mdBDev;                                                      /* Return the device number */
+ }
+ 
++/*
++ * For a filesystem that reads a memory disk in place: where the disk is in the kernel's
++ * address space. Not for disks given by physical address (those are not mapped).
++ */
++int
++mdevgetkernelrange(dev_t dev, vm_offset_t *base, uint64_t *size)
++{
++	for (int i = 0; i < NB_MAX_MDEVICES; i++) {
++		if ((mdev[i].mdFlags & mdInited) && mdev[i].mdBDev == dev) {
++			if (mdev[i].mdFlags & mdPhys) {
++				return ENOTSUP;
++			}
++			*base = (vm_offset_t)(mdev[i].mdBase << 12);
++			*size = mdev[i].mdSize << 12;
++			return 0;
++		}
++	}
++	return ENXIO;
++}
++
+ void
+ mdevremoveall(void)
+ {
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index ffe7ce0..1759d44 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -146,6 +146,13 @@
+ #include <net/if_ether.h>               /* for ether_family_init() */
+ #include <net/if_gif.h>                 /* for gif_init() */
+ #include <miscfs/devfs/devfsdefs.h>     /* for devfs_kernel_mount() */
++#include <sys/annibale_input.h>
++#include <sys/annibale_audio.h>
++#include <sys/annibale_virtio_blk.h>
++#include <sys/annibale_sparse.h>
++#if APFS
++#include <sys/annibale_apfs_check.h>
++#endif
+ #include <vm/vm_kern.h>                 /* for kmem_suballoc() */
+ #include <sys/proc_uuid_policy.h>       /* proc_uuid_policy_init() */
+ #include <netinet/flow_divert.h>        /* flow_divert_init() */
+@@ -457,7 +464,12 @@ bsd_rooted_ramdisk(void)
+ 		panic("failed to allocate devpath string!");
+ 	}
+ 
+-	if (PE_parse_boot_argn("rd", dev_path, MAXPATHLEN)) {
++	/*
++	 * (rootdev= as well: iOS 26's launchd takes "rd=md0" in the boot-args for a restore
++	 * environment, so a RAM disk root that is to boot normally is named with rootdev=.)
++	 */
++	if (PE_parse_boot_argn("rd", dev_path, MAXPATHLEN) ||
++	    PE_parse_boot_argn("rootdev", dev_path, MAXPATHLEN)) {
+ 		if (strncmp(dev_path, RAMDEV, strlen(RAMDEV)) == 0) {
+ 			is_ramdisk = true;
+ 		}
+@@ -498,7 +510,7 @@ bsd_init(void)
+ 	check_for_failure_injection(XNU_STAGE_BSD_INIT_START);
+ #endif
+ 
+-#define DEBUG_BSDINIT 0
++#define DEBUG_BSDINIT 1 /* bring-up: trace bsd_init steps (only visible with -enable_kprintf_spam) */
+ 
+ #if DEBUG_BSDINIT
+ #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
+@@ -698,6 +710,24 @@ bsd_init(void)
+ 	IOKitInitializeTime();
+ 
+ 	/* Initialize the file systems. */
++	extern int desiredvnodes;
++	/*
++	 * Capacity tier upgrade for Annibale (SM8750 / 16 GiB RAM).
++	 * Upgrade legacy BCM2837 limit (CONFIG_VNODES=1024) to large tier:
++	 * Sized based on (sane_size / 65536) + 1024, clamped to [65536, 263168].
++	 * This ensures that vntblinit() and nchinit() allocate full-capacity
++	 * vnode tables and enlarged namecache hash buckets for 16 GiB RAM.
++	 */
++	if (desiredvnodes < 65536) {
++		int target_vnodes = (int)(sane_size / 65536) + 1024;
++		if (target_vnodes < 65536) {
++			target_vnodes = 65536;
++		} else if (target_vnodes > 263168) {
++			target_vnodes = 263168;
++		}
++		desiredvnodes = target_vnodes;
++	}
++
+ 	bsd_init_kprintf("calling vfsinit\n");
+ 	vfsinit();
+ 
+@@ -1002,6 +1032,14 @@ bsd_init(void)
+ 
+ 		bsd_init_kprintf("calling devfs_kernel_mount\n");
+ 		devfs_kernel_mount(mounthere);
++		annibale_input_init();           /* /dev/annibale-touch */
++		annibale_audio_init();           /* /dev/annibale-audio */
++		annibale_virtio_blk_init();      /* /dev/rvblk0, a disk image of the host (QEMU) */
++		annibale_sparse_init();          /* /dev/rsp0, part of an image too big to hold */
++#if APFS
++		/* mounts and walks /dev/rvblk0 once userland has /private/var up */
++		annibale_apfs_check_init();
++#endif
+ 	}
+ #endif /* DEVFS */
+ 
+diff --git a/bsd/kern/hvg_sysctl.c b/bsd/kern/hvg_sysctl.c
+index fb0b67c..57718ba 100644
+--- a/bsd/kern/hvg_sysctl.c
++++ b/bsd/kern/hvg_sysctl.c
+@@ -27,8 +27,10 @@
+  */
+ 
+ #include <sys/sysctl.h>
++#include <sys/proc.h>
+ #include <libkern/libkern.h>
+ #include <kern/hvg_hypercall.h>
++#include <pexpert/pexpert.h>
+ #include <stdbool.h>
+ 
+ /* Translate hypercall error code to syscall error code */
+@@ -132,6 +134,39 @@ sysctl_get_bootsessionuuid(__unused struct sysctl_oid *oidp,
+ 	return SYSCTL_OUT(req, &uuid, sizeof(uuid));
+ }
+ 
++/*
++ * Processes named here are told they run on a hypervisor even when the machine
++ * does not. Espresso (the neural network runtime behind Vision) rewrites any
++ * engine it is asked for to its CPU engine inside a VM, and this machine has
++ * no Apple Neural Engine: mediaanalysisd's Vision models run on CPU. Every
++ * other process keeps the true answer -- cameracaptured strips all rear
++ * cameras (PortTypeBack*) when kern.hv_vmm_present == 1 and its ANE models
++ * use tunneled_ane_op; bluetoothd and audiomxd also branch on it. Boot-arg
++ * ane_vmm_procs replaces the default list.
++ */
++static char vmm_spoof_procs[128] = "mediaanalysisd";
++
++static bool
++vmm_spoof_listed(const char *name)
++{
++	const char *item = vmm_spoof_procs;
++
++	while (*item != '\0') {
++		const char *end = item;
++		size_t len;
++
++		while (*end != '\0' && *end != ',') {
++			end++;
++		}
++		len = (size_t)(end - item);
++		if (len != 0 && strlen(name) == len && strncmp(item, name, len) == 0) {
++			return true;
++		}
++		item = *end == ',' ? end + 1 : end;
++	}
++	return false;
++}
++
+ static int
+ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
+     __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+@@ -146,6 +181,14 @@ sysctl_vmm_present(__unused struct sysctl_oid *oidp,
+ 	vmm_present = cpuid_vmm_present();
+ #endif
+ 
++	if (!vmm_present) {
++		char name[32] = "";
++
++		proc_selfname(name, sizeof(name));
++		if (vmm_spoof_listed(name)) {
++			vmm_present = 1;
++		}
++	}
+ 	vmm_present = !!vmm_present;
+ 	return SYSCTL_OUT(req, &vmm_present, sizeof(vmm_present));
+ }
+@@ -207,6 +250,8 @@ hvg_sysctl_init(void)
+ 			sysctl_register_oid_early(hvg_sysctl[i].oid);
+ 		}
+ 	}
++
++	(void) PE_parse_boot_argn("ane_vmm_procs", vmm_spoof_procs, sizeof(vmm_spoof_procs) - 1);
+ }
+ 
+ STARTUP(SYSCTL, STARTUP_RANK_MIDDLE, hvg_sysctl_init);
+diff --git a/bsd/kern/kern_event.c b/bsd/kern/kern_event.c
+index a7b2742..b67e599 100644
+--- a/bsd/kern/kern_event.c
++++ b/bsd/kern/kern_event.c
+@@ -8912,22 +8912,21 @@ kev_post_msg_internal(struct kev_msg *event_msg, int wait)
+ 	}
+ #endif /* SKYWALK && XNU_TARGET_OS_OSX */
+ 
+-	/* Verify the message is small enough to fit in one mbuf w/o cluster */
++	/* Verify the message fits in a single mbuf or mbuf cluster */
+ 	total_size = KEV_MSG_HEADER_SIZE;
+ 
+ 	for (i = 0; i < 5; i++) {
+ 		if (event_msg->dv[i].data_length == 0) {
+ 			break;
+ 		}
++		if (event_msg->dv[i].data_length > MCLBYTES - total_size) {
++			os_atomic_inc(&kevtstat.kes_toobig, relaxed);
++			return EMSGSIZE;
++		}
+ 		total_size += event_msg->dv[i].data_length;
+ 	}
+ 
+-	if (total_size > MLEN) {
+-		os_atomic_inc(&kevtstat.kes_toobig, relaxed);
+-		return EMSGSIZE;
+-	}
+-
+-	m = m_get(wait, MT_DATA);
++	m = total_size > MLEN ? m_getcl(wait, MT_DATA, 0) : m_get(wait, MT_DATA);
+ 	if (m == 0) {
+ 		os_atomic_inc(&kevtstat.kes_nomem, relaxed);
+ 		return ENOMEM;
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 2467b24..96f1f5e 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1919,6 +1919,9 @@ SYSCTL_PROC(_vm, OID_AUTO, shared_region_control,
+  *		activators should not be given the opportunity to attempt
+  *		to activate the image.
+  */
++/* Bring-up aid: with boot-arg systrace set, say which stage of an exec refused the image. */
++static TUNABLE(uint32_t, exec_trace, "systrace", 0);
++
+ static int
+ exec_mach_imgact(struct image_params *imgp)
+ {
+@@ -2076,6 +2079,9 @@ grade:
+ 	 * Actually load the image file we previously decided to load.
+ 	 */
+ 	lret = load_machfile(imgp, mach_header, thread, &map, &load_result);
++	if (lret != LOAD_SUCCESS && exec_trace) {
++		printf("exectrace: %s: load_machfile failed: %d\n", imgp->ip_ndp->ni_cnd.cn_pnbuf, lret);
++	}
+ 	if (lret != LOAD_SUCCESS) {
+ 		error = load_return_to_errno(lret);
+ 
+@@ -2989,6 +2995,9 @@ exec_activate_image(struct image_params *imgp)
+ 
+ again:
+ 	error = namei(ndp);
++	if (error && exec_trace) {
++		printf("exectrace: %s: namei failed: %d\n", excpath, error);
++	}
+ 	if (error) {
+ 		if (error == ERESTART) {
+ 			error = EINTR;
+@@ -3018,6 +3027,9 @@ again:
+ 	}
+ 
+ 	error = exec_check_permissions(imgp);
++	if (error && exec_trace) {
++		printf("exectrace: %s: exec_check_permissions failed: %d\n", imgp->ip_ndp->ni_cnd.cn_pnbuf, error);
++	}
+ 	if (error) {
+ 		goto bad;
+ 	}
+@@ -3517,6 +3529,58 @@ exec_handle_exception_port_actions(const struct image_params *imgp,
+ }
+ 
+ 
++/*
++ * Bring-up aid, boot-arg applog=1: what applications and other programs started without a
++ * terminal say is worth reading here. Their standard output and error, which launchd opens on
++ * /dev/null, go to the console instead (that shows NSLog and the "Terminating app due to
++ * uncaught exception" kind of message). With applog=2 every program also gets
++ * OS_ACTIVITY_DT_MODE, ACTIVITY_LOG_STDERR and CFLOG_FORCE_STDERR in its environment, which
++ * make os_log and CFLog write to standard error as well:
++ * everything any program logs, and a much slower system. applog_name=NAME[,NAME...] with
++ * applog=1 does that for the programs whose file names begin with one of the NAMEs only,
++ * which is how to read what one application extension has to say (launchd starts those for
++ * whoever asks, so there is no job description of ours to put the variable in).
++ */
++static TUNABLE(uint32_t, exec_applog, "applog", 0);
++static TUNABLE_STR(exec_applog_name, 128, "applog_name", "");
++
++static bool
++exec_applog_oslog(struct image_params *imgp)
++{
++	const char *name, *p = exec_applog_name;
++
++	if (exec_applog >= 2) {
++		return true;
++	}
++	if (exec_applog == 0 || *p == 0 || imgp->ip_ndp == NULL) {
++		return false;
++	}
++	name = imgp->ip_ndp->ni_cnd.cn_nameptr;
++	while (*p != 0) {
++		const char *word = p;
++
++		while (*p != 0 && *p != ',') {
++			p++;
++		}
++		if (p != word && (size_t)(p - word) <= imgp->ip_ndp->ni_cnd.cn_namelen && strncmp(word, name, (size_t)(p - word)) == 0) {
++			return true;
++		}
++		if (*p == ',') {
++			p++;
++		}
++	}
++	return false;
++}
++
++static const char *
++exec_applog_path(int fd, const char *path)
++{
++	if (exec_applog && (fd == 1 || fd == 2) && strcmp(path, "/dev/null") == 0) {
++		return "/dev/console";
++	}
++	return path;
++}
++
+ /*
+  * exec_handle_file_actions
+  *
+@@ -3587,7 +3651,7 @@ exec_handle_file_actions(struct image_params *imgp, short psa_flags)
+ 			AUDIT_SUBCALL_ENTER(OPEN, p, uthread);
+ 
+ 			NDINIT(ndp, LOOKUP, OP_OPEN, FOLLOW | AUDITVNPATH1, UIO_SYSSPACE,
+-			    CAST_USER_ADDR_T(psfa->psfaa_openargs.psfao_path),
++			    CAST_USER_ADDR_T(exec_applog_path(psfa->psfaa_filedes, psfa->psfaa_openargs.psfao_path)),
+ 			    imgp->ip_vfs_context);
+ 
+ 			error = open1(imgp->ip_vfs_context, ndp,
+@@ -3750,6 +3814,12 @@ exec_handle_file_actions(struct image_params *imgp, short psa_flags)
+ 
+ 		/* All file actions failures are considered fatal, per POSIX */
+ 
++		if (error && exec_trace) {
++			printf("exectrace: %s[%d]: file action %d on fd %d failed: %d (%s)\n", p->p_comm, proc_getpid(p),
++			    psfa->psfaa_type, psfa->psfaa_filedes, error,
++			    psfa->psfaa_type == PSFA_OPEN ? psfa->psfaa_openargs.psfao_path :
++			    psfa->psfaa_type == PSFA_CHDIR ? psfa->psfaa_chdirargs.psfac_path : "");
++		}
+ 		if (error) {
+ 			if (PSFA_OPEN == psfa->psfaa_type) {
+ 				DTRACE_PROC1(spawn__open__failure, uintptr_t,
+@@ -3968,12 +4038,17 @@ spawn_validate_persona(struct _posix_spawn_persona_info *px_persona)
+ {
+ 	int error = 0;
+ 	struct persona *persona = NULL;
+-	kauth_cred_t mycred = kauth_cred_get();
+-
+-	if (!IOCurrentTaskHasEntitlement( PERSONA_MGMT_ENTITLEMENT)) {
+-		return EPERM;
+-	}
+ 
++	/*
++	 * annibale: three of the four checks below cannot be passed in this port, and all stand in
++	 * the way of something ordinary. The entitlement is one nobody carries here (nothing is
++	 * signed, AMFI is a stub), and the persona is one nobody makes -- yet a package manager
++	 * becomes root by asking for exactly this: Sileo spawns apt and dpkg into persona 99 with
++	 * the uid it wants (its APTWrapper), from a process that is not root. Refused here, the
++	 * spawn failed before the program was ever started, and the application waited for an
++	 * answer that could not come. The check that still means something -- the size of the
++	 * group list -- stays; see spawn_persona_adopt() below for what happens then.
++	 */
+ 	if (px_persona->pspi_flags & POSIX_SPAWN_PERSONA_GROUPS) {
+ 		if (px_persona->pspi_ngroups > NGROUPS_MAX) {
+ 			return EINVAL;
+@@ -3981,17 +4056,9 @@ spawn_validate_persona(struct _posix_spawn_persona_info *px_persona)
+ 	}
+ 
+ 	persona = persona_lookup(px_persona->pspi_id);
+-	if (!persona) {
+-		return ESRCH;
+-	}
+-
+-	// non-root process should not be allowed to set persona with uid/gid 0
+-	if (!kauth_cred_issuser(mycred) &&
+-	    (px_persona->pspi_uid == 0 || px_persona->pspi_gid == 0)) {
+-		error = EPERM;
++	if (persona) {
++		persona_put(persona);
+ 	}
+-
+-	persona_put(persona);
+ 	return error;
+ }
+ 
+@@ -4038,7 +4105,38 @@ spawn_persona_adopt(proc_t p, struct _posix_spawn_persona_info *px_persona)
+ 	 */
+ 	persona = persona_lookup(px_persona->pspi_id);
+ 	if (!persona) {
+-		return ESRCH;
++		/*
++		 * annibale: there are no personas in this port -- nothing makes them, and
++		 * kpersona_find_by_type() answers "no such process" to everyone who asks. iOS's own
++		 * programs get along without them, but a package manager becomes root by way of one:
++		 * Sileo asks posix_spawn for persona 99 with OVERRIDE and uid 0 (its APTWrapper), and
++		 * that is how it runs apt and dpkg. With the persona missing the lookup failed, the
++		 * whole spawn failed with ESRCH, and the application sat for ever waiting for an
++		 * answer from a program that was never started. What the caller is after is the
++		 * credential, not the persona, so the credential is what it gets: the uid, gid and
++		 * groups it asked for, set on the process being spawned.
++		 *
++		 * And the count of processes per real uid follows, as proc_set_persona_internal() keeps
++		 * it: fork1() counted the new process under the parent's uid (mobile's), its exit takes
++		 * it off under the one it has then (root's). Without that, every program Sileo ran as
++		 * root took one away from root's count that had never been given, and the next process
++		 * of root's to exit once the count reached nothing panicked the kernel ("chgproccnt:
++		 * lost user").
++		 */
++		/* proc_ucred_unsafe() is OK because p is a fork/exec/... child */
++		uid_t old_ruid = kauth_cred_getruid(proc_ucred_unsafe(p));
++		uid_t new_ruid;
++
++		kauth_cred_proc_update(p, PROC_SETTOKEN_SETUGID,
++		    ^bool (kauth_cred_t parent __unused, kauth_cred_t model) {
++			return kauth_cred_model_setpersona(model, px_persona);
++		});
++		new_ruid = kauth_cred_getruid(proc_ucred_unsafe(p));
++		if (new_ruid != old_ruid) {
++			(void)chgproccnt(new_ruid, 1);
++			(void)chgproccnt(old_ruid, -1);
++		}
++		return 0;
+ 	}
+ 
+ 	return persona_proc_adopt(p, persona,
+@@ -4913,6 +5011,9 @@ do_fork1:
+ 		uthread->uu_ar = NULL;
+ #endif
+ 		error = exec_handle_port_actions(imgp, &port_actions);
++		if (error && exec_trace) {
++			printf("exectrace: exec_handle_port_actions failed: %d\n", error);
++		}
+ #if CONFIG_AUDIT
+ 		/* Restore the AUE_POSIX_SPAWN audit record. */
+ 		uthread->uu_ar = save_uu_ar;
+@@ -4954,6 +5055,9 @@ do_fork1:
+ 			}
+ 
+ 			error = spawn_posix_cred_adopt(p, imgp->ip_px_pcred_info);
++			if (error && exec_trace) {
++				printf("exectrace: spawn_posix_cred_adopt failed: %d\n", error);
++			}
+ 			if (error != 0) {
+ 				goto bad;
+ 			}
+@@ -4975,6 +5079,9 @@ do_fork1:
+ 			 * being executed.
+ 			 */
+ 			error = spawn_persona_adopt(p, imgp->ip_px_persona);
++			if (error && exec_trace) {
++				printf("exectrace: spawn_persona_adopt failed: %d\n", error);
++			}
+ 			if (error != 0) {
+ 				goto bad;
+ 			}
+@@ -5219,6 +5326,9 @@ bad_px_sa:
+ 	}
+ 
+ bad:
++	if (error && exec_trace) {
++		printf("exectrace: %s[%d]: posix_spawn failed: %d\n", p->p_comm, proc_getpid(p), error);
++	}
+ 
+ 	if (error == 0) {
+ 		/* reset delay idle sleep status if set */
+@@ -6724,10 +6834,75 @@ bad:
+  * Note:	The argument and environment vectors are user space pointers
+  *		to arrays of user space pointers.
+  */
++/*
++ * Bring-up aid: the sysctl kern.exec_inject holds "LIBRARY NAME NAME ..."; every program
++ * whose file name is one of the NAMEs is started with DYLD_INSERT_LIBRARIES=LIBRARY in its
++ * environment, so that dyld loads our library into it. Several such groups may follow each
++ * other, separated by ";". A program named in more than one group gets every one of those
++ * libraries, joined with ":" in the one DYLD_INSERT_LIBRARIES, so SpringBoard can carry both
++ * our window-server library and the tweak loader. launchd refuses to pass DYLD_ variables
++ * from a job description, which is why the kernel adds this one. Set once by our init (from
++ * etc/inject.conf) before it hands over to launchd.
++ */
++static char exec_inject_conf[4096];
++SYSCTL_STRING(_kern, OID_AUTO, exec_inject, CTLFLAG_RW | CTLFLAG_LOCKED, exec_inject_conf, sizeof(exec_inject_conf),
++    "LIBRARY NAME... [; LIBRARY NAME...]: programs started with the library inserted");
++
++static bool
++exec_inject_env(struct image_params *imgp, char *env, size_t size)
++{
++	const char *name, *p = exec_inject_conf;
++	size_t namelen, used;
++	bool any = false;
++
++	if (*p == 0 || imgp->ip_ndp == NULL) {
++		return false;
++	}
++	name = imgp->ip_ndp->ni_cnd.cn_nameptr;
++	namelen = imgp->ip_ndp->ni_cnd.cn_namelen;
++	used = strlcpy(env, "DYLD_INSERT_LIBRARIES=", size);
++	while (*p != 0) {
++		const char *library;
++		size_t liblen;
++		bool matched = false;
++
++		while (*p == ' ' || *p == ';') {
++			p++;
++		}
++		library = p;
++		while (*p != 0 && *p != ' ' && *p != ';') {
++			p++;
++		}
++		liblen = (size_t)(p - library);
++		while (*p == ' ') {
++			const char *word = ++p;
++
++			while (*p != 0 && *p != ' ' && *p != ';') {
++				p++;
++			}
++			if (!matched && (size_t)(p - word) == namelen && namelen != 0 && liblen != 0 &&
++			    strncmp(word, name, namelen) == 0) {
++				matched = true;         /* this group names this program; its library is added once */
++			}
++		}
++		if (matched && liblen != 0 && used + 1 + liblen < size) {
++			if (any) {
++				env[used++] = ':';      /* dyld takes several libraries separated by ":" */
++			}
++			memcpy(env + used, library, liblen);
++			used += liblen;
++			env[used] = 0;
++			any = true;
++		}
++	}
++	return any;
++}
++
+ __attribute__((noinline))
+ static int
+ exec_extract_strings(struct image_params *imgp)
+ {
++	char            inject_env[1024];
+ 	int error = 0;
+ 	int     ptr_size = (imgp->ip_flags & IMGPF_WAS_64BIT_ADDR) ? 8 : 4;
+ 	int new_ptr_size = (imgp->ip_flags & IMGPF_IS_64BIT_ADDR) ? 8 : 4;
+@@ -6897,6 +7072,41 @@ exec_extract_strings(struct image_params *imgp)
+ 		imgp->ip_envc++;
+ 	}
+ 
++	/* one more variable for the programs that get our library inside them (see exec_inject_env) */
++	if (exec_inject_env(imgp, inject_env, sizeof(inject_env))) {
++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(inject_env), UIO_SYSSPACE, TRUE);
++		if (error) {
++			goto bad;
++		}
++		if (imgp->ip_argspace < new_ptr_size) {
++			error = E2BIG;
++			goto bad;
++		}
++		imgp->ip_argspace -= new_ptr_size;
++		imgp->ip_envc++;
++	}
++	/*
++	 * ... and three for everybody when the logs are wanted on the console (see
++	 * exec_applog_path). iOS 26's libsystem_trace also wants ACTIVITY_LOG_STDERR before it
++	 * copies os_log to standard error, and CoreFoundation's own log (the uncaught exception
++	 * reason) wants CFLOG_FORCE_STDERR.
++	 */
++	static const char *const applog_env[] = {
++		"OS_ACTIVITY_DT_MODE=YES", "ACTIVITY_LOG_STDERR=1", "CFLOG_FORCE_STDERR=1",
++	};
++	for (unsigned i = 0; exec_applog_oslog(imgp) && i < sizeof(applog_env) / sizeof(applog_env[0]); i++) {
++		error = exec_add_user_string(imgp, CAST_USER_ADDR_T(applog_env[i]), UIO_SYSSPACE, TRUE);
++		if (error) {
++			goto bad;
++		}
++		if (imgp->ip_argspace < new_ptr_size) {
++			error = E2BIG;
++			goto bad;
++		}
++		imgp->ip_argspace -= new_ptr_size;
++		imgp->ip_envc++;
++	}
++
+ 	/* Save space for envv[] NULL terminator */
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+@@ -7788,12 +7998,26 @@ handle_mac_transition:
+ 	/* Update the process' identity version and set the security token.
+ 	 * Also, ensure we always see a modified identity version (rdar://129775819).
+ 	 */
+-	int previous_pid_version = proc_get_ro(p)->p_idversion;
+-	int new_pid_version;
+-	do {
+-		new_pid_version = OSIncrementAtomic(&nextpidversion);
+-	} while (new_pid_version == previous_pid_version);
+-	proc_setpidversion(p, new_pid_version);
++	/*
++	 * (annibale) Except when xpcproxy becomes the service it was spawned for: then the process keeps
++	 * xpcproxy's identity version, as if launchd had spawned the service itself, which is what launchd
++	 * means by eliding xpcproxy ("service will attempt to elide xpcproxy"; here it spawns xpcproxy
++	 * all the same). RunningBoard keeps the audit token of such a process from before the exec and
++	 * never takes the newer one: every entitlement check it made for it failed (SecTaskLoadEntitlements
++	 * error 3, a thousand times a minute with Safari open), and Safari's web processes got no
++	 * assertions ("target is not running or doesn't have entitlement
++	 * com.apple.runningboard.assertions.webkit"). Boot-arg xpcproxy_idversion=1: a new version, as XNU.
++	 */
++	static TUNABLE(uint32_t, xpcproxy_idversion, "xpcproxy_idversion", 0);
++
++	if (xpcproxy_idversion || strncmp(p->p_comm, "xpcproxy", sizeof(p->p_comm)) != 0) {
++		int previous_pid_version = proc_get_ro(p)->p_idversion;
++		int new_pid_version;
++		do {
++			new_pid_version = OSIncrementAtomic(&nextpidversion);
++		} while (new_pid_version == previous_pid_version);
++		proc_setpidversion(p, new_pid_version);
++	}
+ 	task_set_uniqueid(proc_task(p));
+ 
+ 	/*
+@@ -8767,6 +8991,11 @@ process_signature(proc_t p, struct image_params *imgp)
+ 	}
+ 
+ done:
++	if (error && exec_trace) {
++		printf("exectrace: %s[%d]: process_signature failed: %d (csflags 0x%x, mac %d, cs_error %d)\n",
++		    p->p_comm, proc_getpid(p), error, imgp->ip_csflags, imgp->ip_mac_return,
++		    signature_failure_reason != OS_REASON_NULL);
++	}
+ 	if (0 == error) {
+ 		/*
+ 		 * Update the new process's signature-dependent process state.
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+index 6f8a417..9e4b956 100644
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -1043,7 +1043,7 @@ __options_closed_decl(memorystatus_policy_t, uint8_t, {
+ 
+ static memorystatus_policy_t memstat_policy_config = kPolicyDefault;
+ 
+-#define MEMSTAT_PAGE_SHORTAGE_THRESHOLD_MAX ((uint32_t)(atop_64(max_mem) / 2))
++#define MEMSTAT_PAGE_SHORTAGE_THRESHOLD_MAX ((uint32_t)(atop_64(memstat_memory_size) / 2))
+ 
+ /*
+  * Jetsam Page Shortage Thresholds (PSTs):
+@@ -2054,7 +2054,7 @@ memorystatus_init(void)
+ 
+ 	memorystatus_sysproc_aging_aggr_pages = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_AGGR_SYSPROC_AGING_PERCENTAGE);
+ 
+-	if (max_mem <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
++	if (memstat_memory_size <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
+ 		memorystatus_delta = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_DELTA_PERCENTAGE_SMALL);
+ 	} else {
+ 		memorystatus_delta = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_DELTA_PERCENTAGE_LARGE);
+@@ -2063,7 +2063,7 @@ memorystatus_init(void)
+ 	if (memorystatus_critical_threshold_mb != 0) {
+ 		memstat_critical_threshold = atop_32(memorystatus_critical_threshold_mb << 20);
+ 	} else {
+-		if (max_mem <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
++		if (memstat_memory_size <= MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) {
+ 			memstat_critical_threshold = MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_CRITICAL_PERCENTAGE_SMALL);
+ 		} else {
+ 			memstat_critical_threshold = MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_CRITICAL_PERCENTAGE_LARGE);
+@@ -2077,8 +2077,8 @@ memorystatus_init(void)
+ 		/*
+ 		 * For historical reasons, devices with "medium"-sized memory configs have a different critical:idle:pressure ratio
+ 		 */
+-		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
+-		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
++		if ((memstat_memory_size > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
++		    (memstat_memory_size <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
+ 			memstat_idle_threshold = (MEMORYSTATUS_IDLE_RATIO_NUM_MEDIUM * memstat_critical_threshold) /
+ 			    MEMORYSTATUS_IDLE_RATIO_DENOM_MEDIUM;
+ 		} else {
+@@ -2091,8 +2091,8 @@ memorystatus_init(void)
+ 	if (memorystatus_pressure_threshold_mb != 0) {
+ 		memstat_soft_threshold = atop_32(memorystatus_pressure_threshold_mb << 20);
+ 	} else {
+-		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
+-		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
++		if ((memstat_memory_size > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
++		    (memstat_memory_size <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
+ 			memstat_soft_threshold = (MEMORYSTATUS_PRESSURE_RATIO_NUM_MEDIUM * memstat_critical_threshold) /
+ 			    MEMORYSTATUS_PRESSURE_RATIO_DENOM_MEDIUM;
+ 		} else {
+@@ -2107,11 +2107,11 @@ memorystatus_init(void)
+ 	if (memorystatus_reaper_threshold_mb != 0) {
+ 		memstat_reaper_threshold = atop_32(memorystatus_reaper_threshold_mb << 20);
+ 	} else {
+-		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
+-		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
++		if ((memstat_memory_size > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
++		    (memstat_memory_size <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
+ 			memstat_reaper_threshold = (MEMORYSTATUS_REAPER_RATIO_NUM_MEDIUM * memstat_critical_threshold) /
+ 			    MEMORYSTATUS_REAPER_RATIO_DENOM_MEDIUM;
+-		} else if (max_mem > MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD) {
++		} else if (memstat_memory_size > MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD) {
+ 			memstat_reaper_threshold = (MEMORYSTATUS_REAPER_RATIO_NUM_LARGE * memstat_critical_threshold) /
+ 			    MEMORYSTATUS_REAPER_RATIO_DENOM_LARGE;
+ 		} else {
+@@ -2124,8 +2124,8 @@ memorystatus_init(void)
+ 	if (memorystatus_reaper_minimum_age_seconds != MEMORYSTATUS_REAPER_SENTINAL_VALUE_MEANING_USE_DEFAULT) {
+ 		memstat_reaper_min_age_secs = memorystatus_reaper_minimum_age_seconds;
+ 	} else {
+-		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
+-		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
++		if ((memstat_memory_size > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
++		    (memstat_memory_size <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
+ 			memstat_reaper_min_age_secs = MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT_MEDIUM;
+ 		} else {
+ 			memstat_reaper_min_age_secs = MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT;
+@@ -2135,8 +2135,8 @@ memorystatus_init(void)
+ 	if (memorystatus_reaper_minimum_age_apps_seconds != MEMORYSTATUS_REAPER_SENTINAL_VALUE_MEANING_USE_DEFAULT) {
+ 		memstat_reaper_min_age_apps_secs = memorystatus_reaper_minimum_age_apps_seconds;
+ 	} else {
+-		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
+-		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
++		if ((memstat_memory_size > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
++		    (memstat_memory_size <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
+ 			memstat_reaper_min_age_apps_secs = MEMORYSTATUS_REAPER_MIN_AGE_APPS_SECS_DEFAULT_MEDIUM;
+ 		} else {
+ 			memstat_reaper_min_age_apps_secs = MEMORYSTATUS_REAPER_MIN_AGE_APPS_SECS_DEFAULT;
+@@ -2207,7 +2207,7 @@ memorystatus_init(void)
+ 	} else {
+ 		memorystatus_freeze_threshold = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_FREEZE_THRESHOLD_PERCENTAGE);
+ 	}
+-	assert(memorystatus_freeze_threshold < (unsigned int)atop_64(max_mem));
++	assert(memorystatus_freeze_threshold < (unsigned int)atop_64(memstat_memory_size));
+ 
+ 	if (memorystatus_swap_all_apps) {
+ 		/*
+diff --git a/bsd/kern/kern_memorystatus_internal.h b/bsd/kern/kern_memorystatus_internal.h
+index 8c9d6b2..7fdb393 100644
+--- a/bsd/kern/kern_memorystatus_internal.h
++++ b/bsd/kern/kern_memorystatus_internal.h
+@@ -277,7 +277,16 @@ memorystatus_action_t memorystatus_pick_action(jetsam_state_t state,
+     bool suspended_swappable_apps_remaining,
+     bool swappable_apps_remaining, int *jld_idle_kills);
+ 
+-#define MEMSTAT_PERCENT_TOTAL_PAGES(p) ((uint32_t)(p * atop_64(max_mem) / 100))
++/*
++ * annibale: the memory there is to manage. max_mem is the whole of the kernel's memory window, and
++ * here more than half of that window is the system image -- a RAM disk the kernel boots from, which
++ * is nobody's to use or to give back. Thresholds that are per cent of max_mem had idle daemons
++ * killed with a quarter of the usable memory still available, and the window server not long after.
++ * sane_size leaves the image (and the kernel itself) out.
++ */
++#define memstat_memory_size     sane_size
++
++#define MEMSTAT_PERCENT_TOTAL_PAGES(p) ((uint32_t)(p * atop_64(memstat_memory_size) / 100))
+ 
+ /*
+  * Take a (redacted) zprint snapshot along with the jetsam snapshot.
+diff --git a/bsd/kern/kern_priv.c b/bsd/kern/kern_priv.c
+index 88adf2d..30a0c99 100644
+--- a/bsd/kern/kern_priv.c
++++ b/bsd/kern/kern_priv.c
+@@ -82,6 +82,19 @@ priv_check_cred(kauth_cred_t cred, int priv, int flags)
+ #endif
+ 	int error;
+ 
++	/*
++	 * annibale: nothing is signed here and no process carries an entitlement (AMFI is a stub), so
++	 * every privilege that an entitlement would answer for is refused -- and iOS leans on one of
++	 * them for ordinary work. A daemon that goes to the network on behalf of an application
++	 * (trustd checking the certificate for whoever opened the connection, nsurlsessiond carrying
++	 * out its downloads) describes the connection to NECP as delegated, and without this
++	 * privilege the kernel refuses it with EPERM: the download then never starts and never fails.
++	 * These daemons run as mobile, so the "root gets everything" rule below does not reach them.
++	 */
++	if (priv == PRIV_NET_PRIVILEGED_SOCKET_DELEGATE) {
++		return 0;
++	}
++
+ 	/*
+ 	 * We first evaluate policies that may deny the granting of
+ 	 * privilege unilaterally.
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+index c25ed3f..5a6c370 100644
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -1107,6 +1107,14 @@ __pthread_kill(__unused proc_t p, struct __pthread_kill_args *uap,
+ 	thread_t target_act;
+ 	int error = 0;
+ 	int signum = uap->sig;
++
++#if defined(__arm64__)
++	if (signum == SIGABRT) {
++		extern void user_abort_trace(void);
++
++		user_abort_trace();             /* no crash reporter here: this is where an abort() gets recorded */
++	}
++#endif
+ 	struct uthread *uth;
+ 
+ 	target_act = (thread_t)port_name_to_thread(uap->thread_port,
+diff --git a/bsd/kern/sys_work_interval.c b/bsd/kern/sys_work_interval.c
+index b544bf3..9d9533d 100644
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -37,6 +37,24 @@
+ #include <kern/work_interval.h>
+ 
+ #include <libkern/libkern.h>
++#include <os/atomic_private.h>
++
++extern void annibale_perfctl_work_interval(uint32_t op, uint32_t wi_type,
++    uint64_t start, uint64_t finish, uint64_t deadline);
++
++struct annibale_wi_instance {
++	uint64_t wi_id;
++	uint64_t instance_id;
++	uint64_t start;
++	uint64_t finish;
++	uint64_t deadline;
++	uint64_t complexity;
++	uint32_t create_flags;
++	uint32_t _pad;
++	uint8_t  telemetry[0x28];
++};
++
++static _Atomic uint64_t wi_next_instance_id = 0;
+ 
+ int
+ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
+@@ -265,6 +283,32 @@ work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
+ 
+ 		break;
+ 
++	case 6:
++	case 7:
++	case 8: {
++		struct annibale_wi_instance inst;
++		uint32_t wi_type = WORK_INTERVAL_TYPE_LAST;
++
++		if (uap->arg == USER_ADDR_NULL || uap->len < 0x38 || uap->len > sizeof(inst)) {
++			return EINVAL;
++		}
++		bzero(&inst, sizeof(inst));
++		if ((error = copyin(uap->arg, &inst, uap->len)) != 0) {
++			return error;
++		}
++		if (kern_work_interval_lookup_type(current_thread(), uap->work_interval_id, &wi_type) != KERN_SUCCESS) {
++			return EINVAL;
++		}
++		if (operation == 6) {
++			uint64_t id = os_atomic_inc(&wi_next_instance_id, relaxed);
++			if ((error = copyout(&id, uap->arg + offsetof(struct annibale_wi_instance, instance_id), sizeof(id))) != 0) {
++				return error;
++			}
++		}
++		annibale_perfctl_work_interval(operation, wi_type, inst.start, inst.finish, inst.deadline);
++		return 0;
++	}
++
+ 	default:
+ 		return ENOTSUP;
+ 	}
+diff --git a/bsd/libkern/crc32.c b/bsd/libkern/crc32.c
+index a503508..d0deaa3 100644
+--- a/bsd/libkern/crc32.c
++++ b/bsd/libkern/crc32.c
+@@ -89,6 +89,27 @@ static uint32_t crc32_tab[] = {
+ 	0xb40bbe37, 0xc30c8ea1, 0x5a05df1b, 0x2d02ef8d
+ };
+ 
++#if defined(__arm64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++extern int gARM_FEAT_CRC32;
++
++__attribute__((target("crc")))
++static uint32_t
++crc32_arm(uint32_t crc, const uint8_t *p, size_t size)
++{
++	while (size >= sizeof(uint64_t)) {
++		uint64_t word;
++		__builtin_memcpy(&word, p, sizeof(word));
++		crc = __builtin_arm_crc32d(crc, word);
++		p += sizeof(word);
++		size -= sizeof(word);
++	}
++	while (size--) {
++		crc = __builtin_arm_crc32b(crc, *p++);
++	}
++	return crc;
++}
++#endif
++
+ uint32_t
+ crc32(uint32_t crc, const void *buf, size_t size)
+ {
+@@ -97,6 +118,13 @@ crc32(uint32_t crc, const void *buf, size_t size)
+ 	p = buf;
+ 	crc = crc ^ ~0U;
+ 
++#if defined(__arm64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++	/* The feature flag is zero until CPU capability discovery completes. */
++	if (gARM_FEAT_CRC32) {
++		return crc32_arm(crc, p, size) ^ ~0U;
++	}
++#endif
++
+ 	while (size--) {
+ 		crc = crc32_tab[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+ 	}
+diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
+index 4d50604..df62315 100644
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -136,8 +136,12 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
+ 		return ENOTSUP;
+ 	}
+ 
+-	/* check entitlement */
+-	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)) {
++	/*
++	 * check entitlement -- annibale: or process 1, the port's own init, unsigned, which binds
++	 * its choice of launchd jobs and the like onto the read-only iOS root volume before it
++	 * hands over to launchd (userland/src/init.c, root_apfs=)
++	 */
++	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) && proc_getpid(current_proc()) != 1) {
+ 		return EPERM;
+ 	}
+ 
+diff --git a/bsd/miscfs/devfs/devfs_vfsops.c b/bsd/miscfs/devfs/devfs_vfsops.c
+index f14f195..702485a 100644
+--- a/bsd/miscfs/devfs/devfs_vfsops.c
++++ b/bsd/miscfs/devfs/devfs_vfsops.c
+@@ -112,8 +112,18 @@ devfs_init(__unused struct vfsconf *vfsp)
+ 	if (devfs_sinit()) {
+ 		return ENOTSUP;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	/*
++	 * Readable by all: launchd opens StandardErrorPath /dev/console read-write in daemons that run
++	 * as their own users (_logd, _distnote). init used to chmod it; xnu-12377 refuses that for
++	 * /dev/console (devfs_is_vnode_protected()).
++	 */
++	devfs_make_node(makedev(0, 0), DEVFS_CHAR,
++	    UID_ROOT, GID_WHEEL, 0666, "console");
++#else
+ 	devfs_make_node(makedev(0, 0), DEVFS_CHAR,
+ 	    UID_ROOT, GID_WHEEL, 0622, "console");
++#endif
+ 	devfs_make_node(makedev(2, 0), DEVFS_CHAR,
+ 	    UID_ROOT, GID_WHEEL, 0666, "tty");
+ #if CONFIG_DEV_KMEM
+diff --git a/bsd/miscfs/mockfs/mockfs.h b/bsd/miscfs/mockfs/mockfs.h
+index 07c91ff..5ce41d0 100644
+--- a/bsd/miscfs/mockfs/mockfs.h
++++ b/bsd/miscfs/mockfs/mockfs.h
+@@ -59,7 +59,7 @@ struct mockfs_mount {
+ 	mockfs_fsnode_t mockfs_root;            /* Root of the node tree */
+ 	boolean_t       mockfs_memory_backed;   /* Does the backing store reside in memory */
+ 	boolean_t       mockfs_physical_memory; /* (valid if memory backed) */
+-	uint32_t        mockfs_memdev_base;     /* Base page of the backing store (valid if memory backed) */
++	uint64_t        mockfs_memdev_base;     /* Base page of the backing store (valid if memory backed) */
+ 	uint64_t        mockfs_memdev_size;     /* Size of the backing store (valid if memory backed) */
+ };
+ 
+diff --git a/bsd/miscfs/mockfs/mockfs_fsnode.c b/bsd/miscfs/mockfs/mockfs_fsnode.c
+index e000126..4f993b3 100644
+--- a/bsd/miscfs/mockfs/mockfs_fsnode.c
++++ b/bsd/miscfs/mockfs/mockfs_fsnode.c
+@@ -85,7 +85,7 @@ mockfs_fsnode_create(mount_t mp, uint8_t type, mockfs_fsnode_t * fsnpp)
+ 		goto done;
+ 	}
+ 
+-	*fsnpp = kalloc_type(mockfs_fsnode_t, Z_WAITOK | Z_ZERO | Z_NOFAIL);
++	*fsnpp = kalloc_type(struct mockfs_fsnode, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+ 	(*fsnpp)->size = new_size;
+ 	(*fsnpp)->type = type;
+ 	(*fsnpp)->mnt = mp;
+@@ -154,7 +154,7 @@ mockfs_fsnode_destroy(mockfs_fsnode_t fsnp)
+ 		}
+ 	}
+ 
+-	kfree_type(mockfs_fsnode_t, fsnp);
++	kfree_type(struct mockfs_fsnode, fsnp);
+ done:
+ 	return rvalue;
+ }
+@@ -345,10 +345,12 @@ mockfs_fsnode_vnode(mockfs_fsnode_t fsnp, vnode_t * vpp)
+ 				panic("mockfs_fsvnode failed to get ubc_mem_object for a new vnode");
+ 			}
+ 
+-			rvalue = pager_map_to_phys_contiguous(ubc_mem_object, 0, (mockfs_mnt->mockfs_memdev_base << PAGE_SHIFT), fsnp->size);
++			/* memdev counts its base in 4K pages whatever the kernel page size is (see bsd/dev/memdev.c) */
++			rvalue = pager_map_to_phys_contiguous(ubc_mem_object, 0, (mockfs_mnt->mockfs_memdev_base << 12), fsnp->size);
+ 
+ 			if (rvalue) {
+-				panic("mockfs_fsnode_vnode failed to create fictitious pages for a memory-backed device; rvalue = %d", rvalue);
++				panic("mockfs_fsnode_vnode failed to create fictitious pages for a memory-backed device; rvalue = %d, base page 0x%llx, size 0x%llx",
++				    rvalue, (unsigned long long)mockfs_mnt->mockfs_memdev_base, (unsigned long long)fsnp->size);
+ 			}
+ 		}
+ 
+diff --git a/bsd/sys/disk_private.h b/bsd/sys/disk_private.h
+index 730d48c..2983417 100644
+--- a/bsd/sys/disk_private.h
++++ b/bsd/sys/disk_private.h
+@@ -44,7 +44,7 @@
+ typedef struct{
+ 	boolean_t mi_mdev; /* Is this a memdev device? */
+ 	boolean_t mi_phys; /* Physical memory? */
+-	uint32_t mi_base; /* Base page number of the device? */
++	uint64_t mi_base; /* Base page number of the device (a kernel VA page number does not fit in 32 bits) */
+ 	uint64_t mi_size; /* Size of the device (in ) */
+ } dk_memdev_info_t;
+ 
+diff --git a/bsd/vfs/vfs_conf.c b/bsd/vfs/vfs_conf.c
+index 0e23dd7..6b82814 100644
+--- a/bsd/vfs/vfs_conf.c
++++ b/bsd/vfs/vfs_conf.c
+@@ -103,13 +103,24 @@ extern  struct vfsops mockfs_vfsops;
+ extern  int mockfs_mountroot(mount_t, vnode_t, vfs_context_t);
+ #endif /* MOCKFS */
+ 
++#if RAMFS
++extern  struct vfsops ramfs_vfsops;
++#endif /* RAMFS */
++
++#if APFS
++extern  struct vfsops apfs_vfsops;
++extern  int apfs_mountroot(mount_t, vnode_t, vfs_context_t);
++#endif /* APFS */
++
+ enum fs_type_num {
+ 	FT_DEVFS = 19,
+ 	FT_SYNTHFS = 20,
+ 	FT_ROUTEFS = 21,
+ 	FT_NULLFS = 22,
+ 	FT_BINDFS = 23,
+-	FT_MOCKFS  = 0x6D6F636B
++	FT_MOCKFS  = 0x6D6F636B,
++	FT_RAMFS   = 0x72616D66,
++	FT_APFS    = 0x61706673
+ };
+ 
+ int fstypenumstart = FT_BINDFS + 1;
+@@ -193,6 +204,55 @@ static struct vfstable vfstbllist[] = {
+ 	},
+ #endif /* BINDFS */
+ 
++#if RAMFS
++	/* Read-write filesystem in memory (no device, no mount arguments) */
++	{
++		.vfc_vfsops = &ramfs_vfsops,
++		.vfc_name = "ramfs",
++		.vfc_typenum = FT_RAMFS,
++		.vfc_refcount = 0,
++		.vfc_flags = MNT_LOCAL,
++		.vfc_mountroot = NULL,
++		.vfc_next = NULL,
++		.vfc_reserved1 = 0,
++		.vfc_reserved2 = 0,
++		.vfc_vfsflags = VFC_VFSGENERICARGS | VFC_VFS64BITREADY | VFC_VFSNATIVEXATTR,
++		.vfc_descptr = NULL,
++		.vfc_descsize = 0,
++		.vfc_sysctl = NULL
++	},
++#endif /* RAMFS */
++
++#if APFS
++	/*
++	 * Apple File System.  No MNT_RDONLY here: mount_common() adds these flags to every
++	 * mount, and /private/var is mounted read-write; the root and the images ask for read
++	 * only.  Before mockfs, which accepts any root device: a device that is not APFS comes
++	 * back EINVAL and vfs_mountroot() goes on to the next.
++	 */
++	{
++		.vfc_vfsops = &apfs_vfsops,
++		.vfc_name = "apfs",
++		.vfc_typenum = FT_APFS,
++		.vfc_refcount = 0,
++		.vfc_flags = MNT_LOCAL,
++		.vfc_mountroot = apfs_mountroot,
++		.vfc_next = NULL,
++		.vfc_reserved1 = 0,
++		.vfc_reserved2 = 0,
++		/*
++		 * Generic args, not local: a kernel mount of a filesystem marked
++		 * VFC_VFSLOCALARGS is refused outright (mount_common), and this one has to be
++		 * mountable from the kernel.  So apfs_mount() takes the device's path as its
++		 * mount data and opens it itself.
++		 */
++		.vfc_vfsflags = VFC_VFSGENERICARGS | VFC_VFS64BITREADY | VFC_VFSNATIVEXATTR,
++		.vfc_descptr = NULL,
++		.vfc_descsize = 0,
++		.vfc_sysctl = NULL
++	},
++#endif /* APFS */
++
+ #if MOCKFS
+ 	/* If we are configured for it, mockfs should always be the last standard entry (and thus the last FS we attempt mountroot with) */
+ 	{
+@@ -297,6 +357,15 @@ extern const struct vnodeopv_desc devfs_fdesc_vnodeop_opv_desc;
+ extern const struct vnodeopv_desc mockfs_vnodeop_opv_desc;
+ #endif /* MOCKFS */
+ 
++
++#if RAMFS
++extern const struct vnodeopv_desc ramfs_vnodeop_opv_desc;
++#endif /* RAMFS */
++
++#if APFS
++extern const struct vnodeopv_desc apfs_vnodeop_opv_desc;
++#endif /* APFS */
++
+ extern const struct vnodeopv_desc nullfs_vnodeop_opv_desc;
+ extern const struct vnodeopv_desc bindfs_vnodeop_opv_desc;
+ 
+@@ -326,5 +395,11 @@ const struct vnodeopv_desc *vfs_opv_descs[] = {
+ #if MOCKFS
+ 	&mockfs_vnodeop_opv_desc,
+ #endif /* MOCKFS */
++#if RAMFS
++	&ramfs_vnodeop_opv_desc,
++#endif /* RAMFS */
++#if APFS
++	&apfs_vnodeop_opv_desc,
++#endif /* APFS */
+ 	NULL
+ };
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+index b897c9c..2d8e6ff 100644
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -2008,6 +2008,14 @@ restart:
+ 		ndp->ni_vp = dp = tdp;
+ 		if (dp->v_type != VDIR) {
+ #if DEVELOPMENT || DEBUG
++			/*
++			 * bindfs mounts a single file whose root vnode is legitimately not
++			 * a directory; the release build's break is the right answer for
++			 * it (the weights' per-file binds, batch 5).
++			 */
++			if (dp->v_type == VREG) {
++				break;
++			}
+ 			panic("%s : Root of filesystem not a directory",
+ 			    __FUNCTION__);
+ #else
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+index 64d187a..9fb5659 100644
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -1724,7 +1724,19 @@ after_root_check:
+ #define PREBOOT_CRYPTEX_PATH "/private/preboot/Cryptexes"
+ #endif
+ 			error = vnode_lookup(PREBOOT_CRYPTEX_PATH, 0, &preboot_vp, vfs_context_current());
+-			if (error || srfmp->vp->v_mount != preboot_vp->v_mount) {
++			/*
++			 * (annibale) Or a volume of its own mounted on a directory right inside it: iOS
++			 * grafts each cryptex image into the Preboot volume (graftdmg), so its files are
++			 * that volume's; this port mounts the image there as it is (bsd/miscfs/apfs), a
++			 * mount of its own whose covered directory is Preboot's Cryptexes/<name>.
++			 */
++			if (error == 0 && srfmp->vp->v_mount != preboot_vp->v_mount &&
++			    srfmp->vp->v_mount != NULL && srfmp->vp->v_mount->mnt_vnodecovered != NULLVP &&
++			    srfmp->vp->v_mount->mnt_vnodecovered->v_mount == preboot_vp->v_mount &&
++			    srfmp->vp->v_mount->mnt_vnodecovered->v_parent == preboot_vp) {
++				(void)vnode_put(preboot_vp);
++				preboot_vp = NULL;
++			} else if (error || srfmp->vp->v_mount != preboot_vp->v_mount) {
+ 				SHARED_REGION_TRACE_ERROR(
+ 					("shared_region: %p [%d(%s)] map(%p:'%s'): "
+ 					"not on process' root volume nor preboot volume\n",
+diff --git a/config/MASTER b/config/MASTER
+index 1b97480..d68e8f5 100644
+--- a/config/MASTER
++++ b/config/MASTER
+@@ -112,6 +112,8 @@ options		CONFIG_WORKLOOP_DEBUG	# <config_workloop_debug>
+ #	4.4 filesystems
+ #
+ options		MOCKFS		# Boot from an executable	# <mockfs>
++options		APFS		# Apple File System, read only	# <apfs>
++options		RAMFS		# Read-write filesystem in memory	# <ramfs>
+ options		FIFO		# fifo support			# <fifo>
+ options		FDESC		# fdesc_fs support		# <fdesc>
+ options		DEVFS		# devfs support			# <devfs>
+diff --git a/config/newvers.pl b/config/newvers.pl
+index 443e76d..c9fa8ed 100755
+--- a/config/newvers.pl
++++ b/config/newvers.pl
+@@ -161,6 +161,7 @@ $VERSION_LONG .= "$stage$VERSION_PRERELEASE_LEVEL" if (($stage ne "r") || ($VERS
+ # build artifacts).
+ $BUILD_DATE    = $ENV{'KERNEL_BUILD_DATE'}    ? $ENV{'KERNEL_BUILD_DATE'}    : $BUILD_DATE;
+ $BUILD_OBJROOT = $ENV{'KERNEL_BUILD_OBJROOT'} ? $ENV{'KERNEL_BUILD_OBJROOT'} : $BUILD_OBJROOT;
++$BUILDER       = $ENV{'KERNEL_BUILDER'}       ? $ENV{'KERNEL_BUILDER'}       : $BUILDER;
+ 
+ my $file;
+ foreach $file (@ARGV) {
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+index 4b42199..e730129 100644
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -564,7 +564,16 @@ static uint32_t         gDarkWakeFlags = kDarkWakeFlagPromotionEarly;
+ #endif /* !defined(XNU_TARGET_OS_OSX) */
+ 
+ static uint32_t         gNoIdleFlag = 0;
+-static uint32_t         gSleepDisabledFlag = 0;
++/*
++ * annibale: the system does not sleep. There is nothing here to sleep into and nothing that would
++ * wake it: with the screen locked, powerd asks for system sleep within seconds, and that request
++ * ended in IOCPUSleepKernel() -- with one processor it came straight back out, again and again
++ * (every time a round of sleep and wake notifications to all the system); with more than one it
++ * stopped there for good, waiting for a processor to go that never goes. Refused instead, the
++ * system stays awake with its display off, and the side button or a tap wakes the screen.
++ * Boot-arg syssleep=1 gives the old behaviour back.
++ */
++static uint32_t         gSleepDisabledFlag = 1;
+ static uint32_t         gSwdPanic = 1;
+ static uint32_t         gSwdSleepTimeout = 0;
+ static uint32_t         gSwdWakeTimeout = 0;
+@@ -1762,6 +1771,13 @@ IOPMrootDomain::start( IOService * nub )
+ #endif /* DEVELOPMENT || DEBUG */
+ 
+ 	PE_parse_boot_argn("noidle", &gNoIdleFlag, sizeof(gNoIdleFlag));
++	{
++		uint32_t syssleep = 0;
++
++		if (PE_parse_boot_argn("syssleep", &syssleep, sizeof(syssleep)) && syssleep) {
++			gSleepDisabledFlag = 0;
++		}
++	}
+ 	PE_parse_boot_argn("swd_sleeptimeout", &gSwdSleepTimeout, sizeof(gSwdSleepTimeout));
+ 	PE_parse_boot_argn("swd_waketimeout", &gSwdWakeTimeout, sizeof(gSwdWakeTimeout));
+ 	PE_parse_boot_argn("swd_timeout", &gSwdSleepWakeTimeout, sizeof(gSwdSleepWakeTimeout));
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 76555f6..35fdbcc 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -51,6 +51,9 @@
+ #include <libkern/c++/OSContainers.h>
+ #include <libkern/c++/OSSharedPtr.h>
+ #include <libkern/crypto/sha1.h>
++#include <libkern/crypto/register_crypto.h>
++
++extern "C" crypto_functions_t g_crypto_funcs;     /* NULL until a crypto provider has registered */
+ #include <libkern/OSAtomic.h>
+ 
+ #if defined(__arm64__)
+@@ -2222,6 +2225,14 @@ IOPlatformExpertDevice::generatePlatformUUID( void )
+ 	uuid_string_t     uuid;
+ 
+ #if !defined(__x86_64__)
++	/*
++	 * The first call (configureDefaults, from InitIOKit) comes before the crypto provider
++	 * has registered when that provider is not Apple's corecrypto; the identifier is then
++	 * made by the second call, when the platform expert starts.
++	 */
++	if (g_crypto_funcs == NULL) {
++		return;
++	}
+ 	entry = IORegistryEntry::fromPath( "/chosen", gIODTPlane );
+ 	if (entry) {
+ 		OSData * data1;
+diff --git a/iokit/Kernel/IOService.cpp b/iokit/Kernel/IOService.cpp
+index 6824ed8..4c347c6 100644
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -5449,7 +5449,10 @@ IOService::setRootMedia(IOService * root)
+ 	bool unhide;
+ 
+ 	ioblockstoragedriverClass = OSMetaClass::getMetaClassWithName(gIOBlockStorageDriverKey);
+-	assert(ioblockstoragedriverClass);
++	if (!ioblockstoragedriverClass) {
++		// No IOStorageFamily in this kernel: the root cannot be a block storage device
++		root = NULL;
++	}
+ 
+ 	while (root) {
+ 		if (root->metaCast(ioblockstoragedriverClass)) {
+diff --git a/iokit/Kernel/IOStartIOKit.cpp b/iokit/Kernel/IOStartIOKit.cpp
+index 95553a0..f09a1dd 100644
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -77,8 +77,11 @@ IOKitInitializeTime( void )
+ 	t.tv_sec = 30;
+ 	t.tv_nsec = 0;
+ 
++// RTC is not present on this target
++#ifndef BCM2837
+ 	IOService::waitForService(
+ 		IOService::resourceMatching("IORTC"), &t );
++#endif
+ #if defined(__i386__) || defined(__x86_64__)
+ 	IOService::waitForService(
+ 		IOService::resourceMatching("IONVRAM"), &t );
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+index e3c0911..1cd1f53 100644
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -3679,6 +3679,25 @@ IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
+ 	return obj;
+ }
+ 
++/*
++ * Boot-arg regtrace=1: report the registry properties user space asks for and does not
++ * find (regtrace=2: every property asked for). Shows what a daemon expects of a driver.
++ */
++static TUNABLE(uint32_t, regtrace_level, "regtrace", 0);
++
++static void
++regtrace_report(IORegistryEntry * entry, const char * property, bool found)
++{
++	char procname[32] = "?";
++
++	if (regtrace_level == 0 || (found && regtrace_level < 2)) {
++		return;
++	}
++	proc_selfname(procname, sizeof(procname));
++	IOLog("regtrace: %s[%d] %s(%s).%s %s\n", procname, proc_selfpid(), entry->getName(),
++	    entry->getMetaClass()->getClassName(), property, found ? "found" : "MISSING");
++}
++
+ /* Routine io_registry_entry_get_property */
+ kern_return_t
+ is_io_registry_entry_get_property_bytes(
+@@ -3706,6 +3725,7 @@ is_io_registry_entry_get_property_bytes(
+ #endif
+ 
+ 	obj = IOCopyPropertyCompatible(entry, property_name);
++	regtrace_report(entry, property_name, obj != NULL);
+ 	if (!obj) {
+ 		return kIOReturnNoResources;
+ 	}
+@@ -3774,6 +3794,7 @@ is_io_registry_entry_get_property(
+ #endif
+ 
+ 	obj = IOCopyPropertyCompatible(entry, property_name);
++	regtrace_report(entry, property_name, obj != NULL);
+ 	if (!obj) {
+ 		return kIOReturnNotFound;
+ 	}
+@@ -3822,6 +3843,7 @@ is_io_registry_entry_get_property_recursively(
+ 
+ 	obj = entry->copyProperty( property_name,
+ 	    IORegistryEntry::getPlane( plane ), options );
++	regtrace_report(entry, property_name, obj != NULL);
+ 	if (!obj) {
+ 		return kIOReturnNotFound;
+ 	}
+@@ -4016,6 +4038,7 @@ is_io_registry_entry_get_property_bin_buf(
+ 	}
+ 
+ 	err = kIOReturnNotFound;
++	IORegistryEntry * asked = entry;
+ 	if (gIORegistryEntryPropertyKeysKey == sym) {
+ 		obj = entry->copyPropertyKeys();
+ 	} else {
+@@ -4048,6 +4071,7 @@ is_io_registry_entry_get_property_bin_buf(
+ 	}
+ 
+ 	sym->release();
++	regtrace_report(asked, property_name, obj != NULL);
+ 	if (!obj) {
+ 		return err;
+ 	}
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 559a9db..49b9795 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -32,6 +32,10 @@
+  * Version 2.0.
+  */
+ 
++#if defined(__arm64__)
++#include <pexpert/arm64/board_config.h>
++#endif
++
+ const char * gIOKernelConfigTables =
+     "("
+     "   {"
+@@ -44,4 +48,11 @@ const char * gIOKernelConfigTables =
+     "     'IOProviderClass' = IOService;"
+     "     'IOExclaveProxy'  = 1:32;"
+     "   }"
++#if defined(__arm64__) && !defined(APPLE_ARM64_ARCH_FAMILY)
++    "   ,{"
++    "     'IOClass'         = GenericARMPE;"
++    "     'IOProviderClass' = IOPlatformExpertDevice;"
++    "     'IOProbeScore'    = 1000:32;"
++    "   }"
++#endif
+     ")";
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+index 2bbd161..6b9498e 100644
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -708,7 +708,15 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ 	assert(matching);
+ 	matching->setObject(gIOResourceMatchedKey, gIOBSDKey);
+ 
+-	if ((service = IOService::waitForMatchingService(matching, 30ULL * kSecondScale))) {
++	// A memory-device root needs no filesystem kext, so do not sit out the timeout for one
++	char rdEarly[kMaxBootVar];
++	uint64_t bsdWait = 30ULL * kSecondScale;
++	if ((PE_parse_boot_argn("rd", rdEarly, sizeof(rdEarly)) || PE_parse_boot_argn("rootdev", rdEarly, sizeof(rdEarly))) &&
++	    rdEarly[0] == 'm' && rdEarly[1] == 'd') {
++		bsdWait = kSecondScale / 10;
++	}
++
++	if ((service = IOService::waitForMatchingService(matching, bsdWait))) {
+ 		OSSafeReleaseNULL(service);
+ 	} else {
+ 		IOLog("!BSD\n");
+@@ -791,6 +799,17 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+ #endif /* __LP64__ */
+ 				(void)mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, (unsigned int) (ramdParms[1] >> 12), 0);        /* Initialize it and pass back the device number */
+ 			}
++			/*
++			 * A second image the loader may have left in memory (it becomes
++			 * /dev/md1): a volume for user space to mount, never the root.
++			 */
++			data = (OSData *)regEntry->getProperty("RAMDisk1");
++			if (data && data->getLength() >= 2 * sizeof(uintptr_t)) {
++				uintptr_t *ramdParms = (uintptr_t *)data->getBytesNoCopy();
++				if (ramdParms[1] <= (((uint64_t)UINT_MAX) << 12)) {
++					(void)mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, (unsigned int) (ramdParms[1] >> 12), 0);
++				}
++			}
+ 			regEntry->release();                                                            /* Toss the entry */
+ 		}
+ 	}
+diff --git a/iokit/conf/files b/iokit/conf/files
+index c72c690..86613ee 100644
+--- a/iokit/conf/files
++++ b/iokit/conf/files
+@@ -80,12 +80,27 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
+ iokit/Kernel/IOGuardPageMemoryDescriptor.cpp		optional iokitcpp
+ 
+ iokit/Kernel/IOPlatformExpert.cpp			optional iokitcpp
++iokit/Kernel/GenericARMPE.cpp			optional iokitcpp
++iokit/Kernel/MiniIOSurface.cpp			optional iokitcpp
++iokit/Kernel/MiniM2Scaler.cpp			optional iokitcpp
++iokit/Kernel/MiniIOMobileFramebuffer.cpp		optional iokitcpp
++iokit/Kernel/MiniAppleARMBacklight.cpp		optional iokitcpp
++iokit/Kernel/AnnibaleGPU.cpp				optional iokitcpp
++iokit/Kernel/AnnibaleWLAN.cpp			optional iokitcpp
++iokit/Kernel/AnnibaleBT.cpp				optional iokitcpp
++iokit/Kernel/AnnibaleBattery.cpp			optional iokitcpp
++iokit/Kernel/MiniAppleKeyStore.cpp			optional iokitcpp
++iokit/Kernel/MiniIONetworkStack.cpp			optional iokitcpp
++iokit/Kernel/AnnibaleNVRAM.cpp			optional iokitcpp
++iokit/Kernel/AnnibaleSMC.cpp				optional iokitcpp
++iokit/Kernel/AnnibaleBaseband.cpp			optional iokitcpp
+ iokit/Kernel/IOPlatformIO.cpp				optional iokitcpp
+ 
+ iokit/Kernel/IOCPU.cpp					optional iokitcpp
+ iokit/Kernel/IOPlatformActions.cpp			optional iokitcpp
+ 
+ iokit/Kernel/IONVRAM.cpp				optional iokitcpp
++iokit/Families/IONVRAM/IONVRAMController.cpp	optional iokitcpp
+ 
+ iokit/Kernel/IOExtensiblePaniclog.cpp   optional iokitcpp
+ 
+@@ -111,8 +126,8 @@ iokit/Tests/TestServices/TestIODeviceMemoryRosetta.cpp optional iokitcpp
+ iokit/Tests/TestServices/TestIOUserClient2022Entitlements.cpp optional iokitcpp
+ iokit/Tests/TestServices/TestIOServiceUserNotification.cpp optional iokitcpp
+ iokit/Tests/TestServices/TestIODataQueues.cpp optional iokitcpp
+-./Tests/TestServices/TestDextRematch.iig.cpp optional iokitcpp
+-iokit/Tests/TestServices/TestDextRematchKernel.cpp optional iokitcpp
++./Tests/TestServices/TestDextRematch.iig.cpp optional iig_test_dext_rematch
++iokit/Tests/TestServices/TestDextRematchKernel.cpp optional iig_test_dext_rematch
+ 
+ iokit/Kernel/IOStatistics.cpp				optional iokitcpp
+ iokit/Kernel/IOInterruptAccounting.cpp			optional iokitcpp
+diff --git a/libkern/c++/OSKext.cpp b/libkern/c++/OSKext.cpp
+index 186c3a9..00ad565 100644
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -15715,7 +15715,12 @@ OSKext::foreachKextInBacktrace(
+ 		IOLockLock(sKextSummariesLock);
+ 	}
+ 
+-	for (uint32_t i = 0; i < gLoadedKextSummaries->numSummaries; ++i) {
++	/*
++	 * No kext has loaded on this kernel, so there is no summary table. Trap telemetry walks
++	 * it for every event it submits (telemetry_backtrace_add_kexts), and a late UBSAN or
++	 * timeout event reached here and took a data abort at 0x8.
++	 */
++	for (uint32_t i = 0; gLoadedKextSummaries != NULL && i < gLoadedKextSummaries->numSummaries; ++i) {
+ 		OSKextLoadedKextSummary * summary;
+ 
+ 		summary = gLoadedKextSummaries->summaries + i;
+diff --git a/libkern/conf/files b/libkern/conf/files
+index c4684c2..b71a49f 100644
+--- a/libkern/conf/files
++++ b/libkern/conf/files
+@@ -110,6 +110,8 @@ libkern/img4/interface.c 		standard
+ libkern/image4/dlxk.c 		standard
+ 
+ libkern/amfi/amfi.c 		standard
++libkern/amfi/miniamfi.c 		standard
++libkern/amfi/miniamfi_entitlements.cpp 	standard
+ 
+ libkern/stack_protector.c       standard
+ libkern/ptrauth_utils.c         standard
+diff --git a/libkern/libkern/c++/OSData.h b/libkern/libkern/c++/OSData.h
+index b80404c..f7108f6 100644
+--- a/libkern/libkern/c++/OSData.h
++++ b/libkern/libkern/c++/OSData.h
+@@ -967,7 +967,7 @@ private:
+ 		    "only trivially copyable types can be contained");
+ 		static_assert(!__is_pointer(T) || (acquisition == kValueNoCopy),
+ 		    "pointers cannot be contained");
+-		static_assert(KALLOC_TYPE_IS_DATA_ONLY(T) || (acquisition == kValueNoCopy),
++		static_assert(XNU_NO_TYPE_BUILTINS || KALLOC_TYPE_IS_DATA_ONLY(T) || (acquisition == kValueNoCopy),
+ 		    "only plain data types can be contained (consider using OSValueObject)");
+ 		return 0; // C++11 does not support void-returning constexpr functions
+ 	}
+diff --git a/makedefs/MakeInc.cmd b/makedefs/MakeInc.cmd
+index 1acd4fe..c96a891 100644
+--- a/makedefs/MakeInc.cmd
++++ b/makedefs/MakeInc.cmd
+@@ -103,12 +103,12 @@ ifeq ($(VERBOSE),YES)
+ 	_v =
+ 	_vstdout =
+ 	_vstderr =
+-	XCRUN = /usr/bin/xcrun -verbose
++	XCRUN = xcrun -verbose
+ else
+ 	_v = @
+ 	_vstdout = > /dev/null
+ 	_vstderr = 2> /dev/null
+-	XCRUN = /usr/bin/xcrun
++	XCRUN = xcrun
+ endif
+ 
+ VERBOSE_GENERATED_MAKE_FRAGMENTS = NO
+@@ -329,27 +329,27 @@ REPLACECONTENTS = $(OBJROOT)/SETUP/replacecontents/replacecontents
+ VM_SANITIZE_ADOPTION_CHECK = $(SRCROOT)/tools/vm_sanitize_enforcement.py
+ 
+ # Standard BSD tools
+-RM = /bin/rm -f
+-RMDIR = /bin/rmdir
+-CP = /bin/cp
+-MV = /bin/mv
+-LN = /bin/ln -fs
+-CAT = /bin/cat
+-MKDIR = /bin/mkdir -p
+-CHMOD = /bin/chmod
+-FIND = /usr/bin/find
+-XARGS = /usr/bin/xargs
+-PAX = /bin/pax
+-BASENAME = /usr/bin/basename
+-DIRNAME = /usr/bin/dirname
+-TR = /usr/bin/tr
+-TOUCH = /usr/bin/touch
+-SLEEP = /bin/sleep
+-AWK = /usr/bin/awk
+-SED = /usr/bin/sed
+-PLUTIL = /usr/bin/plutil
+-PATCH = /usr/bin/patch
+-GREP = /usr/bin/grep
++RM = rm -f
++RMDIR = rmdir
++CP = cp
++MV = mv
++LN = ln -fs
++CAT = cat
++MKDIR = mkdir -p
++CHMOD = chmod
++FIND = find
++XARGS = xargs
++PAX = pax
++BASENAME = basename
++DIRNAME = dirname
++TR = tr
++TOUCH = touch
++SLEEP = sleep
++AWK = awk
++SED = sed
++PLUTIL = plutil
++PATCH = patch
++GREP = grep
+ 
+ #
+ # Command to generate host binaries. Intentionally not
+@@ -371,7 +371,7 @@ ifeq ($(origin HOST_GM4),undefined)
+ 	export HOST_GM4		:= $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find gm4)
+ endif
+ ifeq ($(origin HOST_CODESIGN),undefined)
+-	export HOST_CODESIGN	:= /usr/bin/codesign
++	export HOST_CODESIGN	:= codesign
+ endif
+ ifeq ($(origin HOST_CODESIGN_ALLOCATE),undefined)
+ 	export HOST_CODESIGN_ALLOCATE	:= $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find codesign_allocate)
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+index e37762b..3b8b8ec 100644
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -29,7 +29,7 @@ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
+ else ifneq ($(findstring _host,$(RC_ProjectName)),)
+ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
+ else
+-SUPPORTED_ARM64_MACHINE_CONFIGS = T6000 T6020 T6030 T6031 T6041 T6050 T8101 T8103 T8112 T8122 T8132 T8142 VMAPPLE
++SUPPORTED_ARM64_MACHINE_CONFIGS = BCM2837 T6000 T6020 T6030 T6031 T6041 T6050 T8101 T8103 T8112 T8122 T8132 T8142 VMAPPLE
+ 
+ SPTM_ENABLED_SOCS_MacOSX = t6000 t8112 t6020 t8122 t6030 t6031 t6041 t6050 t8132 t8142
+ EXCLAVES_ENABLED_SOCS_MacOSX = t8142 t6050
+@@ -93,6 +93,7 @@ MACHINE_FLAGS_ARM64_T8132 = -DARM64_BOARD_CONFIG_T8132			-mcpu=apple-m4
+ MACHINE_FLAGS_ARM64_T8142 = -DARM64_BOARD_CONFIG_T8142 			-mcpu=apple-m4+memtag+predres2
+ 
+ MACHINE_FLAGS_ARM64_VMAPPLE = -DARM64_BOARD_CONFIG_VMAPPLE              -march=armv8.5a+sme2
++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -Xclang -target-feature -Xclang +pan
+ 
+ 
+ #
+@@ -1148,10 +1149,14 @@ LDFILES_KERNEL_ONLY = $(TARGET)/all-kpi.exp $(TARGET)/all-alias.exp $(TARGET)/sy
+ # Default runtime libraries to be linked with the kernel
+ #
+ LD_KERNEL_LIBS	   = -lcc_kext
+-LD_KERNEL_ARCHIVES = $(LDFLAGS_KERNEL_SDK) -lfirehose_kernel
++LD_KERNEL_ARCHIVES = $(LDFLAGS_KERNEL_SDK) -lfirehose_kernel -lpthread_kext
++# Darwin-on-annibale: objects made outside this tree, linked when the build is given any (the
++# Wi-Fi driver, see bsd/dev/annibale_lx.c)
++LD_KERNEL_ARCHIVES += $(ANNIBALE_OBJECTS)
+ 
+ # Link binary support library
+-ifneq ($(CURRENT_MACHINE_CONFIG),NONE)
++# (BCM2837 has no binary support library in a KDK)
++ifeq ($(filter NONE BCM2837,$(CURRENT_MACHINE_CONFIG)),)
+         LDFLAGS_KERNEL_ONLY += -rdynamic -Wl,-force_load,$(KDKROOT)/System/Library/KernelSupport/lib$(CURRENT_MACHINE_CONFIG).os.$(CURRENT_KERNEL_CONFIG).a
+ endif
+ 
+diff --git a/makedefs/MakeInc.top b/makedefs/MakeInc.top
+index 964d522..ec95bf3 100644
+--- a/makedefs/MakeInc.top
++++ b/makedefs/MakeInc.top
+@@ -298,7 +298,7 @@ endif
+ # $(warning PRIMARY_KERNEL_CONFIGS is $(PRIMARY_KERNEL_CONFIGS))
+ # $(warning VARIANT_CONFIGS is $(VARIANT_CONFIGS))
+ 
+-MEMORY_SIZE := $(shell /usr/sbin/sysctl -n hw.memsize)
++MEMORY_SIZE := $(shell /usr/sbin/sysctl -n hw.memsize 2>/dev/null || awk '/MemTotal/{printf "%d", $$2*1024}' /proc/meminfo)
+ 
+ # Assume LTO scaling by default, unless it is being explicitly passed on the command-line
+ LARGE_BUILD_FOOTPRINT := $(if $(BUILD_LTO),$(BUILD_LTO),1)
+diff --git a/osfmk/arm/Makefile b/osfmk/arm/Makefile
+index 75abb07..eef2f06 100644
+--- a/osfmk/arm/Makefile
++++ b/osfmk/arm/Makefile
+@@ -59,6 +59,7 @@ INSTALL_KF_MD_LCL_LIST = \
+ # TODO: consolidate INSTALL_KF_MD_LCL_LIST and EXPORT_MD_LIST? Only difference is caches_internal.h/machine_cpu.h
+ # Headers used to compile xnu
+ EXPORT_MD_LIST = \
++		annibale_mach_timebase.h \
+ 		caches_internal.h \
+ 		cpu_topology.h \
+ 		dbgwrap.h \
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 6690846..c451e55 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -75,6 +75,9 @@
+ #include <sys/kdebug.h>
+ 
+ #include <pexpert/pexpert.h>
++#if defined(__arm64__)
++#include <arm64/psci_smp.h>
++#endif
+ 
+ #include <console/serial_protos.h>
+ 
+@@ -345,7 +348,11 @@ arm_auxkc_init(void *mh, void *base)
+  */
+ 
+ __startup_func
++/* Bring-up checkpoints, see osfmk/arm64/loader_return.c */
++extern void loader_checkpoint(uint64_t n);
++
+ void
++
+ arm_init(
+ 	boot_args       *args)
+ {
+@@ -368,6 +375,7 @@ arm_init(
+ 	reset_vector_vaddr = (vm_offset_t) &LowResetVectorBase;
+ #endif /* APPLEVIRTUALPLATFORM */
+ 
++	loader_checkpoint(10);
+ 	cpu_data_init(&BootCpuData);
+ #if defined(HAS_APPLE_PAC)
+ 	/* bootstrap cpu process dependent key for kernel has been loaded by start.s */
+@@ -376,14 +384,19 @@ arm_init(
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	loader_checkpoint(11);
+ 
+ #if __arm64__
+ 	configure_timer_apple_regs();
++	loader_checkpoint(30);
+ 	wfe_timeout_configure();
++	loader_checkpoint(31);
+ 	wfe_timeout_init();
++	loader_checkpoint(32);
+ 
+ 	configure_misc_apple_boot_args();
+ 	configure_misc_apple_regs(true);
++	loader_checkpoint(33);
+ 
+ #if HAS_UPSI_FAILURE_INJECTION
+ 	/* UPSI (Universal Panic and Stall Injection) Logic
+@@ -415,6 +428,7 @@ arm_init(
+ 	}
+ 
+ 	check_for_failure_injection(XNU_STAGE_ARM_INIT);
++	loader_checkpoint(34);
+ 
+ 	chosen = NULL; // Force a re-lookup later on since VM addresses are not final at this point
+ 	dt_entry_size = 0;
+@@ -458,10 +472,13 @@ arm_init(
+ 	}
+ #endif
+ 
++	loader_checkpoint(35);
+ 	ml_parse_cpu_topology();
++	loader_checkpoint(12);
+ 
+ 
+ 	boot_cpu_id = ml_get_boot_cpu_number();
++	loader_checkpoint(40);
+ 	assert(boot_cpu_id >= 0 && boot_cpu_id <= ml_get_max_cpu_number());
+ 
+ 	BootCpuData.cpu_number = (unsigned short)boot_cpu_id;
+@@ -475,12 +492,15 @@ arm_init(
+ 	CpuDataEntries[boot_cpu_id].cpu_data_paddr = (void *)((uintptr_t)(args->physBase)
+ 	    + ((uintptr_t)&BootCpuData
+ 	    - (uintptr_t)(args->virtBase)));
++	loader_checkpoint(41);
+ 
+ 	thread = thread_bootstrap();
++	loader_checkpoint(42);
+ 	thread->machine.CpuDatap = &BootCpuData;
+ 	thread->machine.pcpu_data_base_and_cpu_number =
+ 	    ml_make_pcpu_base_and_cpu_number(0, BootCpuData.cpu_number);
+ 	machine_set_current_thread(thread);
++	loader_checkpoint(43);
+ 
+ 	/*
+ 	 * Preemption is enabled for this thread so that it can lock mutexes without
+@@ -489,12 +509,16 @@ arm_init(
+ 	 * preemption level is not really meaningful for the bootstrap thread.
+ 	 */
+ 	thread->machine.preemption_count = 0;
++	loader_checkpoint(44);
+ 	cpu_bootstrap();
++	loader_checkpoint(13);
+ 
+ 	rtclock_early_init();
++	loader_checkpoint(14);
+ 
+ 	kernel_debug_string_early("kernel_startup_bootstrap");
+ 	kernel_startup_bootstrap();
++	loader_checkpoint(15);
+ 
+ 	/*
+ 	 * Initialize the timer callout world
+@@ -502,6 +526,7 @@ arm_init(
+ 	timer_call_init();
+ 
+ 	cpu_init();
++	loader_checkpoint(16);
+ 
+ 	processor_bootstrap();
+ 
+@@ -570,6 +595,7 @@ arm_init(
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	arm_vm_init(xmaxmem, args);
++	loader_checkpoint(17);
+ 
+ 	if (debug_boot_arg) {
+ 		patch_low_glo();
+@@ -583,7 +609,9 @@ arm_init(
+ 
+ 	/* Setup debugging output. */
+ 	const unsigned int serial_exists = serial_init();
++	loader_checkpoint(18);
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	loader_checkpoint(19);
+ 	kprintf("kprintf initialized\n");
+ 
+ 	serialmode = 0;
+@@ -625,6 +653,7 @@ arm_init(
+ 		disableConsoleOutput = FALSE;     /* Allow printfs to happen */
+ 	}
+ 	PE_create_console();
++	loader_checkpoint(20);
+ 
+ 	/* setup console output */
+ 	PE_init_printf(FALSE);
+@@ -687,6 +716,7 @@ arm_init(
+ 	 * against string vulnerabilities
+ 	 */
+ 	__stack_chk_guard &= ~(0xFFULL << 8);
++	loader_checkpoint(21);
+ 	machine_startup(args);
+ }
+ 
+@@ -719,6 +749,9 @@ arm_init_cpu(
+ 
+ 
+ 	machine_set_current_thread(cpu_data_ptr->cpu_active_thread);
++#if defined(GENERIC_PSCI_SMP)
++	psci_smp_cpu_reached(PSCI_SMP_CPU_IN_KERNEL);
++#endif
+ 
+ #if APPLE_ARM64_ARCH_FAMILY
+ 	configure_late_apple_regs(false);
+diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
+index 2b838e7..4861816 100644
+--- a/osfmk/arm/cpuid.c
++++ b/osfmk/arm/cpuid.c
+@@ -91,6 +91,12 @@ do_cpuid(void)
+ 
+ #if defined(HAS_APPLE_PAC)
+ 	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8E;
++#elif defined(ANNIBALE_ARM64E_USERLAND)
++	/* (see pexpert/arm64/BCM2837.h) boot-arg arm64e=0: arm64, for a system without arm64e programs */
++	uint32_t arm64e = 1;
++
++	PE_parse_boot_argn("arm64e", &arm64e, sizeof(arm64e));
++	cpuid_cpu_info.arm_info.arm_arch = arm64e ? CPU_ARCH_ARMv8E : CPU_ARCH_ARMv8;
+ #else /* defined(HAS_APPLE_PAC) */
+ 	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8;
+ #endif /* defined(HAS_APPLE_PAC) */
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+index be2252c..53ac1b5 100644
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -86,6 +86,9 @@
+ #include <arm/cpu_data_internal.h>
+ #include <arm/cpu_internal.h>
+ #include <arm/misc_protos.h>
++#if defined(__arm64__)
++#include <arm64/psci_smp.h>
++#endif
+ #include <libkern/OSKextLibPrivate.h>
+ #include <vm/vm_kern.h>
+ #include <kern/kern_cdata.h>
+@@ -199,6 +202,30 @@ _Atomic unsigned int  mp_kdp_trap = 0; /* CPUs signalled by the debug CPU will s
+ _Atomic unsigned int  debug_cpus_spinning = 0; /* Number of signalled CPUs still spinning on mp_kdp_trap (in DebuggerXCall). */
+ unsigned int          DebugContextCount = 0;
+ bool                  trap_is_stackshot = false; /* Whether the trap is for a stackshot */
++#if defined(GENERIC_PSCI_SMP)
++static _Atomic uint32_t psci_panic_loser_mask = 0;
++
++void __attribute__((noinline, noreturn))
++psci_panic_stop_loser(unsigned long caller_pc, unsigned long caller_fp)
++{
++	cpu_data_t *cdp = getCpuDatap();
++	int cpu = cpu_number();
++
++	if (cdp != NULL) {
++		cdp->ipi_pc = (uint64_t)caller_pc;
++		cdp->ipi_lr = (uint64_t)caller_pc;
++		cdp->ipi_fp = (uint64_t)caller_fp;
++		cdp->halt_status = CPU_HALTED_WITH_STATE;
++	}
++	if (cpu >= 0 && cpu < 32) {
++		os_atomic_or(&psci_panic_loser_mask, 1u << cpu, release);
++	}
++	for (;;) {
++		psci_smp_stop_here();
++		__builtin_arm_wfe();
++	}
++}
++#endif
+ 
+ #if defined(__arm64__)
+ uint8_t PE_smc_stashed_x86_system_state = 0xFF;
+@@ -1154,6 +1181,11 @@ DebuggerXCallEnter(
+ 		}
+ 
+ 		max_mabs_time = os_atomic_load(&debug_ack_timeout, relaxed);
++#if defined(GENERIC_PSCI_SMP)
++		if (max_mabs_time > 0 && max_mabs_time < 2400000ull) {
++			max_mabs_time = 2400000ull;
++		}
++#endif
+ 
+ 		/*
+ 		 * If the debug_ack_timeout is zero, we will wait for one second, which is more than
+@@ -1197,6 +1229,11 @@ DebuggerXCallEnter(
+ 			if (!(target_cpu_datap->cpu_signal & SIGPdebug)) {
+ 				continue;
+ 			}
++#if defined(GENERIC_PSCI_SMP)
++			if (cpu < 32 && (os_atomic_load(&psci_panic_loser_mask, acquire) & (1u << cpu)) != 0) {
++				continue;
++			}
++#endif
+ 			if (processor_array[cpu]->state <= PROCESSOR_PENDING_OFFLINE) {
+ 				int dbg_sync_count;
+ 
+@@ -1252,6 +1289,35 @@ DebuggerXCallEnter(
+ 		if (immediate_halt) {
+ 			__builtin_arm_dmb(DMB_ISH);
+ 		}
++#if defined(GENERIC_PSCI_SMP)
++		for (cpu = 0; cpu <= max_cpu; cpu++) {
++			target_cpu_datap = (cpu_data_t *)CpuDataEntries[cpu].cpu_data_vaddr;
++
++			if ((target_cpu_datap == NULL) || (target_cpu_datap == cpu_data_ptr)) {
++				continue;
++			}
++			if (target_cpu_datap->coresight_base[CORESIGHT_ED] == 0) {
++				if (!(target_cpu_datap->cpu_signal & SIGPdebug) ||
++				    (cpu < 32 && (os_atomic_load(&psci_panic_loser_mask, acquire) & (1u << cpu)) != 0) ||
++				    processor_array[cpu]->state <= PROCESSOR_PENDING_OFFLINE) {
++					target_cpu_datap->halt_status = CPU_HALTED_WITH_STATE;
++				} else {
++					paniclog_append_noflush("cpu %d did not respond to SIGPdebug IPI (interrupts masked)\n", cpu);
++					debug_ack_timeout_count++;
++				}
++				continue;
++			}
++			paniclog_append_noflush("Attempting to forcibly halt cpu %d\n", cpu);
++			dbgwrap_status_t halt_status = ml_dbgwrap_halt_cpu_with_state(cpu,
++			    NSEC_PER_SEC, &target_cpu_datap->halt_state);
++			if ((halt_status < 0) || (halt_status == DBGWRAP_WARN_CPU_OFFLINE)) {
++				paniclog_append_noflush("Unable to obtain state for cpu %d with status %d: %s\n", cpu, halt_status, ml_dbgwrap_strerror(halt_status));
++				debug_ack_timeout_count++;
++			} else {
++				target_cpu_datap->halt_status = CPU_HALTED_WITH_STATE;
++			}
++		}
++#else
+ 		for (cpu = 0; cpu <= max_cpu; cpu++) {
+ 			target_cpu_datap = (cpu_data_t *)CpuDataEntries[cpu].cpu_data_vaddr;
+ 
+@@ -1285,6 +1351,7 @@ DebuggerXCallEnter(
+ 				target_cpu_datap->halt_status = CPU_HALTED_WITH_STATE;
+ 			}
+ 		}
++#endif
+ 		if (immediate_halt) {
+ 			paniclog_append_noflush("Immediate halt requested on all cores\n");
+ 		} else {
+@@ -1368,6 +1435,13 @@ wait_while_mp_kdp_trap(bool check_SIGPdebug)
+ 			found_SIGPdebug = true;
+ 			break;
+ 		}
++#if defined(GENERIC_PSCI_SMP)
++		/*
++		 * The panic this processor is waiting out ends in a return to the boot loader:
++		 * its interrupts are off here, so this is where it is told (psci_smp.c).
++		 */
++		psci_smp_stop_here();
++#endif
+ 		__builtin_arm_wfe();
+ 	}
+ 	os_atomic_clear_exclusive();
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 19e7e67..3f610a5 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -93,6 +93,8 @@
+ 
+ #include <pexpert/device_tree.h>
+ 
++MARK_AS_PMAP_TEXT static void pmap_phys_write_disable(vm_address_t va);
++
+ #include <san/kasan.h>
+ #include <sys/cdefs.h>
+ 
+@@ -1943,7 +1945,12 @@ pmap_map_bd_with_options(
+ 
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		/* Normal non-cacheable outside DRAM as well: see VM_WIMG_WCOMB in wimg_to_pte() */
++		if (true) {
++#else
+ 		if (is_dram_addr(start)) {
++#endif
+ 			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -4952,8 +4959,8 @@ pmap_page_protect_options_with_flush_range(
+ 			}
+ #endif
+ 			if (remove && (options & PMAP_OPTIONS_COMPRESSOR)) {
+-				panic("pmap_page_protect: attempt to compress ppnum 0x%x owned by iommu %p, pve_p=%p",
+-				    ppnum, ptep_get_iommu(pte_p), pve_p);
++				panic("pmap_page_protect: attempt to compress ppnum 0x%x owned by iommu, pte_p=%p, pve_p=%p",
++				    ppnum, pte_p, pve_p);
+ 			}
+ 			goto protect_skip_pve_pass1;
+ 		}
+@@ -6028,7 +6035,16 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+ 		pte |= ARM_PTE_NX | ARM_PTE_PNX;
+ 		break;
+ 	case VM_WIMG_WCOMB:
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		/*
++		 * Normal non-cacheable outside DRAM as well: the panic region and
++		 * the framebuffers lie outside the kernel's memory window and are accessed
++		 * unaligned (the panic header is packed), which faults on Device memory.
++		 */
++		if (true) {
++#else
+ 		if (is_dram_addr(pa)) {
++#endif
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+ 		} else {
+ #if HAS_FEAT_XS
+@@ -7235,7 +7251,8 @@ void
+ pmap_sync_page_attributes_phys(
+ 	ppnum_t pp)
+ {
+-	flush_dcache((vm_offset_t) (pp << PAGE_SHIFT), PAGE_SIZE, TRUE);
++	/* (annibale: the page number is 32 bits wide and memory goes on above 4 GB: widen before shifting) */
++	flush_dcache((vm_offset_t) pp << PAGE_SHIFT, PAGE_SIZE, TRUE);
+ }
+ 
+ #if CONFIG_COREDUMP
+@@ -12243,7 +12260,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+ #if XNU_MONITOR
+ 	pmap_ppl_lockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
+ #else
+-	pmap_ppl_lockdown_pages(kva, size, 0, ppl_writable);
++	/* No PPL on this platform: nothing to lock down. */
++	(void)kva; (void)size; (void)ppl_writable;
+ #endif
+ }
+ 
+@@ -12253,7 +12271,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+ #if XNU_MONITOR
+ 	pmap_ppl_unlockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
+ #else
+-	pmap_ppl_unlockdown_pages(kva, size, 0, ppl_writable);
++	/* No PPL on this platform: nothing to lock down. */
++	(void)kva; (void)size; (void)ppl_writable;
+ #endif
+ }
+ 
+diff --git a/osfmk/arm/pmap/pmap.h b/osfmk/arm/pmap/pmap.h
+index f9e841f..8a7eb33 100644
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -116,7 +116,13 @@
+  */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
+ #else /* defined(ARM_LARGE_MEMORY) */
+-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
++/*
++ * With 4K pages every GB of DRAM costs one L2 page in each of the two
++ * bootstrap mappings (start.s maps all of memSize). Apple sized this for a
++ * 2 GB device (8 pages); 32 pages cover 14 GB, the most the loader gives
++ * (its payload entry "memsize"): iOS 26's system image is about 5 GB.
++ */
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 32)
+ #endif /* defined(ARM_LARGE_MEMORY) */
+ 
+ typedef uint64_t tt_entry_t; /* translation table entry type */
+diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
+index 58ad17e..898cc71 100644
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -58,6 +58,7 @@
+ #error Unsupported arch
+ #endif
+ #include <arm/rtclock.h>
++#include <arm/annibale_mach_timebase.h>
+ 
+ #include <IOKit/IOPlatformExpert.h>
+ #include <libkern/OSAtomic.h>
+@@ -400,7 +401,7 @@ setPop(uint64_t time)
+ 	delay_time = deadline_to_decrementer(time, current_time);
+ 	cdp->rtcPop = delay_time + current_time;
+ 
+-	ml_set_decrementer((uint32_t) delay_time);
++	ml_set_decrementer(annibale_mach_interval_to_hw((uint32_t) delay_time));
+ 
+ 	return delay_time;
+ }
+@@ -428,7 +429,7 @@ SetIdlePop(void)
+ 
+ 	delay_time = deadline_to_decrementer(time, current_time);
+ 	cdp->cpu_idle_pop = delay_time + current_time;
+-	ml_set_decrementer((uint32_t) delay_time);
++	ml_set_decrementer(annibale_mach_interval_to_hw((uint32_t) delay_time));
+ 
+ 	return TRUE;
+ }
+@@ -468,7 +469,8 @@ absolutetime_to_microtime(uint64_t       abstime,
+ 	*secs = t64 = abstime / rtclock_sec_divisor;
+ 	abstime -= (t64 * rtclock_sec_divisor);
+ 
+-	*microsecs = (uint32_t)(abstime / rtclock_usec_divisor);
++	/* Scale the remainder before division to keep microseconds below USEC_PER_SEC. */
++	*microsecs = (uint32_t)((abstime * USEC_PER_SEC) / rtclock_sec_divisor);
+ }
+ 
+ void
+diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
+index 8800687..cfc311d 100644
+--- a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
++++ b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
+@@ -37,7 +37,7 @@
+ // #include <Availability.h>
+ #include <sys/cdefs.h>
+ 
+-#if defined(__clang__) && ((defined(__apple_build_version__) && __apple_build_version__ > 5010000))
++#if defined(__clang__) && (!defined(__apple_build_version__) || __apple_build_version__ > 5010000)
+ #define __USES_V_CRYPTO_INTRINSICS 1
+ #else
+ #define __USES_V_CRYPTO_INTRINSICS 0
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index 53f9ce5..5e01b0c 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -75,6 +75,9 @@
+ 
+ extern boolean_t        idle_enable;
+ extern uint64_t         wake_abstime;
++#if defined(GENERIC_PSCI_SMP)
++extern void             psci_smp_cpu_idle(void);
++#endif
+ 
+ #if WITH_CLASSIC_S2R
+ void sleep_token_buffer_init(void);
+@@ -586,7 +589,12 @@ cpu_idle(void)
+ #endif /* CONFIG_CPU_COUNTERS */
+ 
+ 	if (wfi) {
+-#if !defined(APPLE_ARM64_ARCH_FAMILY)
++#if !defined(APPLE_ARM64_ARCH_FAMILY) && !defined(GENERIC_PSCI_SMP)
++		/*
++		 * (Not on the generic boards either. There a core keeps its cache while it waits,
++		 * and this would empty it by set and way every time: slow, wrong among several
++		 * processors, and under a hypervisor every one of those instructions is a trap.)
++		 */
+ 		platform_cache_idle_enter();
+ #endif
+ 
+@@ -610,6 +618,8 @@ cpu_idle(void)
+ 		__builtin_arm_dsb(DSB_SY);
+ #if HAS_RETENTION_STATE
+ 		arm64_retention_wfi();
++#elif defined(GENERIC_PSCI_SMP)
++		psci_smp_cpu_idle();
+ #else
+ 		__builtin_arm_wfi();
+ #endif
+diff --git a/osfmk/arm64/genassym.c b/osfmk/arm64/genassym.c
+index 43b73c0..b8b5ad9 100644
+--- a/osfmk/arm64/genassym.c
++++ b/osfmk/arm64/genassym.c
+@@ -329,6 +329,7 @@ main(int     argc,
+ #endif
+ 	DECLARE("CPU_NUMBER_GS", offsetof(cpu_data_t, cpu_number));
+ 	DECLARE("CPU_PENDING_AST", offsetof(cpu_data_t, cpu_pending_ast));
++	DECLARE("CPU_BASE_TIMEBASE", offsetof(cpu_data_t, cpu_base_timebase));
+ 	DECLARE("CPU_INT_STATE", offsetof(cpu_data_t, cpu_int_state));
+ 	DECLARE("CPU_USER_DEBUG", offsetof(cpu_data_t, cpu_user_debug));
+ 	DECLARE("CPU_STAT_IRQ", offsetof(cpu_data_t, cpu_stat.irq_ex_cnt));
+diff --git a/osfmk/arm64/locore.s b/osfmk/arm64/locore.s
+index 3f42af8..3d6d1bf 100644
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -980,6 +980,57 @@ el1_sp1_serror_vector_long:
+ .endmacro
+ 
+ el0_synchronous_vector_64_long:
++#if defined(ANNIBALE_ARM64E_USERLAND) && !__ARM_KERNEL_PROTECT__ && !CONFIG_SPTM && !HAS_CONTINUOUS_HWCLOCK
++	stp		x1, x2, [sp, #-32]!
++	stp		x3, x4, [sp, #16]
++	mrs		x1, ESR_EL1
++	movz	w2, #0x5600, lsl #16
++	movk	w2, #0x0080
++	cmp		x1, x2
++	b.ne	Lel0_sync_slowpath
++	cmn		w16, #3
++	b.eq	Lel0_timebase_fast_ok
++	cmn		w16, #4
++	b.ne	Lel0_sync_slowpath
++Lel0_timebase_fast_ok:
++	mrs		x1, TPIDR_EL1
++	ldr		x1, [x1, ACT_CPUDATAP]
++	ldr		w2, [x1, CPU_PENDING_AST]
++	cbnz	w2, Lel0_sync_slowpath
++1:
++	adrp	x3, EXT(mach_absolutetime_asleep)@page
++	add		x3, x3, EXT(mach_absolutetime_asleep)@pageoff
++	ldr		x4, [x3]
++	ldr		x2, [x1, CPU_BASE_TIMEBASE]
++	isb
++	mrs		x0, CNTVCT_EL0
++	ldr		x3, [x1, CPU_BASE_TIMEBASE]
++	cmp		x2, x3
++	b.ne	1b
++	adrp	x3, EXT(annibale_timebase_scale_125)@page
++	add		x3, x3, EXT(annibale_timebase_scale_125)@pageoff
++	ldr		w3, [x3]
++	cbz		w3, 2f
++	add		x0, x0, x0, lsr #2
++2:
++	add		x0, x0, x2
++	cmn		w16, #4
++	b.ne	3f
++	dmb		ish
++	adrp	x3, EXT(mach_absolutetime_asleep)@page
++	add		x3, x3, EXT(mach_absolutetime_asleep)@pageoff
++	ldr		x3, [x3]
++	cmp		x4, x3
++	b.ne	1b
++	add		x0, x0, x4
++3:
++	ldp		x3, x4, [sp, #16]
++	ldp		x1, x2, [sp], #32
++	ERET_NO_STRAIGHT_LINE_SPECULATION
++Lel0_sync_slowpath:
++	ldp		x3, x4, [sp, #16]
++	ldp		x1, x2, [sp], #32
++#endif
+ 	EL0_64_VECTOR	sync
+ 	EL0_64_VECTOR_SWITCH_TO_KERN_STACK
+ 	adrp	x1, EXT(fleh_synchronous)@page			// Load address for fleh
+diff --git a/osfmk/arm64/loose_ends.c b/osfmk/arm64/loose_ends.c
+index 2f5845f..218a85e 100644
+--- a/osfmk/arm64/loose_ends.c
++++ b/osfmk/arm64/loose_ends.c
+@@ -134,6 +134,70 @@ bcopy_phys_internal(addr64_t src, addr64_t dst, vm_size_t bytes, int flags)
+ 		char *tmp_src;
+ 		char *tmp_dst;
+ 
++		if (use_copy_window_dst && BCOPY_PHYS_SRC_IS_USER(flags)) {
++			/*
++			 * copyin() may fault on an unmapped user page (e.g. mmap source),
++			 * which vm_fault_internal() rejects with KERN_FAILURE while
++			 * preemption is disabled. Copy into a stack buffer before
++			 * disabling preemption for the per-CPU copy window.
++			 */
++			char bounce[256];
++
++			if (count > count2) {
++				count = count2;
++			}
++			if (count > bytes) {
++				count = bytes;
++			}
++			if (count > sizeof(bounce)) {
++				count = sizeof(bounce);
++			}
++			res = copyin((user_addr_t)src, bounce, count);
++			if (res == KERN_SUCCESS) {
++				mp_disable_preemption();
++				cpu_num = cpu_number();
++				dst_index = pmap_map_cpu_windows_copy(pn_dst, VM_PROT_READ | VM_PROT_WRITE, wimg_bits_dst);
++				tmp_dst = (char *)(pmap_cpu_windows_copy_addr(cpu_num, dst_index) + dst_offset);
++				bcopy(bounce, tmp_dst, count);
++				pmap_unmap_cpu_windows_copy(dst_index);
++				mp_enable_preemption();
++			}
++			src += count;
++			dst += count;
++			bytes -= count;
++			continue;
++		}
++		if (use_copy_window_src && BCOPY_PHYS_DST_IS_USER(flags)) {
++			/*
++			 * Read from the per-CPU copy window under mp_disable_preemption(),
++			 * then copyout() after re-enabling preemption so user write faults
++			 * can be serviced by vm_fault_internal().
++			 */
++			char bounce[256];
++
++			if (count > count2) {
++				count = count2;
++			}
++			if (count > bytes) {
++				count = bytes;
++			}
++			if (count > sizeof(bounce)) {
++				count = sizeof(bounce);
++			}
++			mp_disable_preemption();
++			cpu_num = cpu_number();
++			src_index = pmap_map_cpu_windows_copy(pn_src, VM_PROT_READ, wimg_bits_src);
++			tmp_src = (char *)(pmap_cpu_windows_copy_addr(cpu_num, src_index) + src_offset);
++			bcopy(tmp_src, bounce, count);
++			pmap_unmap_cpu_windows_copy(src_index);
++			mp_enable_preemption();
++			res = copyout(bounce, (user_addr_t)dst, count);
++			src += count;
++			dst += count;
++			bytes -= count;
++			continue;
++		}
++
+ 		if (use_copy_window_src || use_copy_window_dst) {
+ 			mp_disable_preemption();
+ 			cpu_num = cpu_number();
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 07143d5..9d46663 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -38,6 +38,7 @@
+ #include <arm/machdep_call.h>
+ #include <arm/machine_routines.h>
+ #include <arm/rtclock.h>
++#include <arm/annibale_mach_timebase.h>
+ #include <arm/cpuid_internal.h>
+ #include <arm/cpu_capabilities.h>
+ #include <console/serial_protos.h>
+@@ -499,6 +500,9 @@ user_cont_hwclock_allowed(void)
+ uint8_t
+ user_timebase_type(void)
+ {
++	if (annibale_mach_timebase_scaled()) {
++		return USER_TIMEBASE_NONE;
++	}
+ #if HAS_ACNTVCT
+ 	return USER_TIMEBASE_NOSPEC_APPLE;
+ #elif HAS_APPLE_GENERIC_TIMER
+@@ -907,10 +911,21 @@ ml_get_machine_mem(void)
+ 	return machine_info.memory_size;
+ }
+ 
++extern void loader_return(void);
++extern void annibale_var_save_on_return(void);
++extern void annibale_wifi_stop(void);
++extern void MiniIOMobileFramebufferPowerOff(void);
++extern boolean_t annibale_halting_poweroff;
++
+ __attribute__((noreturn))
+ void
+ halt_all_cpus(boolean_t reboot)
+ {
++	if (!reboot) {
++		annibale_halting_poweroff = TRUE;
++	}
++	annibale_var_save_on_return();
++	annibale_wifi_stop();
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
+ 		PEHaltRestart(kPERestartCPU);
+@@ -918,6 +933,9 @@ halt_all_cpus(boolean_t reboot)
+ 		printf("CPU halted\n");
+ 		PEHaltRestart(kPEHaltCPU);
+ 	}
++	/* No platform driver powers the machine off: blank the display and hand control back to the loader. */
++	MiniIOMobileFramebufferPowerOff();
++	loader_return();
+ 	while (1) {
+ 		;
+ 	}
+@@ -1140,6 +1158,21 @@ ml_read_chip_revision(unsigned int *rev __unused)
+ #endif
+ }
+ 
++/* How long processor cpu_id has been idle since it started, in mach_absolute_time() units (annibale_cpufreq.c's cpuload). */
++bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
++
++bool
++ml_cpu_idle_time(int cpu_id, uint64_t *idle)
++{
++	struct recount_usage usage = { 0 };
++
++	if (cpu_id < 0 || cpu_id >= MAX_CPUS || processor_array[cpu_id] == PROCESSOR_NULL) {
++		return false;
++	}
++	recount_processor_usage(&processor_array[cpu_id]->pr_recount, &usage, idle);
++	return true;
++}
++
+ void
+ ml_parse_cpu_topology(void)
+ {
+@@ -1414,7 +1447,11 @@ ml_get_boot_cluster_type(void)
+ int
+ ml_get_cpu_number(uint32_t phys_id)
+ {
++	#if defined(GENERIC_PSCI_SMP)
++	phys_id &= MPIDR_AFF2_MASK | MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
++#else
+ 	phys_id &= MPIDR_AFF1_MASK | MPIDR_AFF0_MASK;
++#endif
+ 
+ 	for (unsigned i = 0; i < topology_info.num_cpus; i++) {
+ 		if (topology_info.cpus[i].phys_id == phys_id) {
+@@ -2517,14 +2554,14 @@ uint64_t
+ ml_get_hwclock()
+ {
+ 	uint64_t timebase = nonspeculative_timebase();
+-	return timebase;
++	return annibale_hw_ticks_to_mach(timebase);
+ }
+ 
+ uint64_t
+ ml_get_hwclock_speculative()
+ {
+ 	uint64_t timebase = speculative_timebase();
+-	return timebase;
++	return annibale_hw_ticks_to_mach(timebase);
+ }
+ 
+ uint64_t
+@@ -2587,7 +2624,7 @@ ml_get_speculative_timebase(void)
+ 	do {
+ 		timebase = getCpuDatap()->cpu_base_timebase;
+ 		os_compiler_barrier();
+-		clock = speculative_timebase();
++		clock = ml_get_hwclock_speculative();
+ 
+ 		os_compiler_barrier();
+ 	} while (getCpuDatap()->cpu_base_timebase != timebase);
+@@ -2687,6 +2724,8 @@ _enable_timebase_event_stream(uint32_t bit_index)
+ 	 */
+ 	if (user_timebase_type() != USER_TIMEBASE_NONE) {
+ 		cntkctl |= (CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN);
++	} else {
++		cntkctl &= ~(CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN);
+ 	}
+ 
+ 	__builtin_arm_wsr64(KERNEL_CNTKCTL_EL1, cntkctl);
+@@ -2708,8 +2747,16 @@ _enable_virtual_timer(void)
+ 	uint64_t cntvctl = CNTV_CTL_EL0_ENABLE; /* One wants to use 32 bits, but "mrs" prefers it this way */
+ 
+ 	__builtin_arm_wsr64(KERNEL_CNTV_CTL_EL0, cntvctl);
++#if defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* disable the physical timer as a precaution, as its registers reset to architecturally unknown values */
+ 	__builtin_arm_wsr64("CNTP_CTL_EL0", CNTP_CTL_EL0_IMASKED);
++#else
++	/*
++	 * When running at EL1 under a third-party hypervisor (e.g. Qualcomm's),
++	 * the EL1 physical timer registers are trapped and the access faults.
++	 * The guest only owns the virtual timer.
++	 */
++#endif
+ #if HAS_APPLE_GENERIC_TIMER
+ 	__builtin_arm_wsr64("S3_1_C15_C13_4", CNTP_CTL_EL0_IMASKED);
+ #endif
+@@ -2761,7 +2808,7 @@ wfe_timeout_configure(void)
+ 	} else {
+ 		events_per_sec = USEC_PER_SEC;
+ 	}
+-	ticks_per_sec = gPEClockFrequencyInfo.timebase_frequency_hz;
++	ticks_per_sec = gPEClockFrequencyInfo.dec_clock_rate_hz;
+ 	ticks_per_event = ticks_per_sec / events_per_sec;
+ 
+ 	/* Bit index of next power of two greater than ticks_per_event */
+@@ -3395,6 +3442,13 @@ ml_unsafe_kernel_text_init(void)
+ 		_unsafe_kernel_text_initialized = true;
+ 		_unsafe_kernel_text = (0 == *(const int *)value);
+ 	}
++#if defined(BCM2837)
++	/* annibale: no iBoot to say so, and no CTRR: the kernel's text is never locked down */
++	if (!_unsafe_kernel_text_initialized) {
++		_unsafe_kernel_text_initialized = true;
++		_unsafe_kernel_text = true;
++	}
++#endif /* BCM2837 */
+ }
+ STARTUP(TUNABLES, STARTUP_RANK_FIRST, ml_unsafe_kernel_text_init);
+ 
+diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
+index f4d148b..d3bb7ea 100644
+--- a/osfmk/arm64/proc_reg.h
++++ b/osfmk/arm64/proc_reg.h
+@@ -243,6 +243,14 @@
+ /* D-Cache, 128KB for Acc8 PCore, 8-way. 64KB for ECore, 8-way. */
+ #define MMU_CLINE   6                      /* cache line size is 1<<MMU_CLINE (64) */
+ 
++#elif defined (BCM2837) /* Raspberry Pi 3 */
++
++/* I-Cache. We don't have detailed spec so we just follow the ARM technical reference. */
++#define MMU_I_CLINE 6
++
++/* D-Cache. */
++#define MMU_CLINE   6
++
+ #elif defined (VMAPPLE)
+ 
+ /* I-Cache. */
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 0554aa8..c5f2639 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -141,6 +141,9 @@ _Static_assert(ARM64_KDBG_CODE_GUEST <= KDBG_CODE_MAX, "arm64 KDBG trace codes o
+ _Static_assert(ARM64_KDBG_CODE_GUEST <= UINT16_MAX, "arm64 KDBG trace codes out of range");
+ 
+ void panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss) __abortlike;
++extern void loader_fault_log(const char *, uint64_t, uint64_t, uint32_t, uint64_t);
++extern char *proc_name_address(void *p);
++extern int proc_selfpid(void);
+ 
+ void sleh_synchronous_sp1(arm_context_t *, uint64_t, vm_offset_t) __abortlike;
+ void sleh_synchronous(arm_context_t *, uint64_t, vm_offset_t, bool);
+@@ -550,8 +553,11 @@ __dead2 __unused
+ static void
+ arm64_implementation_specific_error(arm_saved_state_t *state, uint64_t esr, vm_offset_t far)
+ {
+-#pragma unused (state, esr, far)
+-	panic_plain("Unhandled implementation specific error\n");
++	uint64_t pc = (state != NULL && is_saved_state64(state)) ? saved_state64(state)->pc : 0;
++	uint64_t lr = (state != NULL && is_saved_state64(state)) ? saved_state64(state)->lr : 0;
++	loader_fault_log("Unhandled implementation specific error", pc, lr, (uint32_t)esr, far);
++	panic_plain("Unhandled implementation specific error (pc=0x%llx lr=0x%llx esr=0x%llx far=0x%lx)\n",
++	    (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)esr, (unsigned long)far);
+ }
+ 
+ #if CONFIG_KERNEL_INTEGRITY
+@@ -624,7 +630,7 @@ panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss)
+ 
+ 	ss_valid = is_saved_state64(ss);
+ 	arm_saved_state64_t *state = saved_state64(ss);
+-
++	loader_fault_log(msg, state->pc, state->lr, state->esr, state->far);
+ 	os_atomic_cmpxchg(&original_faulting_state, NULL, state, seq_cst);
+ 
+ 	// rdar://80659177
+@@ -2538,6 +2544,53 @@ handle_kernel_guard_object_fault(vm_offset_t fault_addr, thread_t thread)
+ 	}
+ }
+ 
++static void
++copyio_fault_trace(
++	const char                     *kind,
++	arm_saved_state_t              *state,
++	uint64_t                        esr,
++	vm_offset_t                     fault_addr,
++	fault_status_t                  fault_code,
++	vm_prot_t                       fault_type,
++	int                             result,
++	thread_t                        thread,
++	struct copyio_recovery_entry   *recover)
++{
++	static uint32_t loc_said, other_said;
++	task_t task = (thread != THREAD_NULL) ? current_task() : TASK_NULL;
++	void *bsd = (task != TASK_NULL) ? get_bsdtask_info(task) : NULL;
++	const char *pname = bsd ? proc_name_address(bsd) : "?";
++	bool is_loc = (bsd != NULL && strncmp(pname, "locationd", 9) == 0);
++	uint32_t *counter = is_loc ? &loc_said : &other_said;
++
++	if (os_atomic_load(counter, relaxed) >= 8 ||
++	    os_atomic_inc(counter, relaxed) > 8) {
++		return;
++	}
++
++	int pid = bsd ? proc_selfpid() : 0;
++	int irqs_on = SPSR_INTERRUPTS_ENABLED(get_saved_state_cpsr(state)) ? 1 : 0;
++	uint64_t pc = get_saved_state_pc(state);
++	uint64_t lr = is_saved_state64(state) ? saved_state64(state)->lr : 0;
++	uint64_t rec_start = (uint64_t)((uintptr_t)copyio_recover_table + (uintptr_t)recover->cre_start);
++	uint64_t rec_target = (uint64_t)((uintptr_t)copyio_recover_table + (uintptr_t)recover->cre_recovery);
++	int trec = (thread != THREAD_NULL) ? (int)thread->recover : -1;
++	char msg[256];
++
++	snprintf(msg, sizeof(msg),
++	    "copyio_abort(%s): %s[%d] far=0x%llx pc=0x%llx lr=0x%llx res=%d fc=0x%x ft=0x%x esr=0x%llx irqs_on=%d rec=0x%llx->0x%llx trec=%d",
++	    kind, pname, pid, (unsigned long long)fault_addr,
++	    (unsigned long long)pc, (unsigned long long)lr,
++	    result, (unsigned)fault_code, (unsigned)fault_type,
++	    (unsigned long long)esr, irqs_on,
++	    (unsigned long long)rec_start, (unsigned long long)rec_target, trec);
++	if (irqs_on) {
++		printf("%s\n", msg);
++	} else {
++		kprintf("%s\n", msg);
++	}
++}
++
+ static void
+ handle_kernel_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_addr,
+     fault_status_t fault_code, vm_prot_t fault_type, expected_fault_handler_t expected_fault_handler)
+@@ -2711,6 +2764,8 @@ handle_kernel_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_ad
+ 			/*
+ 			 *  If we have a recover handler, invoke it now.
+ 			 */
++			copyio_fault_trace("vm", state, esr, fault_addr, fault_code, fault_type,
++			    (int)result, thread, recover);
+ 			handle_kernel_abort_recover(state, esr, fault_addr, thread, recover);
+ 			return;
+ 		}
+@@ -2718,6 +2773,8 @@ handle_kernel_abort(arm_saved_state_t *state, uint64_t esr, vm_offset_t fault_ad
+ 		panic_fault_address = fault_addr;
+ 	} else if (is_alignment_fault(fault_code)) {
+ 		if (recover) {
++			copyio_fault_trace("align", state, esr, fault_addr, fault_code, fault_type,
++			    -1, thread, recover);
+ 			handle_kernel_abort_recover(state, esr, fault_addr, thread, recover);
+ 			return;
+ 		}
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 6aa6fe4..1a1cfbe 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -126,6 +126,27 @@ LEXT(LowResetVectorBase)
+ 	.globl EXT(reset_vector)
+ LEXT(reset_vector)
+ 	// Preserve x0 for start_first_cpu, if called
++#if defined(GENERIC_PSCI_SMP)
++	/*
++	 * A core that the firmware has just started for us (PSCI CPU_ON, see
++	 * psci_smp.c) has no vectors at all, and under a third-party hypervisor
++	 * even the OS lock write can trap: vectors first. Not the boot
++	 * processor's early ones, which hand the exception to the boot loader:
++	 * that is not for this core to do.
++	 */
++	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++	adrp	x0, EXT(LowSecondaryExceptionVectorBase)@page
++	add		x0, x0, EXT(LowSecondaryExceptionVectorBase)@pageoff
++	msr		VBAR_EL1, x0
++	isb
++	// The MMU and the caches are off, says PSCI; of the rest of SCTLR it
++	// says nothing. Only the bits that must be set, until common_start.
++	MOV64	x0, 0x30D00800
++	msr		SCTLR_EL1, x0
++	isb
++	// Unlock the core for debugging
++	msr		OSLAR_EL1, xzr
++#else /* defined(GENERIC_PSCI_SMP) */
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
+@@ -136,6 +157,7 @@ LEXT(reset_vector)
+ 	add     x0, x0, EXT(LowExceptionVectorBase)@pageoff
+ 	msr     VBAR_EL1, x0
+ #endif
++#endif /* defined(GENERIC_PSCI_SMP) */
+ 
+ 
+ 
+@@ -143,8 +165,11 @@ LEXT(reset_vector)
+ 	adrp	x19, EXT(ResetHandlerData)@page			// Get address of the reset handler data
+ 	add		x19, x19, EXT(ResetHandlerData)@pageoff
+ 	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
+-#if HAS_CLUSTER
+-	and		x0, x15, #0xFFFF					// CPU number in Affinity0, cluster ID in Affinity1
++#if defined(GENERIC_PSCI_SMP)
++	// Generic CPU identifiers retain Aff0, Aff1 and Aff2 from the device tree.
++	and		x0, x15, #0xFFFFFF
++#elif HAS_CLUSTER
++	and		x0, x15, #0xFFFF
+ #else
+ 	and		x0, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
+ #endif
+@@ -243,40 +268,175 @@ LEXT(_start)
+ 	.global	EXT(LowExceptionVectorBase)
+ LEXT(LowExceptionVectorBase)
+ 	/* EL1 SP 0 */
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	/* EL1 SP1 */
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	/* EL0 64 */
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	/* EL0 32 */
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
+ 	.align	7
+-	b		.
++	b		Lloader_early_exception
++
++/*
++ * Early-boot exceptions used to spin here. When the XNU loader has patched
++ * the address of its return stub into the slot below, report the exception
++ * to it instead (see osfmk/arm64/loader_return.c):
++ *   x0/x1 = PA/length of the captured kernel log, x2 = 1 (early exception),
++ *   x3 = ESR, x4 = ELR, x5 = FAR, x6 = LR, x7 = SP
++ * This vector is only installed while VBAR holds a physical address, so
++ * PC-relative addressing yields physical addresses, MMU on (V=P) or off.
++ */
++	.align	3
++Lloader_early_exception:
++	mov		x6, lr
++	mov		x7, sp
++	mrs		x3, ESR_EL1
++	mrs		x4, ELR_EL1
++	mrs		x5, FAR_EL1
++	adrp	x0, EXT(loader_log)@page
++	add		x0, x0, EXT(loader_log)@pageoff
++	adrp	x1, EXT(loader_log_len)@page
++	add		x1, x1, EXT(loader_log_len)@pageoff
++	ldr		w1, [x1]
++	// Write the log back to RAM: cached copies are lost once the MMU is off
++	mov		x9, x0
++	add		x10, x0, x1
++1:
++	dc		cvac, x9
++	add		x9, x9, #64
++	cmp		x9, x10
++	b.lo	1b
++	dsb		sy
++	mov		x2, #1
++	mrs		x9, SCTLR_EL1
++	bic		x9, x9, #1
++	msr		SCTLR_EL1, x9
++	isb
++	adr		x9, Lloader_stub_slot
++	ldr		x9, [x9, #8]
++	cbz		x9, .
++	br		x9
++	.align	3
++	.globl EXT(loader_stub_slot)
++LEXT(loader_stub_slot)
++Lloader_stub_slot:
++	.ascii	"XNULDRST"				// magic the loader searches for
++	.quad	0						// PA of the loader's return stub
++	.quad	0						// checkpoint number to stop at (0 = none)
++	.quad	0						// (physical - virtual) offset of the static kernel image
++
++#if defined(GENERIC_PSCI_SMP)
++/*
++ * The same for a core other than the boot processor, from its first
++ * instruction (reset_vector) until common_start gives it the kernel's
++ * vectors. The boot loader is not this core's to return to; it leaves a note
++ * of what happened where the processor that is waiting for it looks
++ * (psci_smp_start_cpu()) and switches itself off again.
++ *
++ * VBAR holds a physical address here too, so the note is addressed
++ * physically; the store goes straight to memory when the MMU is still off,
++ * and is sent there when it is not.
++ */
++	.align	11
++	.globl EXT(LowSecondaryExceptionVectorBase)
++LEXT(LowSecondaryExceptionVectorBase)
++	/* EL1 SP 0 */
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	/* EL1 SP1 */
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	/* EL0 64 */
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	/* EL0 32 */
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++	.align	7
++	b		Lsecondary_early_exception
++
++	.align	3
++Lsecondary_early_exception:
++	// struct psci_smp_start_fault: { valid, MPIDR, ESR, ELR, FAR, LR, SP }
++	adrp	x9, EXT(psci_smp_start_fault)@page
++	add		x9, x9, EXT(psci_smp_start_fault)@pageoff
++	mrs		x10, MPIDR_EL1
++	str		x10, [x9, #8]
++	mrs		x10, ESR_EL1
++	str		x10, [x9, #16]
++	mrs		x10, ELR_EL1
++	str		x10, [x9, #24]
++	mrs		x10, FAR_EL1
++	str		x10, [x9, #32]
++	str		lr, [x9, #40]
++	mov		x10, sp
++	str		x10, [x9, #48]
++	mov		x10, #1
++	str		x10, [x9]
++	dc		cvac, x9
++	dsb		sy
++	// PSCI CPU_OFF, by the firmware's calling convention (psci_smp_hvc)
++	adrp	x9, EXT(psci_smp_hvc)@page
++	add		x9, x9, EXT(psci_smp_hvc)@pageoff
++	ldr		w9, [x9]
++	mov		x0, #0x0002
++	movk	x0, #0x8400, lsl #16
++	cbnz	w9, 1f
++	smc		#0
++	b		2f
++1:
++	hvc		#0
++2:
++	wfi											// it does not return; if it does, stay here
++	b		2b
++#endif /* defined(GENERIC_PSCI_SMP) */
+ 	.align 12, 0
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+@@ -463,22 +623,51 @@ start_cpu:
+  * Cold boot init routine.  Called from __start
+  *   x0 - Boot args
+  */
++/*
++ * LOADER_CHECKPOINT n
++ *   Bring-up aid: if the loader asked to stop at checkpoint n, return to it
++ *   right here (reason 2, code n). Usable while executing at physical
++ *   addresses, MMU off or on (V=P). Clobbers x0-x3, x9-x11.
++ */
++.macro LOADER_CHECKPOINT
++	adrp	x9, EXT(loader_stub_slot)@page
++	add		x9, x9, EXT(loader_stub_slot)@pageoff
++	ldr		x10, [x9, #16]
++	cmp		x10, #$0
++	b.ne	1f
++	mov		x0, #0
++	mov		x1, #0
++	mov		x2, #2
++	mov		x3, #$0
++	mrs		x11, SCTLR_EL1
++	bic		x11, x11, #1
++	msr		SCTLR_EL1, x11
++	isb
++	ldr		x9, [x9, #8]
++	br		x9
++1:
++.endmacro
++
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
+ 
+-	// Unlock the core for debugging
+-	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
+ 
+ 	mov		x20, x0
+ 	mov		x21, #0
++	LOADER_CHECKPOINT 1
+ 
+-	// Set low reset vector before attempting any loads
++	// Set low reset vector before attempting anything that might trap
++	// (under a third-party hypervisor even the OS lock write below can).
+ 	adrp	x0, EXT(LowExceptionVectorBase)@page
+ 	add		x0, x0, EXT(LowExceptionVectorBase)@pageoff
+ 	MSR_VBAR_EL1_X0
+ 
++	// Unlock the core for debugging
++	msr		OSLAR_EL1, xzr
++	LOADER_CHECKPOINT 2
++
+ 
+ 	// Get the kernel memory parameters from the boot args
+ 	ldr		x22, [x20, BA_VIRT_BASE]			// Get the kernel virt base
+@@ -623,6 +812,7 @@ Lkernelcache_base_found:
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
+ 
++	LOADER_CHECKPOINT 3
+ 
+ 	b		common_start
+ 
+@@ -747,10 +937,17 @@ common_start:
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++	cbnz	x21, 1f								// boot CPU cold start only
++	LOADER_CHECKPOINT 4
++1:
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++	cbnz	x21, 1f
++	LOADER_CHECKPOINT 5
++	MOV64   x0, SCTLR_EL1_DEFAULT				// restore what the checkpoint clobbered
++1:
+ 
+ #if !VMAPPLE
+ 	MOV64	x1, SCTLR_EL1_DEFAULT
+diff --git a/osfmk/conf/Makefile.arm64 b/osfmk/conf/Makefile.arm64
+index 034eaaa..8a4ba02 100644
+--- a/osfmk/conf/Makefile.arm64
++++ b/osfmk/conf/Makefile.arm64
+@@ -42,6 +42,7 @@ $(foreach FILE,$(UNCONFIGURED_HIB_FILES),$(eval $(call ADD_HIB_CFLAGS,$(FILE))))
+ 
+ lz4.o_CFLAGS_ADD += -fbuiltin -O3
+ vfp_state_test.o_CFLAGS_ADD += -mno-implicit-float
++mc_ce_arm64.o_CFLAGS_ADD += -mgeneral-regs-only
+ 
+ 
+ ######################################################################
+diff --git a/osfmk/conf/files b/osfmk/conf/files
+index 75bbfc1..63eb66e 100644
+--- a/osfmk/conf/files
++++ b/osfmk/conf/files
+@@ -407,3 +407,8 @@ osfmk/corecrypto/ccsha512_ltc_di.c	standard
+ 
+ osfmk/prng/prng_random.c	standard
+ osfmk/prng/entropy.c   standard
++osfmk/minicrypto/mc_digests.c	standard
++osfmk/minicrypto/mc_provider.c	standard
++osfmk/minicrypto/mc_aes.c	standard
++osfmk/minicrypto/mc_ce_arm64.c	standard
++osfmk/kern/annibale_threads.c	standard
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+index 878b515..20da6c5 100644
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -35,10 +35,10 @@ osfmk/arm64/WKdmCompress_4k.s	standard
+ osfmk/arm64/WKdmData.s		standard
+ osfmk/arm64/lz4_decode_arm64.s  standard
+ osfmk/arm64/lz4_encode_arm64.s  standard
+-osfmk/arm64/amcc_rorgn_ppl.c optional nos_arm_asm config_pmap_ppl
+-osfmk/arm64/amcc_rorgn_ppl_amcc.c optional nos_arm_asm config_pmap_ppl
+-osfmk/arm64/amcc_rorgn_common.c optional nos_arm_asm
+-osfmk/arm64/amcc_rorgn_pv_ctrr.c optional nos_arm_asm
++#osfmk/arm64/amcc_rorgn_ppl.c optional nos_arm_asm config_pmap_ppl
++#osfmk/arm64/amcc_rorgn_ppl_amcc.c optional nos_arm_asm config_pmap_ppl
++#osfmk/arm64/amcc_rorgn_common.c optional nos_arm_asm
++#osfmk/arm64/amcc_rorgn_pv_ctrr.c optional nos_arm_asm
+ osfmk/arm64/bcopy.s standard
+ osfmk/arm64/bzero.s standard
+ osfmk/arm/caches.c		standard
+@@ -129,3 +129,8 @@ osfmk/kern/ecc_init.c		standard
+ osfmk/kern/ecc_logging.c	optional config_ecc_logging
+ 
+ osfmk/kern/memory_error_logging.c	standard
++osfmk/arm64/generic_arm64_support.c	optional nos_arm_asm
++osfmk/arm64/loader_return.c	optional nos_arm_asm
++osfmk/arm64/user_exception_trace.c	standard
++osfmk/arm64/gic_v3_irq.c	optional nos_arm_asm
++osfmk/arm64/psci_smp.c	optional nos_arm_asm
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index 7784e72..3c29e98 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -520,15 +520,20 @@ console_resume()
+  * @param str The string of characters to print.
+  * @param size The number of characters in `str` to print.
+  */
++/* Capture both buffered and panic output before console routing can suppress it. */
++extern void loader_log_putc(char c);
++
+ void
+ console_write(char *str, int size)
+ {
++	assert(str != NULL);
++	for (int n = 0; n < size; n++) {
++		loader_log_putc(str[n]);
++	}
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+ 
+-	assert(str != NULL);
+-
+ 	char *write_ptr = NULL;
+ 	int chunk_size = CPU_CONS_BUF_SIZE;
+ 	int i = 0;
+@@ -608,6 +613,7 @@ console_write(char *str, int size)
+ void
+ console_write_unbuffered(char c)
+ {
++	loader_log_putc(c);
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}
+diff --git a/osfmk/console/serial_general.c b/osfmk/console/serial_general.c
+index b1ca47a..1d94bc1 100644
+--- a/osfmk/console/serial_general.c
++++ b/osfmk/console/serial_general.c
+@@ -165,17 +165,18 @@ console_printbuf_putc(int ch, void * arg)
+ 		info->pos += 1;
+ 	} else {
+ 		/*
+-		 * when len(line) > SERIAL_CONS_BUF_SIZE, we truncate the message
+-		 * if boot-arg 'drain_uart_sync=1' is set, then
+-		 * drain all the buffer right now and append new ch
++		 * A message longer than the buffer used to stop here unless the boot-arg
++		 * 'drain_uart_sync=1' asked for a synchronous drain, and its newline went with
++		 * the tail, so the next message continued on the same line. What this console
++		 * writes to is the loader's log in memory (see the piece for serial_console.c),
++		 * where a drain costs what a character costs, so it is unconditional: write out
++		 * what is buffered and keep the rest of the message.
+ 		 */
+-		if (serialmode & SERIALMODE_SYNCDRAIN) {
+-			info->str[info->pos] = '\0';
+-			console_write(info->str, info->pos);
+-			info->pos            = 0;
+-			info->str[info->pos] = (char)ch;
+-			info->pos += 1;
+-		}
++		info->str[info->pos] = '\0';
++		console_write(info->str, info->pos);
++		info->pos            = 0;
++		info->str[info->pos] = (char)ch;
++		info->pos += 1;
+ 	}
+ 
+ 	info->str[info->pos] = '\0';
+diff --git a/osfmk/console/video_console.c b/osfmk/console/video_console.c
+index 648cb70..195151b 100644
+--- a/osfmk/console/video_console.c
++++ b/osfmk/console/video_console.c
+@@ -2860,8 +2860,12 @@ initialize_screen(PE_Video * boot_vinfo, unsigned int op)
+ 			gc_acquired = TRUE;
+ 		} else {
+ 			if (makeMapping) {
+-#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM
++#if HAS_UCNORMAL_MEM || APPLEVIRTUALPLATFORM || defined(BCM2837)
+ 				/*
++				 * (Generic ARM boards too: scrolling reads the framebuffer
++				 * back, and as device memory that is one bus access per
++				 * word - seconds per line on a phone-sized screen.)
++				 *
+ 				 * Framebuffers would normally use VM_WIMG_RT, which
+ 				 * io_map doesn't support.  However this buffer is set up
+ 				 * by the bootloader and doesn't require D$ cleaning, so
+diff --git a/osfmk/console/video_scroll.c b/osfmk/console/video_scroll.c
+index 439787d..b0b720a 100644
+--- a/osfmk/console/video_scroll.c
++++ b/osfmk/console/video_scroll.c
+@@ -32,7 +32,8 @@
+ void
+ video_scroll_up(void * start, void * end, void * dest)
+ {
+-	bcopy(start, dest, ((char *)end - (char *)start) << 2);
++	/* The caller passes byte addresses, with end one past the copied range. */
++	bcopy(start, dest, (char *)end - (char *)start);
+ }
+ 
+ void
+@@ -40,5 +41,7 @@ video_scroll_down(void * start,      /* HIGH addr */
+     void * end,                      /* LOW addr */
+     void * dest)                     /* HIGH addr */
+ {
+-	bcopy(end, dest, ((char *)start - (char *)end) << 2);
++	/* start and dest are the high ends of their respective scanline ranges. */
++	size_t bytes = (char *)start - (char *)end;
++	bcopy(end, (char *)dest - bytes, bytes);
+ }
+diff --git a/osfmk/ipc/mach_port.c b/osfmk/ipc/mach_port.c
+index 7ef6a22..c75bc1d 100644
+--- a/osfmk/ipc/mach_port.c
++++ b/osfmk/ipc/mach_port.c
+@@ -2970,10 +2970,6 @@ mach_port_is_connection_for_service(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
+-	if (!mach_msg_filter_at_least(MACH_MSG_FILTER_CALLBACKS_VERSION_1)) {
+-		return KERN_NOT_SUPPORTED;
+-	}
+-
+ 	ret = ipc_port_translate_receive(space, service_port_name, &service_port);
+ 	if (ret) {
+ 		return ret;
+@@ -2988,6 +2984,11 @@ mach_port_is_connection_for_service(
+ 	/* Port is locked and active */
+ 	service_port_sblabel = label.iol_service->ispl_sblabel;
+ 	if (service_port_sblabel) {
++		/* Service ports with sandbox labels require filter callbacks. */
++		if (!mach_msg_filter_at_least(MACH_MSG_FILTER_CALLBACKS_VERSION_1)) {
++			ip_mq_unlock_label_put(service_port, &label);
++			return KERN_NOT_SUPPORTED;
++		}
+ 		mach_msg_filter_retain_sblabel_callback(service_port_sblabel);
+ 	}
+ 	ip_mq_unlock_label_put(service_port, &label);
+diff --git a/osfmk/kern/cpu_number.h b/osfmk/kern/cpu_number.h
+index 3e2f8ad..14972de 100644
+--- a/osfmk/kern/cpu_number.h
++++ b/osfmk/kern/cpu_number.h
+@@ -60,6 +60,8 @@
+ #define _KERN_CPU_NUMBER_H_
+ 
+ extern int boot_cpu_id;
++/* annibale: alias used by the platform drivers in xnu/files */
++#define master_cpu boot_cpu_id
+ 
+ #include <machine/cpu_number.h>
+ 
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index 48f9405..02070fa 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1244,7 +1244,10 @@ panic_with_thread_context(unsigned int reason, void *ctx, uint64_t debugger_opti
+ 	va_end(panic_str_args);
+ }
+ #endif /* defined (__x86_64__) */
+-
++extern void loader_panic_log(const char *, va_list *, unsigned long);
++#if defined(GENERIC_PSCI_SMP)
++extern void psci_panic_stop_loser(unsigned long caller_pc, unsigned long caller_fp) __dead2;
++#endif
+ #pragma clang diagnostic push
+ #pragma clang diagnostic ignored "-Wmissing-noreturn"
+ __mockable void
+@@ -1252,7 +1255,7 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
+ {
+ #pragma clang diagnostic pop
+-
++	loader_panic_log(panic_format_str, panic_args, panic_caller);
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+ 	read_lbr();
+ #endif
+@@ -1327,7 +1330,12 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 		 * as quiesced and dead loop here.
+ 		 */
+ 		os_atomic_add(&panic_stop_count, 1, release);
++#if defined(GENERIC_PSCI_SMP)
++		psci_panic_stop_loser((unsigned long)__builtin_return_address(0),
++		    (unsigned long)__builtin_frame_address(0));
++#else
+ 		panic_stop();
++#endif
+ 	}
+ #endif /* __arm64__ */
+ 
+@@ -1366,10 +1374,13 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+ 	__builtin_unreachable();
+ }
+ 
++extern void loader_return(void);
++
+ /* We rely on this symbol being visible in the debugger for triage automation */
+ void __attribute__((noinline, optnone))
+ panic_spin_forever(void)
+ {
++	loader_return();
+ 	for (;;) {
+ #if defined(__arm__) || defined(__arm64__)
+ 		/* On arm32, which doesn't have a WFE timeout, this may not return.  But that should be OK on this path. */
+@@ -1390,6 +1401,7 @@ panic_stackshot_release_lock(void)
+ static void
+ kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
+ {
++	loader_return();
+ 	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
+ 		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
+ 	} else {
+@@ -1815,7 +1827,12 @@ handle_debugger_trap(unsigned int exception, unsigned int code, unsigned int sub
+ 			 * as quiesced and dead loop here.
+ 			 */
+ 			os_atomic_add(&panic_stop_count, 1, release);
++#if defined(GENERIC_PSCI_SMP)
++			psci_panic_stop_loser((unsigned long)__builtin_return_address(0),
++			    (unsigned long)__builtin_frame_address(0));
++#else
+ 			panic_stop();
++#endif
+ 		}
+ #endif /* __arm64__ */
+ #if defined(__arm64__) && (DEBUG || DEVELOPMENT)
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 29d7dbe..d8c5820 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -739,6 +739,11 @@ check_exc_receiver_dependency(
+  *	Returns:
+  *		KERN_SUCCESS if exception is handled by any of the handlers.
+  */
++#if defined(__arm64__)
++extern void user_exception_trace(exception_type_t exception, mach_exception_data_t code,
++    mach_msg_type_number_t count, thread_t thread);
++#endif
++
+ kern_return_t
+ exception_triage_thread(
+ 	exception_type_t        exception,
+@@ -753,6 +758,11 @@ exception_triage_thread(
+ 	struct exception_action *actions;
+ 	kern_return_t   kr = KERN_FAILURE;
+ 
++#if defined(__arm64__)
++	/* bring-up aid, see osfmk/arm64/user_exception_trace.c */
++	user_exception_trace(exception, code, codeCnt, thread);
++#endif
++
+ 	assert(exception != EXC_RPC_ALERT);
+ 
+ 	/*
+@@ -879,6 +889,10 @@ maybe_unrecoverable_exception_triage(
+ 	int pid = proc_selfpid();
+ 	char *proc_name = proc_name_address(proc);
+ 	os_log_error(OS_LOG_DEFAULT, "%s: process %s[%d] hit an unrecoverable exception\n", __func__, proc_name, pid);
++#if defined(__arm64__)
++	/* the process never reaches exception_triage_thread(): describe it here (bring-up aid) */
++	user_exception_trace(exception, code, 2, current_thread());
++#endif
+ 
+ 	exception_info_t info = {
+ 		/*
+diff --git a/osfmk/kern/kalloc.h b/osfmk/kern/kalloc.h
+index d491acc..1b78d67 100644
+--- a/osfmk/kern/kalloc.h
++++ b/osfmk/kern/kalloc.h
+@@ -920,10 +920,15 @@ __options_decl(kt_granule_t, uint32_t, {
+  * @param ptr           the pointer whose type needs to be checked.
+  * @param type          the type which the pointer will be checked against.
+  */
++#if XNU_NO_TYPE_BUILTINS
++#define KALLOC_TYPE_IS_COMPATIBLE_PTR(ptr, type)  (1)
++#else
+ #define KALLOC_TYPE_IS_COMPATIBLE_PTR(ptr, type)                         \
+ 	(__builtin_xnu_types_compatible(os_get_pointee_type(ptr), type) ||   \
+ 	    __builtin_xnu_types_compatible(os_get_pointee_type(ptr), void))  \
+ 
++#endif /* XNU_NO_TYPE_BUILTINS */
++
+ #define KALLOC_TYPE_ASSERT_COMPATIBLE_POINTER(ptr, type) \
+ 	_Static_assert(KALLOC_TYPE_IS_COMPATIBLE_PTR(ptr, type), \
+ 	    "Pointer type is not compatible with specified type")
+diff --git a/osfmk/kern/percpu.h b/osfmk/kern/percpu.h
+index dee4503..24b516f 100644
+--- a/osfmk/kern/percpu.h
++++ b/osfmk/kern/percpu.h
+@@ -236,13 +236,20 @@ extern vm_offset_t other_percpu_base(int cpu_number);
+  * @param it            the name of the iterator
+  * @param name          the per-CPU variable name
+  */
++/*
++ * (annibale) All of the arithmetic is on integers here. As Apple wrote it, the end was a pointer
++ * computed from the start, and a compiler may then take "start <= start + n" for "n >= 0":
++ * with one processor start is VM_MAX_KERNEL_ADDRESS and end is 0, n looks positive, and the
++ * loop that must not run at all runs once on memory that does not exist (clang 18+ does this;
++ * the panic was in mbuf_mtypes_sync(), the first time a daemon asked for the mbuf statistics).
++ */
+ #define percpu_foreach_secondary(it, name) \
+ 	for (__PERCPU_TYPE(name) it, \
+ 	    __unsafe_indexable __base_ ## it = __PERCPU_CAST(name, percpu_base.start), \
+ 	    __unsafe_indexable __end_ ## it = __PERCPU_CAST(name, percpu_base.end); \
+         \
+ 	    (it = __PERCPU_CAST(name, __PERCPU_ADDR(name) + (vm_address_t)__base_ ## it), \
+-	    __base_ ## it <= __end_ ## it); \
++	    (vm_address_t)__base_ ## it <= (vm_address_t)__end_ ## it); \
+         \
+ 	    __base_ ## it = __PERCPU_CAST(name, (vm_address_t)__base_ ## it + percpu_section_size()))
+ 
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index c977c98..6204a55 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -160,6 +160,7 @@ extern void mbuf_tag_init(void);
+ #include <security/mac_mach_internal.h>
+ #if CONFIG_VNGUARD
+ extern void vnguard_policy_init(void);
++extern void minimac_policy_init(void);
+ #endif
+ #endif
+ 
+@@ -834,6 +835,9 @@ kernel_bootstrap_thread(void)
+ 	kernel_bootstrap_log("vnguard_policy_init");
+ 	vnguard_policy_init();
+ #endif
++	/* stand-ins for the AMFI and Sandbox policies (bsd/kern/kern_minimac.c) */
++	kernel_bootstrap_log("minimac_policy_init");
++	minimac_policy_init();
+ #endif
+ 
+ #if CONFIG_DTRACE
+@@ -861,6 +865,7 @@ kernel_bootstrap_thread(void)
+ 	csm_initialize_provisioning_profiles();
+ #endif
+ 
++#ifndef BCM2837
+ 	kernel_bootstrap_log("trust_cache_init");
+ 
+ 	/* Initialize the runtime for the trust cache interface */
+@@ -868,6 +873,7 @@ kernel_bootstrap_thread(void)
+ 
+ 	/* Load the static and engineering trust caches */
+ 	load_static_trust_cache();
++#endif
+ 
+ 	kernel_startup_initialize_upto(STARTUP_SUB_LOCKDOWN);
+ 
+@@ -1132,6 +1138,15 @@ scale_setup(void)
+ 		}
+ 	}
+ 
++	/*
++	 * Early-startup UBSAN reports a signed mul overflow on the line below.
++	 * Scale must be 0..16 and task_max_base starts at CONFIG_TASK_MAX (512),
++	 * so the operands are printed here to tell a bad task_max initial value
++	 * from a bad scale.
++	 */
++	kprintf("scale_setup: task_max=%d base=%d scale=%d max_mem_actual=%llu\n",
++	    task_max, task_max_base, scale, (unsigned long long)max_mem_actual);
++
+ 	task_max = MAX(task_max, task_max_base * scale);
+ 
+ 	if (scale != 0) {
+diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
+index 25245be..fd95447 100644
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -3088,6 +3088,26 @@ thread_get_tag(thread_t th)
+ 	return thread_get_tag_internal(th);
+ }
+ 
++/*
++ * For apfs's lock statistics (bsd/miscfs/apfs/apfs_vnops.c): how long the current thread has
++ * been runnable (running included) and how long it has run, in mach_absolute_time() units.
++ * Taken before and after a wait for a lock, the two tell the wait apart: blocked, queued for
++ * a processor, or spinning on one.
++ */
++void thread_runnable_and_run_self(uint64_t *runnable, uint64_t *run);
++
++void
++thread_runnable_and_run_self(uint64_t *runnable, uint64_t *run)
++{
++	thread_t thread = current_thread();
++	boolean_t istate = ml_set_interrupts_enabled(FALSE);
++	uint64_t now = mach_absolute_time();
++
++	*runnable = thread->runnable_timer.all_bits + (now - thread->runnable_timer.tstamp);
++	*run = recount_current_thread_time_mach();
++	ml_set_interrupts_enabled(istate);
++}
++
+ uint64_t
+ thread_last_run_time(thread_t th)
+ {
+diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
+index 3829f5f..4f85924 100644
+--- a/osfmk/kern/work_interval.c
++++ b/osfmk/kern/work_interval.c
+@@ -758,6 +758,34 @@ kern_work_interval_get_thread_group(struct work_interval *work_interval,
+ }
+ #endif /* CONFIG_THREAD_GROUPS */
+ 
++/*
++ * (annibale) What kind of work the thread's work interval is for: one of WORK_INTERVAL_TYPE_*,
++ * or WORK_INTERVAL_TYPE_LAST for a thread that has joined none.
++ */
++kern_return_t
++kern_work_interval_lookup_type(thread_t thread, uint64_t work_interval_id, uint32_t *out_type)
++{
++	const struct work_interval *work_interval = thread ? thread->th_work_interval : NULL;
++
++	if (work_interval == NULL || out_type == NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	if (work_interval_id != 0 && work_interval->wi_id != work_interval_id) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	*out_type = work_interval->wi_create_flags & WORK_INTERVAL_TYPE_MASK;
++	return KERN_SUCCESS;
++}
++
++uint32_t
++kern_work_interval_type_of_thread(thread_t thread)
++{
++	uint32_t type = WORK_INTERVAL_TYPE_LAST;
++
++	(void)kern_work_interval_lookup_type(thread, 0, &type);
++	return type;
++}
++
+ /*
+  * Switch to a policy driven by the work interval (if applicable).
+  */
+diff --git a/osfmk/kern/work_interval.h b/osfmk/kern/work_interval.h
+index 21adaca..57f0f1d 100644
+--- a/osfmk/kern/work_interval.h
++++ b/osfmk/kern/work_interval.h
+@@ -132,6 +132,10 @@ extern kern_return_t
+ kern_work_interval_notify(thread_t thread, struct kern_work_interval_args* kwi_args);
+ extern kern_return_t
+ kern_work_interval_set_name(mach_port_name_t port_name, char *name, size_t len);
++extern uint32_t
++kern_work_interval_type_of_thread(thread_t thread);
++extern kern_return_t
++kern_work_interval_lookup_type(thread_t thread, uint64_t work_interval_id, uint32_t *out_type);
+ extern kern_return_t
+ kern_work_interval_set_workload_id(mach_port_name_t port_name,
+     struct kern_work_interval_workload_id_args *workload_id_args);
+diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
+index 9edf8c5..6a876dd 100644
+--- a/osfmk/kern/zalloc.c
++++ b/osfmk/kern/zalloc.c
+@@ -170,6 +170,14 @@ ZONE_DEFINE_TYPE(percpu_u64_zone, "percpu.64", uint64_t,
+ #if   XNU_PLATFORM_MacOSX
+ #define ZONE_MAP_MAX            (32ULL << 30)
+ #define ZONE_MAP_VA_SIZE        (128ULL << 30)
++#elif defined(ARM64_BOARD_CONFIG_BCM2837)
++/*
++ * Without KTRR the kernel heap lies between the physical aperture and the CPU
++ * windows: about 43 GB less the RAM size. With 24 GB of zone VA a RAM window of
++ * more than ~8 GB leaves nothing for the kmem ranges (kmem_range_init panics).
++ */
++#define ZONE_MAP_MAX            (8ULL << 30)
++#define ZONE_MAP_VA_SIZE        (16ULL << 30)
+ #else
+ #define ZONE_MAP_MAX            (8ULL << 30)
+ #define ZONE_MAP_VA_SIZE        (24ULL << 30)
+diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
+index 504b3fa..4e14d7c 100644
+--- a/osfmk/prng/prng_random.c
++++ b/osfmk/prng/prng_random.c
+@@ -67,6 +67,19 @@ bootseed_init_bootloader(uint32_t request_size, uint8_t *dst)
+ 	uint32_t n;
+ 
+ 	n = PE_get_random_seed(dst, request_size);
++#if defined(BCM2837)
++	/*
++	 * annibale: the loader hands over 64 bytes of entropy. The rest of the 256 are
++	 * HMAC-SHA512 of a block number keyed with those 64.
++	 */
++	if (n >= SEED_SIZE && n < request_size && n % SEED_SIZE == 0 && request_size % SEED_SIZE == 0) {
++		const struct ccdigest_info *di = &ccsha512_ltc_di;
++
++		for (uint8_t block = 1; n < request_size; block++, n += SEED_SIZE) {
++			cchmac(di, SEED_SIZE, dst, sizeof(block), &block, &dst[n]);
++		}
++	}
++#endif /* BCM2837 */
+ 	if (n < request_size) {
+ 		/*
+ 		 * Insufficient entropy is fatal.  We must fill the
+diff --git a/osfmk/vm/vm_compressor.c b/osfmk/vm/vm_compressor.c
+index 147488f..8c61601 100644
+--- a/osfmk/vm/vm_compressor.c
++++ b/osfmk/vm/vm_compressor.c
+@@ -864,6 +864,12 @@ vm_compressor_set_size(void)
+ 
+ 	if (vm_compression_limit == 0) {
+ 		compressor_pool_size = max_mem;
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		/* heap VA, see ZONE_MAP_VA_SIZE in zalloc.c; the pool's VA is ~1.2x its size */
++		if (compressor_pool_size > (4ULL << 30)) {
++			compressor_pool_size = 4ULL << 30;
++		}
++#endif
+ 	}
+ 
+ #if XNU_TARGET_OS_WATCH
+diff --git a/osfmk/vm/vm_dyld_pager.c b/osfmk/vm/vm_dyld_pager.c
+index d3cd6e8..3cc76ce 100644
+--- a/osfmk/vm/vm_dyld_pager.c
++++ b/osfmk/vm/vm_dyld_pager.c
+@@ -65,6 +65,12 @@
+ #include <arm/misc_protos.h>
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++#if defined(HAS_APPLE_PAC) || defined(ARM64_BOARD_CONFIG_BCM2837)
++/* the arm64e pointer formats; BCM2837 runs arm64e user space without pointer authentication */
++#define DYLD_PAGER_ARM64E 1
++#include <ptrauth.h>
++#endif
++
+ 
+ /* For speculation macros */
+ #if __arm64__
+@@ -557,7 +563,7 @@ fixupPage32(
+ 	return KERN_SUCCESS;
+ }
+ 
+-#if defined(HAS_APPLE_PAC)
++#if DYLD_PAGER_ARM64E
+ /*
+  * Sign a pointer needed for fixups.
+  */
+@@ -577,19 +583,28 @@ signPointer(
+ 		return KERN_SUCCESS;
+ 	}
+ 
++#if defined(HAS_APPLE_PAC)
+ 	uint64_t extendedDiscriminator = diversity;
+ 	if (addrDiv) {
+ 		extendedDiscriminator = __builtin_ptrauth_blend_discriminator(loc, extendedDiscriminator);
+ 	}
++#else
++	(void)loc, (void)addrDiv, (void)diversity, (void)pager;
++#endif
+ 
+ 	switch (key) {
+ 	case ptrauth_key_asia:
+ 	case ptrauth_key_asda:
++#if defined(HAS_APPLE_PAC)
+ 		if (pager->dyld_a_key == 0 || arm_user_jop_disabled()) {
+ 			*signedAddr = unsignedAddr;
+ 		} else {
+ 			*signedAddr = (uintptr_t)pmap_sign_user_ptr((void *)unsignedAddr, key, extendedDiscriminator, pager->dyld_a_key);
+ 		}
++#else
++		/* without keys the authentication instructions leave a pointer as it is: store the plain one */
++		*signedAddr = unsignedAddr;
++#endif
+ 		break;
+ 
+ 	default:
+@@ -813,7 +828,7 @@ fixupCachePageAuth64(
+ 	} while (valid_chain);
+ 	return KERN_SUCCESS;
+ }
+-#endif /* defined(HAS_APPLE_PAC) */
++#endif /* DYLD_PAGER_ARM64E */
+ 
+ 
+ /*
+@@ -922,7 +937,7 @@ fixup_page(
+ 	 * Route to the appropriate fixup routine
+ 	 */
+ 	switch (hdr->mwli_pointer_format) {
+-#if defined(HAS_APPLE_PAC)
++#if DYLD_PAGER_ARM64E
+ 	case DYLD_CHAINED_PTR_ARM64E:
+ 		fixupPageAuth64(userVA, contents, pager, segInfo, pageIndex, false);
+ 		break;
+@@ -933,7 +948,7 @@ fixup_page(
+ 	case DYLD_CHAINED_PTR_ARM64E_SHARED_CACHE:
+ 		fixupCachePageAuth64(userVA, contents, pager, segInfo, pageIndex);
+ 		break;
+-#endif /* defined(HAS_APPLE_PAC) */
++#endif /* DYLD_PAGER_ARM64E */
+ 	case DYLD_CHAINED_PTR_64:
+ 		fixupPage64(userVA, contents, link_info, segInfo, pageIndex, false);
+ 		break;
+diff --git a/osfmk/vm/vm_kern.h b/osfmk/vm/vm_kern.h
+index ddfae66..6040446 100644
+--- a/osfmk/vm/vm_kern.h
++++ b/osfmk/vm/vm_kern.h
+@@ -469,4 +469,12 @@ extern const char *kern_allocation_get_name(
+ 
+ __END_DECLS
+ 
++#if XNU_KERNEL_PRIVATE
++/*
++ * annibale: the drivers in xnu/files take kmem_alloc(), kmem_free() and the
++ * KMA_ flags from this header; xnu-12377 moved them to vm_kern_xnu.h.
++ */
++#include <vm/vm_kern_xnu.h>
++#endif /* XNU_KERNEL_PRIVATE */
++
+ #endif  /* _VM_VM_KERN_H_ */
+diff --git a/osfmk/vm/vm_map_store.c b/osfmk/vm/vm_map_store.c
+index a55d833..d1060d8 100644
+--- a/osfmk/vm/vm_map_store.c
++++ b/osfmk/vm/vm_map_store.c
+@@ -63,7 +63,13 @@ static bool vmgo_enabled = false;
+  */
+ #define VMGO_SMALL_CONFIG       1
+ 
+-#define VMGO_MAX_KDATA_SIZE     MiB(128)
++/*
++ * annibale: data allocations from 1 MB up are placed without guard objects. A guard object takes the
++ * next power of two and a chunk of 4 such slots, so the GPU's 2 to 8 MB buffers (one kernel data
++ * allocation each) used more than twice their size of the 2.2 GB data range and ran it out at about
++ * 1 GB of buffers (kernel-12377-cmd53-bo62). Data ranges hold no pointers.
++ */
++#define VMGO_MAX_KDATA_SIZE     MiB(1)
+ 
+ #define VMGO_CHUNK_LIMIT_2      MiB(64)
+ #define VMGO_CHUNK_LIMIT_3      MiB(2)
+diff --git a/osfmk/vm/vm_memory_entry.c b/osfmk/vm/vm_memory_entry.c
+index a92c3c0..e7588d9 100644
+--- a/osfmk/vm/vm_memory_entry.c
++++ b/osfmk/vm/vm_memory_entry.c
+@@ -112,6 +112,9 @@ vm_memory_entry_get_offset_in_page(
+ 	return offset_in_page;
+ }
+ 
++extern char *proc_name_address(void *p);
++extern int proc_selfpid(void);
++
+ static inline kern_return_t
+ mach_make_memory_entry_cleanup(
+ 	kern_return_t           kr,
+@@ -122,6 +125,20 @@ mach_make_memory_entry_cleanup(
+ 	vm_named_entry_t        user_entry __unused,
+ 	ipc_port_t             *object_handle)
+ {
++	/* annibale: every failed copy entry (MAP_MEM_VM_COPY), with what it was asked for; at most 16 a
++	 * boot. memory_entry_copy_failed below adds the map entry when the copy itself failed. */
++	if (kr != KERN_SUCCESS && (permission & MAP_MEM_VM_COPY)) {
++		static int said;
++		void *bsd = get_bsdtask_info(current_task());
++
++		if (os_atomic_inc(&said, relaxed) <= 16) {
++			printf("memory entry: %s[%d] copy entry for 0x%llx + 0x%llx permission 0x%x failed %d\n",
++			    bsd ? proc_name_address(bsd) : "?", proc_selfpid(),
++			    (unsigned long long)VM_SANITIZE_UNSAFE_UNWRAP(offset_u),
++			    (unsigned long long)VM_SANITIZE_UNSAFE_UNWRAP(*size_u), permission,
++			    vm_sanitize_get_kr(kr));
++		}
++	}
+ 	DEBUG4K_MEMENTRY("map %p offset 0x%llx size 0x%llx prot 0x%x -> entry "
+ 	    "%p kr 0x%x\n", target_map, VM_SANITIZE_UNSAFE_UNWRAP(offset_u),
+ 	    VM_SANITIZE_UNSAFE_UNWRAP(*size_u), permission, user_entry,
+@@ -481,6 +498,45 @@ mach_make_memory_entry_named_create(
+ 	return KERN_SUCCESS;
+ }
+ 
++/*
++ * annibale: say why a copy entry (MAP_MEM_VM_COPY) could not be made, with the map entry the range
++ * starts in. QuartzCore sends an ASTC image's bytes to the window server as such an entry, and a
++ * failure reaches backboardd as "CompressedImage port is MACH_PORT_NULL!". At most 16 lines a boot.
++ */
++static void
++memory_entry_copy_failed(vm_map_t map, vm_map_offset_t start, vm_map_size_t size, kern_return_t kr)
++{
++	static int said;
++	vm_map_entry_t entry;
++	void *bsd = get_bsdtask_info(current_task());
++
++	if (os_atomic_inc(&said, relaxed) > 16) {
++		return;
++	}
++	vm_map_ilk_lock_shared(map);
++	entry = vm_map_lookup(map, start);
++	if (entry == VM_MAP_ENTRY_NULL) {
++		printf("memory entry: %s[%d] copy of 0x%llx + 0x%llx failed %d: no map entry there\n",
++		    bsd ? proc_name_address(bsd) : "?", proc_selfpid(), (unsigned long long)start,
++		    (unsigned long long)size, kr);
++	} else {
++		vm_object_t object = entry->is_sub_map ? VM_OBJECT_NULL : VME_OBJECT(entry);
++
++		printf("memory entry: %s[%d] copy of 0x%llx + 0x%llx failed %d: entry 0x%llx-0x%llx "
++		    "submap %d tag %d prot %d/%d iokit %d; object %p internal %d private %d phys_contiguous %d "
++		    "copy_strategy %d true_share %d pager %d size 0x%llx\n",
++		    bsd ? proc_name_address(bsd) : "?", proc_selfpid(), (unsigned long long)start,
++		    (unsigned long long)size, kr, (unsigned long long)entry->vme_start,
++		    (unsigned long long)entry->vme_end, entry->is_sub_map, VME_ALIAS(entry),
++		    entry->protection, entry->max_protection, entry->iokit_acct, object,
++		    object ? object->internal : -1, object ? object->private : -1,
++		    object ? object->phys_contiguous : -1, object ? (int)object->copy_strategy : -1,
++		    object ? object->true_share : -1, object ? object->pager_created : -1,
++		    object ? (unsigned long long)object->vo_size : 0ULL);
++	}
++	vm_map_ilk_unlock_shared(map);
++}
++
+ static kern_return_t
+ mach_make_memory_entry_copy(
+ 	vm_map_t                      target_map,
+@@ -551,6 +607,7 @@ mach_make_memory_entry_copy(
+ 	    copyin_flags,
+ 	    &copy);
+ 	if (kr != KERN_SUCCESS) {
++		memory_entry_copy_failed(target_map, map_start, map_size, kr);
+ 		return mach_make_memory_entry_cleanup(kr, target_map,
+ 		           size_u, offset_u, permission, user_entry, object_handle);
+ 	}
+diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
+index c082d1a..a67a08a 100644
+--- a/osfmk/vm/vm_pageout.c
++++ b/osfmk/vm/vm_pageout.c
+@@ -5276,7 +5276,8 @@ vm_pressure_response()
+ 
+ 	available_memory = (uint64_t) memorystatus_get_available_page_count();
+ 
+-	total_pages = (unsigned int) atop_64(max_mem);
++	/* annibale: sane_size, as memstat_memory_size in bsd/kern/kern_memorystatus_internal.h */
++	total_pages = (unsigned int) atop_64(sane_size);
+ #if CONFIG_SECLUDED_MEMORY
+ 	total_pages -= vm_page_secluded_count;
+ #endif /* CONFIG_SECLUDED_MEMORY */
+diff --git a/osfmk/vm/vm_shared_region.c b/osfmk/vm/vm_shared_region.c
+index 0b68829..2938b44 100644
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -3345,6 +3345,9 @@ vm_shared_region_slide_page_v3(
+ 			} else {
+ 				memcpy(rebaseLocation, &value, sizeof(value));
+ 			}
++#else /* !__has_feature(ptrauth_calls) */
++			/* a kernel without pointer authentication sliding an arm64e cache (BCM2837): the plain pointer */
++			memcpy(rebaseLocation, &value, sizeof(value));
+ #endif /* __has_feature(ptrauth_calls) */
+ 		} else {
+ 			// The new value for a rebase is the low 51-bits of the threaded value plus the slide.
+@@ -3564,6 +3567,9 @@ vm_shared_region_slide_page_v5(
+ 			} else {
+ 				memcpy(rebaseLocation, &value, sizeof(value));
+ 			}
++#else /* !__has_feature(ptrauth_calls) */
++			/* a kernel without pointer authentication sliding an arm64e cache (BCM2837): the plain pointer */
++			memcpy(rebaseLocation, &value, sizeof(value));
+ #endif /* __has_feature(ptrauth_calls) */
+ 		} else {
+ 			// the value already has the correct low bits, so just add in the high8 if it exists
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 3ad743f..ce036c5 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -169,6 +169,15 @@ pe_init_fiq()
+ 	__builtin_arm_wsr64("ICC_IGRPEN0_EL1", 1);
+ 	__builtin_arm_isb(ISB_SY);
+ }
++#elif defined(GENERIC_GIC_V3_IRQ)
++/* Generic boards: Group 1 IRQs through a GICv3, see osfmk/arm64/gic_v3_irq.c */
++extern void gic_v3_irq_cpu_init(void);
++
++void
++pe_init_fiq()
++{
++	gic_v3_irq_cpu_init();
++}
+ #else
+ void
+ pe_init_fiq()
+diff --git a/pexpert/arm/pe_identify_machine.c b/pexpert/arm/pe_identify_machine.c
+index 937ce42..b3dcdc0 100644
+--- a/pexpert/arm/pe_identify_machine.c
++++ b/pexpert/arm/pe_identify_machine.c
+@@ -3,6 +3,7 @@
+  * Copyright (c) 2000-2006 Apple Computer, Inc. All rights reserved.
+  */
+ #include <pexpert/pexpert.h>
++#include <arm/annibale_mach_timebase.h>
+ #include <pexpert/boot.h>
+ #include <pexpert/protos.h>
+ #include <pexpert/device_tree.h>
+@@ -22,6 +23,7 @@ extern void clean_mmu_dcache(void);
+ static char    *gPESoCDeviceType;
+ static char     gPESoCDeviceTypeBuffer[SOC_DEVICE_TYPE_BUFFER_SIZE];
+ static vm_offset_t gPESoCBasePhys;
++uint32_t        annibale_timebase_scale_125 = 0;
+ 
+ static uint32_t pe_arm_init_timer(void *args);
+ 
+@@ -80,6 +82,12 @@ pe_identify_machine(boot_args * bootArgs)
+ 			}
+ 		}
+ 		gPEClockFrequencyInfo.dec_clock_rate_hz = gPEClockFrequencyInfo.timebase_frequency_hz;
++#if defined(ANNIBALE_ARM64E_USERLAND)
++		if (gPEClockFrequencyInfo.dec_clock_rate_hz == ANNIBALE_HW_TIMEBASE_HZ) {
++			gPEClockFrequencyInfo.timebase_frequency_hz = ANNIBALE_MACH_TIMEBASE_HZ;
++			annibale_timebase_scale_125 = 1;
++		}
++#endif
+ 
+ 		/* Find the bus frequency next. */
+ 		if (SecureDTGetProperty(cpu, "bus-frequency", &value, &size) == kSuccess) {
+diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
+index 7a4bbd3..f581c57 100644
+--- a/pexpert/arm/pe_kprintf.c
++++ b/pexpert/arm/pe_kprintf.c
+@@ -32,6 +32,7 @@ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
+ 
+ static void serial_putc_crlf(char c);
++extern void loader_log_putc(char c);
+ 
+ __startup_func
+ static void
+@@ -64,12 +65,8 @@ PE_init_kprintf(void)
+ 	if (serial_init()) {
+ 		PE_kputc = serial_putc_crlf;
+ 	} else {
+-		/**
+-		 * If serial failed to initialize then fall back to using the console,
+-		 * and assume the console is using the video console (because clearly
+-		 * serial doesn't work).
+-		 */
+-		PE_kputc = console_write_unbuffered;
++		/* Fault diagnostics must remain usable while the video console holds its lock. */
++		PE_kputc = loader_log_putc;
+ 	}
+ }
+ STARTUP(KPRINTF, STARTUP_RANK_FIRST, PE_init_kprintf);
+@@ -163,6 +160,7 @@ serial_putc_crlf(char c)
+ 	if (c == '\n') {
+ 		uart_putc('\r');
+ 	}
++	loader_log_putc(c);
+ 	uart_putc(c);
+ }
+ 
+diff --git a/pexpert/gen/device_tree.c b/pexpert/gen/device_tree.c
+index 8483f8c..6a3e6c7 100644
+--- a/pexpert/gen/device_tree.c
++++ b/pexpert/gen/device_tree.c
+@@ -276,24 +276,30 @@ SecureDTEntryIsEqual(const DTEntry ref1, const DTEntry ref2)
+ 	return ref1 == ref2;
+ }
+ 
+-static char const *startingP;         // needed for find_entry
+-int find_entry(const char *propName, const char *propValue, DTEntry *entryH);
++/*
++ * The walk's place in the tree is the caller's own (`cursor`): with one static variable for it,
++ * two threads searching at the same time moved each other's walk out of the tree and panicked
++ * ("Device tree pointer outside of device tree region").
++ */
++static int find_entry(char const **cursor, const char *propName, const char *propValue, DTEntry *entryH);
+ 
+ int
+ SecureDTFindEntry(const char *propName, const char *propValue, DTEntry *entryH)
+ {
++	char const *cursor;
++
+ 	if (!DTInitialized) {
+ 		return kError;
+ 	}
+ 
+-	startingP = (char const *)DTRootNode;
+-	return find_entry(propName, propValue, entryH);
++	cursor = (char const *)DTRootNode;
++	return find_entry(&cursor, propName, propValue, entryH);
+ }
+ 
+-int
+-find_entry(const char *propName, const char *propValue, DTEntry *entryH)
++static int
++find_entry(char const **cursor, const char *propName, const char *propValue, DTEntry *entryH)
+ {
+-	DeviceTreeNode const *nodeP = (DeviceTreeNode const *) (void const *) startingP;
++	DeviceTreeNode const *nodeP = (DeviceTreeNode const *) (void const *) *cursor;
+ 	unsigned int k;
+ 
+ 	ASSERT_HEADER_IN_DT(nodeP, sizeof(DeviceTreeNode));
+@@ -301,14 +307,14 @@ find_entry(const char *propName, const char *propValue, DTEntry *entryH)
+ 	if (nodeP->nProperties == 0) {
+ 		return kError;                        // End of the list of nodes
+ 	}
+-	startingP = (char const *) (nodeP + 1);
++	*cursor = (char const *) (nodeP + 1);
+ 
+ 	// Search current entry
+ 	for (k = 0; k < nodeP->nProperties; ++k) {
+-		DeviceTreeNodeProperty const *propP = (DeviceTreeNodeProperty const *) (void const *) startingP;
++		DeviceTreeNodeProperty const *propP = (DeviceTreeNodeProperty const *) (void const *) *cursor;
+ 		ASSERT_PROP_IN_DT(propP);
+ 
+-		startingP += sizeof(*propP) + ((propP->length + 3) & -4);
++		*cursor += sizeof(*propP) + ((propP->length + 3) & -4);
+ 
+ 		if (strcmp(propP->name, propName) == 0) {
+ 			if (propValue == NULL || strcmp((char const *)(propP + 1), propValue) == 0) {
+@@ -321,7 +327,7 @@ find_entry(const char *propName, const char *propValue, DTEntry *entryH)
+ 
+ 	// Search child nodes
+ 	for (k = 0; k < nodeP->nChildren; ++k) {
+-		if (find_entry(propName, propValue, entryH) == kSuccess) {
++		if (find_entry(cursor, propName, propValue, entryH) == kSuccess) {
+ 			return kSuccess;
+ 		}
+ 	}
+diff --git a/pexpert/pexpert/arm64/Makefile b/pexpert/pexpert/arm64/Makefile
+index 75938b5..9d094bf 100644
+--- a/pexpert/pexpert/arm64/Makefile
++++ b/pexpert/pexpert/arm64/Makefile
+@@ -33,7 +33,8 @@ PRIVATE_KERNELFILES = \
+ 	H15.h \
+ 	H16.h \
+ 	H17.h \
+-	VMAPPLE.h
++	VMAPPLE.h \
++	BCM2837.h
+ 
+ 
+ # Headers installed into System.framework/PrivateHeaders (userspace internal SDK only).
+diff --git a/pexpert/pexpert/arm64/board_config.h b/pexpert/pexpert/arm64/board_config.h
+index 5a6cd33..4c435ae 100644
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -302,6 +302,15 @@
+ 
+ 
+ 
++#ifdef ARM64_BOARD_CONFIG_BCM2837
++#include <pexpert/arm64/BCM2837.h>
++
++#define MAX_L2_CLINE                   6
++#define MAX_CPUS                       8 /* the Raspberry Pi has four; the boards this runs on now have up to eight */
++#define MAX_CPU_CLUSTERS               1
++
++#define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
++#endif  /* ARM64_BOARD_CONFIG_BCM2837 */
+ 
+ 
+ #ifdef ARM64_BOARD_CONFIG_VMAPPLE
+diff --git a/san/memory/ubsan_minimal.c b/san/memory/ubsan_minimal.c
+index b9585f2..797e871 100644
+--- a/san/memory/ubsan_minimal.c
++++ b/san/memory/ubsan_minimal.c
+@@ -38,6 +38,7 @@
+ #include <kern/kalloc.h>
+ #include <kern/trap_telemetry.h>
+ #include <machine/machine_routines.h>
++#include <mach/machine/thread_status.h>
+ #include <san/ubsan_minimal.h>
+ 
+ #define UBSAN_M_NONE            (0x0000)
+@@ -72,13 +73,45 @@ ubsan_minimal_trap_to_str(uint16_t trap)
+ 
+ void
+ ubsan_handle_brk_trap(
+-	__unused void     *state,
++	void              *state,
+ 	uint16_t          trap)
+ {
+ 	if (!ubsan_minimal_enabled) {
+ #if DEVELOPMENT
+-		/* We want to know about those sooner than later... */
+-		panic("UBSAN trap taken in early startup code");
++		/*
++		 * We want to know about those sooner than later...
++		 *
++		 * panic() records __builtin_return_address(0) as the caller, and
++		 * inside this file that address is the cold block around this call,
++		 * so it never names the instruction that took the brk. state is the
++		 * arm_saved_state_t the exception vector spilled before any C
++		 * handler ran: pc is ELR_EL1, lr is x30, fp is x29 and esr is
++		 * ESR_EL1, all as the trap took them.
++		 *
++		 * The brk lives in the __ubsan_handle_*_minimal stubs below, so pc
++		 * names the stub and not the check that called it. The call into the
++		 * stub is a plain branch, so lr points past it inside the
++		 * instrumented function, and fp is that function's frame. ESR_EL1
++		 * carries the exception class and the ISS comment, which separates
++		 * the UBSAN checks.
++		 *
++		 * These fields describe the trap being handled right now. They stay
++		 * valid only for the duration of this handler, this early before the
++		 * full UBSAN runtime can report sites.
++		 */
++		arm_saved_state_t *ss = (arm_saved_state_t *)state;
++		uint64_t elr = 0, lr = 0, fp = 0, esr = 0;
++
++		if (is_saved_state64(ss)) {
++			elr = const_saved_state64(ss)->pc;
++			lr = const_saved_state64(ss)->lr;
++			fp = const_saved_state64(ss)->fp;
++			esr = const_saved_state64(ss)->esr;
++		}
++
++		panic("UBSAN trap taken in early startup code: trap=%#x elr=%p lr=%p fp=%p esr=%#llx",
++		    trap, (void *)(uintptr_t)elr, (void *)(uintptr_t)lr,
++		    (void *)(uintptr_t)fp, (unsigned long long)esr);
+ #endif /* DEVELOPMENT */
+ 		return;
+ 	}

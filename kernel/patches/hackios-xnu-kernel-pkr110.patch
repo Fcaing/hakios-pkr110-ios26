@@ -1,0 +1,1274 @@
+diff --git a/tools/mk-ath12k.sh b/tools/mk-ath12k.sh
+index 7bfbb1a..9a086cf 100755
+--- a/tools/mk-ath12k.sh
++++ b/tools/mk-ath12k.sh
+@@ -108,7 +108,7 @@ CFLAGS="-mkernel -mgeneral-regs-only -fno-builtin -fno-common -ffreestanding -fn
+ # the kernel's two headers come from this repository's copy of them (xnu/files, which both kernels share)
+ K=$ROOT/xnu/files/bsd/sys
+ DFLAGS="-Isrc/ath12k -Isrc -include $W/include/lx_prelude.h -include $W/ath12k/lx_ath12k.h -DCONFIG_ATH12K_DEBUG
+-	-DLX_POOL_MB=80u -DLX_RINGS_MB=48u -DLX_ALIGN_NATURAL
++	-DLX_POOL_MB=72u -DLX_RINGS_MB=40u -DLX_ALIGN_NATURAL
+ 	-DKBUILD_MODNAME=\"ath12k\"
+ 	-DLX_ANNIBALE_LX_H=\"$K/annibale_lx.h\" -DLX_ANNIBALE_QMI_H=\"$K/annibale_qmi.h\""
+ # Timestamp-based incremental skip: if out/ath12k.o exists and is newer than all inputs, return early
+diff --git a/wifi/lx/ath12k/lx_pci.c b/wifi/lx/ath12k/lx_pci.c
+index bb35d9f..cbb1b37 100644
+--- a/wifi/lx/ath12k/lx_pci.c
++++ b/wifi/lx/ath12k/lx_pci.c
+@@ -41,16 +41,19 @@
+ 
+ #define TCSR_SOC_HW_VERSION	0x1b00000
+ #define WCN7850_WINDOW_REG	0x310c		/* wifi7/pci.c: WINDOW_REG_ADDRESS */
++#define QCC2072_WINDOW_REG	0x3278		/* Peach / QCC2072 window register */
+ #define WINDOW_ENABLE_BIT	0x40000000	/* the window register (pci.c) */
+ #define WINDOW_VALUE_MASK	GENMASK(24, 19)
+ #define WINDOW_START		0x80000
+ #define WINDOW_RANGE_MASK	GENMASK(18, 0)
+ #define WCN7850_VENDOR		0x17cb
+ #define WCN7850_DEVICE		0x1107
+-#define DATA_BUDGET		64
++#define QCC2072_DEVICE		0x110e
++#define DATA_BUDGET		256
+ 
+ static struct {
+ 	u8 __iomem *mem;			/* BAR0 */
++	u32 window_reg;				/* window register offset (0x310c WCN7850, 0x3278 QCC2072/Peach) */
+ 	u32 window;				/* what the window register was last set to; ~0: not known */
+ 	spinlock_t window_lock;
+ 	unsigned reads, writes;
+@@ -151,8 +154,8 @@ reach(u32 offset)
+ 	}
+ 	window = u32_get_bits(offset, WINDOW_VALUE_MASK);
+ 	if (window != bus.window) {
+-		iowrite32(WINDOW_ENABLE_BIT | window, bus.mem + WCN7850_WINDOW_REG);
+-		(void)ioread32(bus.mem + WCN7850_WINDOW_REG);
++		iowrite32(WINDOW_ENABLE_BIT | window, bus.mem + bus.window_reg);
++		(void)ioread32(bus.mem + bus.window_reg);
+ 		bus.window = window;
+ 	}
+ 	return (bus.mem + WINDOW_START + (offset & WINDOW_RANGE_MASK));
+@@ -326,13 +329,20 @@ tx_watch(struct ath12k_base *ab)
+ 			const struct hal_wbm_completion_ring_tx *c = (const void *)(done->ring_base_vaddr + at);
+ 			u32 source = le32_get_bits(c->info0, HAL_WBM_COMPL_TX_INFO0_REL_SRC_MODULE);
+ 
++			u32 rinfo0 = le32_to_cpu(c->rate_stats.info0);
+ 			printf("lx: tx at %llu ms: ring %u, a completion: given back by %s, reason %u, sent %u times, peer %u, tid %u "
+-			    "(the chip has read the ring to %u of %u)\n", ms, i, source == HAL_WBM_REL_SRC_MODULE_TQM ? "TQM" :
++			    "ack_rssi=%u rate_v=%u pkt=%u mcs=%u bw=%u (chip read %u/%u)\n", ms, i,
++			    source == HAL_WBM_REL_SRC_MODULE_TQM ? "TQM" :
+ 			    source == HAL_WBM_REL_SRC_MODULE_FW ? "the firmware" : "another block",
+ 			    (unsigned)le32_get_bits(c->info0, HAL_WBM_COMPL_TX_INFO0_TQM_RELEASE_REASON),
+ 			    (unsigned)le32_get_bits(c->info1, HAL_WBM_COMPL_TX_INFO1_TRANSMIT_COUNT),
+ 			    (unsigned)le32_get_bits(c->info3, HAL_WBM_COMPL_TX_INFO3_PEER_ID),
+ 			    (unsigned)le32_get_bits(c->info3, HAL_WBM_COMPL_TX_INFO3_TID),
++			    (unsigned)le32_get_bits(c->info2, HAL_WBM_COMPL_TX_INFO2_ACK_FRAME_RSSI),
++			    !!(rinfo0 & HAL_TX_RATE_STATS_INFO0_VALID),
++			    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_PKT_TYPE),
++			    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_MCS),
++			    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_BW),
+ 			    READ_ONCE(*tcl->u.src_ring.tp_addr) / tcl->entry_size, tcl->u.src_ring.hp / tcl->entry_size);
+ 			watch.said++;
+ 		}
+@@ -368,7 +378,7 @@ static void
+ bus_looks(void *argument)
+ {
+ 	struct ath12k_base *ab = argument;
+-	unsigned long long said = lx_os_nanoseconds();
++	unsigned long long said = lx_os_nanoseconds(), dp_said = lx_os_nanoseconds();
+ 	unsigned active_loops = 0;
+ 
+ 	bus.looks = true;
+@@ -381,6 +391,52 @@ bus_looks(void *argument)
+ 			lx_station_say();
+ 			lx_memory_say();
+ 		}
++		unsigned long long dp_iv = lx_os_option("wifi_quiet") ? 30000000000ull : 5000000000ull;
++		if (bus.data && lx_os_nanoseconds() - dp_said > dp_iv) {
++			extern void lx_os_rddm_info(uint64_t *pa, uint32_t *len);
++			uint64_t rpa = 0; uint32_t rlen = 0;
++			lx_os_rddm_info(&rpa, &rlen);
++			if (rpa) printf("lx: rddm ready: stage %llx %x\n", rpa, rlen);
++			struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
++			dp_said = lx_os_nanoseconds();
++			printf("lx: dp %llu ms: rel_src=[tqm=%u rx=%u fw=%u] tqm=[ack=%u rm_tx=%u aged=%u drop=%u] "
++			    "tx_err=[na=%u,%u,%u misc=%d] reo_err=[%u,%u,%u,%u] inflight=%d\n",
++			    lx_os_nanoseconds() / 1000000ull,
++			    dp->device_stats.tx_wbm_rel_source[0], dp->device_stats.tx_wbm_rel_source[1], dp->device_stats.tx_wbm_rel_source[3],
++			    dp->device_stats.tqm_rel_reason[0], dp->device_stats.tqm_rel_reason[2],
++			    dp->device_stats.tqm_rel_reason[4], dp->device_stats.tqm_rel_reason[10],
++			    dp->device_stats.tx_err.desc_na[0], dp->device_stats.tx_err.desc_na[1], dp->device_stats.tx_err.desc_na[2],
++			    atomic_read(&dp->device_stats.tx_err.misc_fail),
++			    dp->device_stats.reo_error[0], dp->device_stats.reo_error[1],
++			    dp->device_stats.reo_error[2], dp->device_stats.reo_error[3],
++			    (ab->pdevs[0].ar ? atomic_read(&ab->pdevs[0].ar->dp.num_tx_pending) : -1));
++			{
++				struct hal_srng *t0 = &dp->hal->srng_list[dp->tx_ring[0].tcl_data_ring.ring_id];
++				struct hal_srng *c0 = &dp->hal->srng_list[dp->tx_ring[0].tcl_comp_ring.ring_id];
++				struct hal_srng *r0 = &dp->hal->srng_list[dp->reo_dst_ring[0].ring_id];
++				struct hal_srng *r1 = &dp->hal->srng_list[dp->reo_dst_ring[1].ring_id];
++				struct hal_srng *r2 = &dp->hal->srng_list[dp->reo_dst_ring[2].ring_id];
++				struct hal_srng *r3 = &dp->hal->srng_list[dp->reo_dst_ring[3].ring_id];
++				u32 last_c_idx = (c0->u.dst_ring.tp + c0->ring_size - c0->entry_size) % c0->ring_size;
++				const struct hal_wbm_completion_ring_tx *lc = (const void *)(c0->ring_base_vaddr + last_c_idx);
++				u32 rinfo0 = le32_to_cpu(lc->rate_stats.info0);
++				printf("lx: rings: tcl0=%u/%u comp0=%u/%u reo=[%u/%u %u/%u %u/%u %u/%u] last_tx=[src=%u rsn=%u try=%u rssi=%u rv=%u pkt=%u mcs=%u bw=%u]\n",
++				    t0->u.src_ring.hp / t0->entry_size, READ_ONCE(*t0->u.src_ring.tp_addr) / t0->entry_size,
++				    READ_ONCE(*c0->u.dst_ring.hp_addr) / c0->entry_size, c0->u.dst_ring.tp / c0->entry_size,
++				    READ_ONCE(*r0->u.dst_ring.hp_addr) / r0->entry_size, r0->u.dst_ring.tp / r0->entry_size,
++				    READ_ONCE(*r1->u.dst_ring.hp_addr) / r1->entry_size, r1->u.dst_ring.tp / r1->entry_size,
++				    READ_ONCE(*r2->u.dst_ring.hp_addr) / r2->entry_size, r2->u.dst_ring.tp / r2->entry_size,
++				    READ_ONCE(*r3->u.dst_ring.hp_addr) / r3->entry_size, r3->u.dst_ring.tp / r3->entry_size,
++				    (unsigned)le32_get_bits(lc->info0, HAL_WBM_COMPL_TX_INFO0_REL_SRC_MODULE),
++				    (unsigned)le32_get_bits(lc->info0, HAL_WBM_COMPL_TX_INFO0_TQM_RELEASE_REASON),
++				    (unsigned)le32_get_bits(lc->info1, HAL_WBM_COMPL_TX_INFO1_TRANSMIT_COUNT),
++				    (unsigned)le32_get_bits(lc->info2, HAL_WBM_COMPL_TX_INFO2_ACK_FRAME_RSSI),
++				    !!(rinfo0 & HAL_TX_RATE_STATS_INFO0_VALID),
++				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_PKT_TYPE),
++				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_MCS),
++				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_BW));
++			}
++		}
+ 		bus.in_pass = true;
+ 		wmi_rx_wrap(ab);
+ 		for (unsigned i = 0; i < ab->hw_params->ce_count && i < nitems(ce_locks); i++) {
+@@ -407,7 +463,7 @@ bus_looks(void *argument)
+ 			had_traffic = true;
+ 		}
+ 		if (had_traffic) {
+-			active_loops = 100;
++			active_loops = 500;
+ 		}
+ 
+ 		if (!more) {
+@@ -415,10 +471,10 @@ bus_looks(void *argument)
+ 				unsigned long long sleep_ns;
+ 				if (bus.data) {
+ 					if (active_loops > 0) {
+-						sleep_ns = 1000000ull; /* 1 ms */
++						sleep_ns = 100000ull; /* 100 us */
+ 						active_loops--;
+ 					} else {
+-						sleep_ns = 5000000ull; /* 5 ms */
++						sleep_ns = 1000000ull; /* 1 ms */
+ 					}
+ 				} else {
+ 					sleep_ns = 20000000ull; /* 20 ms */
+@@ -463,6 +519,10 @@ int
+ lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi_txn *txn, int msg_id, size_t largest,
+     const struct qmi_elem_info *ei, const void *structure)
+ {
++	if (msg_id == QMI_WLANFW_AUX_UC_INFO_REQ_V01) {
++		const struct qmi_wlanfw_aux_uc_info_req_msg_v01 *a = structure;
++		lx_tell("lx: AUX_UC_INFO_REQ addr=%#llx size=%u\n", (unsigned long long)a->addr, a->size);
++	}
+ 	if (msg_id == QMI_WLANFW_WLAN_MODE_REQ_V01) {
+ 		lx_tell("lx: the firmware is asked for mode %u (0: mission, 4: off, 7: calibration)\n",
+ 		    ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode);
+@@ -541,6 +601,19 @@ bus_power_up(struct ath12k_base *ab)
+ 	return (-error);
+ }
+ 
++extern int lx_os_rproc_reboot(void);
++
++int
++lx_pci_rproc_reboot(void)
++{
++	int error = lx_os_rproc_reboot();
++
++	spin_lock_bh(&bus.window_lock);
++	bus.window = ~0u;
++	spin_unlock_bh(&bus.window_lock);
++	return (-error);
++}
++
+ static void
+ bus_power_down(struct ath12k_base *ab, bool is_suspend)
+ {
+@@ -611,7 +684,17 @@ si_meminfo(struct sysinfo *info)
+ 
+ /* ---- the entries ---------------------------------------------------------------------------------- */
+ 
+-static struct ath12k_base *volatile driver;	/* the driver, while it is up: between lx_start() and lx_stop() */
++static struct ath12k_base *volatile driver;
++
++int
++lx_pci_tx_inflight(void)
++{
++	struct ath12k_base *ab = driver;
++	if (ab == NULL || ab->pdevs[0].ar == NULL)
++		return (0);
++	return (atomic_read(&ab->pdevs[0].ar->dp.num_tx_pending));
++}
++	/* the driver, while it is up: between lx_start() and lx_stop() */
+ 
+ /* After the driver is registered: what the firmware said of the radio. */
+ static void
+@@ -640,7 +723,9 @@ probe(struct ath12k_base **out)
+ 		lx_tell("lx: the kernel has no card on PCIe for the driver (%d): pcie=10 brings it up\n", ret);
+ 		return (ret);
+ 	}
++	bool peach = lx_os_option("pcie_peach") != 0;
+ 	spin_lock_init(&bus.window_lock);
++	bus.window_reg = peach ? QCC2072_WINDOW_REG : WCN7850_WINDOW_REG;
+ 	bus.window = ~0u;
+ 	bus.mem = lx_os_map_registers(physical, size);
+ 	device.kobj.name = "wifi";
+@@ -654,36 +739,47 @@ probe(struct ath12k_base **out)
+ 	ab->hif.ops = &bus_ops;
+ 	ab->fw_mode = ATH12K_FIRMWARE_MODE_NORMAL;
+ 	ab->id.vendor = WCN7850_VENDOR;
+-	ab->id.device = WCN7850_DEVICE;
++	ab->id.device = peach ? QCC2072_DEVICE : WCN7850_DEVICE;
+ 	ab->id.bdf_search = ATH12K_BDF_SEARCH_BUS_AND_BOARD;
+ 	ab->static_window_map = false;
+ 	ab->target_mem_mode = ATH12K_QMI_MEMORY_MODE_DEFAULT;
+-	version = bus_read32(ab, TCSR_SOC_HW_VERSION);
+-	printf("lx: BAR0 at %#llx (%lu KiB); the chip's hardware version %#x\n", physical, size >> 10, version);
+-	if (u32_get_bits(version, GENMASK(11, 8)) != 2) {
+-		lx_tell("lx: the WCN7850's hardware version is %#x: ath12k knows 2.0 only\n", version);
+-		return (ENODEV);
++	if (peach) {
++		printf("lx: BAR0 at %#llx (%lu KiB); Peach/QCC2072 (0x17cb:0x110e, window_reg=%#x)\n",
++		    physical, size >> 10, bus.window_reg);
++		ab->hw_rev = ATH12K_HW_QCC2072_HW10;
++	} else {
++		version = bus_read32(ab, TCSR_SOC_HW_VERSION);
++		printf("lx: BAR0 at %#llx (%lu KiB); the chip's hardware version %#x\n", physical, size >> 10, version);
++		if (u32_get_bits(version, GENMASK(11, 8)) != 2) {
++			lx_tell("lx: the WCN7850's hardware version is %#x: ath12k knows 2.0 only\n", version);
++			return (ENODEV);
++		}
++		ab->hw_rev = ATH12K_HW_WCN7850_HW20;
+ 	}
+-	ab->hw_rev = ATH12K_HW_WCN7850_HW20;
+ 	if ((ret = ath12k_wifi7_hw_init(ab)) != 0 || (ret = ath12k_core_pre_init(ab)) != 0 ||
+ 	    (ret = ath12k_hal_srng_init(ab)) != 0 || (ret = ath12k_ce_alloc_pipes(ab)) != 0) {
+ 		lx_tell("lx: the driver does not get as far as its exchange with the firmware: %d\n", ret);
+ 		return (-ret);
+ 	}
+-	if (lx_os_option("wifi_hostcap") == 1) {
+-		/*
+-		 * The host capability as Android's cnss2 sends it on this phone: feature list 0x6 and no nm_modem
+-		 * (its device tree has no qcom,sleep-clk-support). ath12k sends 0x18 and nm_modem 0xe (internal
+-		 * sleep clock, host C-states, PCIe global reset), both from hw_params.
+-		 */
+-		static struct ath12k_hw_params cnss2;
+-
+-		cnss2 = *ab->hw_params;
+-		cnss2.internal_sleep_clock = false;
+-		cnss2.qmi_cnss_feature_bitmap = BIT(1) | BIT(2);
+-		ab->hw_params = &cnss2;
+-		printf("lx: wifi_hostcap=1: feature list %#llx, no nm_modem\n",
+-		    (unsigned long long)cnss2.qmi_cnss_feature_bitmap);
++	{
++		unsigned hcap = lx_os_option("wifi_hostcap");
++		if (hcap != 0) {
++			/*
++			 * The host capability as Android's cnss2 sends it on this phone: feature list 0x6 and no nm_modem
++			 * (its device tree has no qcom,sleep-clk-support). ath12k sends 0x18 and nm_modem 0xe (internal
++			 * sleep clock, host C-states, PCIe global reset), both from hw_params.
++			 */
++			static struct ath12k_hw_params cnss2;
++
++			cnss2 = *ab->hw_params;
++			cnss2.internal_sleep_clock = false;
++			cnss2.qmi_cnss_feature_bitmap = (hcap == 1)
++			    ? (BIT(1) | BIT(2) | (peach ? BIT(CNSS_AUX_UC_SUPPORT_V01) : 0))
++			    : (u64)hcap;
++			ab->hw_params = &cnss2;
++			printf("lx: wifi_hostcap=%u: feature list %#llx, no nm_modem\n",
++			    hcap, (unsigned long long)cnss2.qmi_cnss_feature_bitmap);
++		}
+ 	}
+ 	if (lx_os_option("wifi_mlo") == 1) {
+ 		/*
+@@ -742,6 +838,8 @@ lx_start(void)
+ 		lx_pause_ms(10);
+ 	}
+ 	up = test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) && bus.looks;
++	extern void lx_cbc_print_summary(struct ath12k_base *ab);
++	lx_cbc_print_summary(ab);
+ 	lx_tell("lx: %llu ms after its start the driver %s; its flags: %#lx\n", (lx_os_nanoseconds() - began) / 1000000ull,
+ 	    up ? "IS UP: the radio is registered" : test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ?
+ 	    "HAS GIVEN UP on the way and wound itself down" : "HAS NOT GOT THROUGH its exchange with the firmware", ab->dev_flags);
+diff --git a/wifi/lx/src/lx_80211.c b/wifi/lx/src/lx_80211.c
+index a76f5cf..5f46849 100644
+--- a/wifi/lx/src/lx_80211.c
++++ b/wifi/lx/src/lx_80211.c
+@@ -683,6 +683,40 @@ lx_management(struct lx_radio *radio, uint8_t *frame, unsigned kind)
+  * Wi-Fi 7 descriptors take the frame's kind from the interface and not from the frame, and the WCN7850's firmware on
+  * this phone offers no Ethernet mode.
+  */
++
++static void
++lx_pkt_trace(const char *dir, const uint8_t *eth, unsigned len)
++{
++	static unsigned traced = 0;
++	if (traced >= 120 || len < 54)
++		return;
++	if (eth[12] != 0x08 || eth[13] != 0x00)
++		return;
++	const uint8_t *ip = eth + 14;
++	unsigned ihl = (ip[0] & 0x0f) * 4;
++	if ((ip[0] >> 4) != 4 || ihl < 20 || ip[9] != 6 || len < 14 + ihl + 20)
++		return;
++	const uint8_t *tcp = ip + ihl;
++	unsigned sp = (tcp[0] << 8) | tcp[1];
++	unsigned dp = (tcp[2] << 8) | tcp[3];
++	if (sp != 80 && dp != 80)
++		return;
++	unsigned ip_id = (ip[4] << 8) | ip[5];
++	unsigned ip_len = (ip[2] << 8) | ip[3];
++	uint32_t seq = ((uint32_t)tcp[4] << 24) | ((uint32_t)tcp[5] << 16) | ((uint32_t)tcp[6] << 8) | tcp[7];
++	uint32_t ack = ((uint32_t)tcp[8] << 24) | ((uint32_t)tcp[9] << 16) | ((uint32_t)tcp[10] << 8) | tcp[11];
++	unsigned fl = tcp[13];
++	printf("lx: pkt %s %llu ms: %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u id=%#04x fl=%#02x seq=%u ack=%u iplen=%u ethlen=%u\n",
++	    dir, lx_os_nanoseconds() / 1000000ull,
++	    ip[12], ip[13], ip[14], ip[15], sp,
++	    ip[16], ip[17], ip[18], ip[19], dp,
++	    ip_id, fl, seq, ack, ip_len, len);
++	traced++;
++}
++
++extern unsigned lx_pool_free_slots(void);
++extern int lx_pci_tx_inflight(void);
++
+ bool
+ lx_ethernet_send(struct lx_radio *radio, const uint8_t *frame, unsigned length)
+ {
+@@ -693,6 +727,11 @@ lx_ethernet_send(struct lx_radio *radio, const uint8_t *frame, unsigned length)
+ 	struct sk_buff *skb;
+ 	uint8_t *bytes;
+ 
++	if (lx_pool_free_slots() < 1024 || lx_pci_tx_inflight() >= 64) {
++		lx_pci_wake_rings();
++		radio->sent_lost++;
++		return (false);
++	}
+ 	if (radio->vif == NULL || radio->sta == NULL || length < 14 ||
+ 	    (skb = lx_frame_new(radio, ethernet ? length : header + 8 + length - 12, &bytes)) == NULL) {
+ 		radio->sent_lost++;
+@@ -811,7 +850,7 @@ ethernet_received(struct lx_radio *radio, struct sk_buff *skb)
+ 		lx_handshake_message(radio, skb->data, skb->len);
+ 	} else if (radio->joined && skb->len >= 14) {
+ 		*(skb->data[0] & 1 ? &radio->received_group : &radio->received) += 1;
+-		lx_os_net_input(skb->data, skb->len);
++			lx_os_net_input(skb->data, skb->len);
+ 	}
+ }
+ 
+@@ -1002,7 +1041,14 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+ 	struct cfg80211_ssid asked;
+ 	unsigned long long began;
+ 	int channels = 0, ret;
++	unsigned max_mhz = (unsigned)lx_os_option("wifi_max_mhz");
+ 
++	began = lx_os_nanoseconds();
++	if (radio->joined && quiet && (what == NULL || what->frequency_count == 0) &&
++	    radio->last_scan_ns != 0 && began > radio->last_scan_ns &&
++	    began - radio->last_scan_ns < 30000000000ull) {
++		return (0);
++	}
+ 	for (unsigned band = 0; band < NUM_NL80211_BANDS; band++) {
+ 		channels += hw->wiphy->bands[band] != NULL ? hw->wiphy->bands[band]->n_channels : 0;
+ 	}
+@@ -1020,7 +1066,8 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+ 			for (unsigned k = 0; what != NULL && k < what->frequency_count && !wanted; k++) {
+ 				wanted = what->frequencies[k] == has->channels[i].center_freq;
+ 			}
+-			if (wanted && !(has->channels[i].flags & IEEE80211_CHAN_DISABLED)) {
++			if (wanted && !(has->channels[i].flags & IEEE80211_CHAN_DISABLED) &&
++			    (max_mhz == 0 || has->channels[i].center_freq <= max_mhz)) {
+ 				request->req.channels[request->req.n_channels++] = &has->channels[i];
+ 			}
+ 		}
+@@ -1039,6 +1086,9 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+ 	if (what != NULL && what->dwell_ms != 0) {
+ 		request->req.duration = what->dwell_ms;
+ 	}
++	if (radio->joined && (request->req.duration == 0 || request->req.duration > 40)) {
++		request->req.duration = 40;
++	}
+ 	began = lx_os_nanoseconds();
+ 	lx_os_lock();
+ 	radio->scan = 1;
+@@ -1069,6 +1119,9 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+ 		lx_os_unlock();
+ 		printf("lx: %llu ms later the scan is %s\n", (lx_os_nanoseconds() - began) / 1000000ull, radio->scan == 2 ? "OVER" :
+ 		    radio->scan == 3 ? "GIVEN UP by the driver" : "NOT OVER: the driver has not said so");
++		if (radio->scan == 2) {
++			radio->last_scan_ns = lx_os_nanoseconds();
++		}
+ 		say_heard(radio);
+ 		if (radio->scan == 1 && radio->ops->cancel_hw_scan != NULL) {
+ 			mutex_lock(&hw->wiphy->mtx);
+diff --git a/wifi/lx/src/lx_80211.h b/wifi/lx/src/lx_80211.h
+index 83f94bb..c8524d4 100644
+--- a/wifi/lx/src/lx_80211.h
++++ b/wifi/lx/src/lx_80211.h
+@@ -67,6 +67,7 @@ struct lx_radio {
+ 	volatile int scan;			/* 0: none, 1: running, 2: over, 3: given up by the driver */
+ 	unsigned frames, others;		/* received in all, and of them neither beacon nor probe response */
+ 	unsigned heard_count, heard_lost;
++	unsigned long long last_scan_ns;
+ 	struct lx_heard heard[HEARD_MOST];
+ 	uint8_t want[32], want_length;		/* the name of the network that is wanted ... */
+ 	unsigned width;				/* MHz of the channel joined: 20, or with wifi_wide=1 what the access point offers */
+diff --git a/wifi/lx/src/lx_base.c b/wifi/lx/src/lx_base.c
+index c6ab4b4..46cf0ae 100644
+--- a/wifi/lx/src/lx_base.c
++++ b/wifi/lx/src/lx_base.c
+@@ -247,10 +247,13 @@ static struct {
+ 
+ int lx_radio_state_mode(void);
+ 
++static unsigned long long ticker_began;
++
+ static void
+ ticker(void *argument)
+ {
+ 	unsigned long long began = lx_os_nanoseconds();
++	ticker_began = began;
+ 
+ 	for (;;) {
+ 		struct timer_list *due = NULL;
+@@ -279,9 +282,10 @@ ticker(void *argument)
+ 				}
+ 			}
+ 		}
++		jiffies = (unsigned long)((lx_os_nanoseconds() - began) / 1000000ull);
+ 		if (mode == 0) {
+ 			if (!any_pending) {
+-				sleep_ns = 0;
++				sleep_ns = 500 * 1000000ull;
+ 			} else if ((long)(earliest - jiffies) > 0) {
+ 				sleep_ns = (unsigned long long)(earliest - jiffies) * 1000000ull;
+ 			} else {
+@@ -357,6 +361,9 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq, struct delayed
+ 		}
+ 	}
+ 	if (slot >= 0) {
++		if (ticker_began != 0) {
++			jiffies = (unsigned long)((lx_os_nanoseconds() - ticker_began) / 1000000ull);
++		}
+ 		later[slot].work = dwork;
+ 		later[slot].queue = wq;
+ 		later[slot].when = jiffies + delay;
+@@ -1037,6 +1044,16 @@ linuxkpi_dma_sync(struct device *dev, dma_addr_t address, size_t length, bus_dma
+ /* ---- socket buffers --------------------------------------------------------------------------- */
+ 
+ /* The buffer's description and what LinuxKPI keeps behind it come from kmalloc(); its data is a slot of the pool. */
++unsigned
++lx_pool_free_slots(void)
++{
++	unsigned n;
++	lx_os_lock();
++	n = pool.free_count;
++	lx_os_unlock();
++	return (n);
++}
++
+ struct sk_buff *
+ linuxkpi_dev_alloc_skb(size_t size, gfp_t gfp)
+ {
+diff --git a/wifi/lx/src/lx_join.c b/wifi/lx/src/lx_join.c
+index f63be6f..04aff32 100644
+--- a/wifi/lx/src/lx_join.c
++++ b/wifi/lx/src/lx_join.c
+@@ -143,7 +143,7 @@ station_abilities(struct lx_radio *radio, const uint8_t *elements, unsigned leng
+ 	    radio->width == 40 ? IEEE80211_STA_RX_BW_40 : IEEE80211_STA_RX_BW_20;
+ 	sta->deflink.rx_nss = 1;
+ 	sta->deflink.smps_mode = IEEE80211_SMPS_OFF;
+-	if ((e = lx_element(elements, length, 45)) != NULL && e[1] >= 26 && band->ht_cap.ht_supported) {	/* HT capabilities */
++	if ((e = lx_element(elements, length, 45)) != NULL && e[1] >= 26 && band->ht_cap.ht_supported && !lx_os_option("wifi_noht")) {	/* HT capabilities */
+ 		struct ieee80211_sta_ht_cap *ht = &sta->deflink.ht_cap;
+ 
+ 		ht->ht_supported = true;
+@@ -153,7 +153,14 @@ station_abilities(struct lx_radio *radio, const uint8_t *elements, unsigned leng
+ 		ht->ampdu_factor = e[4] & 3;
+ 		ht->ampdu_density = e[4] >> 2 & 7;
+ 		memcpy(&ht->mcs, e + 5, sizeof(ht->mcs));
+-		sta->deflink.rx_nss = ht->mcs.rx_mask[1] != 0 ? 2 : 1;
++		if (lx_os_option("wifi_1ss")) {
++			ht->mcs.rx_mask[1] = 0;
++			ht->mcs.rx_mask[2] = 0;
++			ht->mcs.rx_mask[3] = 0;
++			sta->deflink.rx_nss = 1;
++		} else {
++			sta->deflink.rx_nss = ht->mcs.rx_mask[1] != 0 ? 2 : 1;
++		}
+ 	}
+ 	if ((e = lx_element(elements, length, 191)) != NULL && e[1] >= 12 && band->vht_cap.vht_supported) {	/* VHT capabilities */
+ 		struct ieee80211_sta_vht_cap *vht = &sta->deflink.vht_cap;
+@@ -561,9 +568,12 @@ station_join(struct lx_radio *radio, const struct annibale_sta_join *what)
+ 	for (unsigned i = 0; i < radio->heard_count; i++) {
+ 		const struct lx_heard *network = &radio->heard[i];
+ 
++		int score = (int)network->signal + (is_zero_ether_addr(what->bssid) && network->frequency >= 5000 && network->signal >= -75 ? 18 : 0);
++		int best_score = (int)target->signal + (is_zero_ether_addr(what->bssid) && target->frequency >= 5000 && target->signal >= -75 ? 18 : 0);
++
+ 		if (network->name_length == name_length && memcmp(network->name, name, name_length) == 0 && network->elements_length != 0 &&
+ 		    (is_zero_ether_addr(what->bssid) || memcmp(what->bssid, network->sender, ETH_ALEN) == 0) &&
+-		    (!target->found || network->signal > target->signal)) {
++		    (!target->found || score > best_score)) {
+ 			target->found = true;
+ 			memcpy(target->address, network->sender, ETH_ALEN);
+ 			target->frequency = network->frequency;
+@@ -726,8 +736,16 @@ station_join(struct lx_radio *radio, const struct annibale_sta_join *what)
+ 	radio->reached = IEEE80211_STA_ASSOC;
+ 	vif->cfg.assoc = true;
+ 	vif->cfg.aid = radio->aid;
+-	bss_changed(radio, BSS_CHANGED_ASSOC | BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT | BSS_CHANGED_ERP_PREAMBLE |
+-	    BSS_CHANGED_QOS);
++	{
++		unsigned txp = lx_os_option("wifi_txp");
++		u64 chg = BSS_CHANGED_ASSOC | BSS_CHANGED_BEACON_INT | BSS_CHANGED_ERP_SLOT | BSS_CHANGED_ERP_PREAMBLE |
++		    BSS_CHANGED_QOS;
++		if (txp != 0) {
++			vif->bss_conf.txpower = (int)txp;
++			chg |= BSS_CHANGED_TXPOWER;
++		}
++		bss_changed(radio, chg);
++	}
+ 	if ((e = lx_vendor_element(radio->answer_elements, radio->answer_length, wmm)) != NULL && e[1] >= 24 && e[6] == 1) {
+ 		/* WMM's parameters: for each of the four classes how long to wait and how long to hold the air */
+ 		mutex_lock(&hw->wiphy->mtx);
+diff --git a/xnu/files/bsd/dev/annibale/annibale_battery.c b/xnu/files/bsd/dev/annibale/annibale_battery.c
+index 3a0a369..5809e1e 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_battery.c
++++ b/xnu/files/bsd/dev/annibale/annibale_battery.c
+@@ -921,6 +921,7 @@ gauge_word(uint8_t reg, uint16_t *value)
+ #define SAMPLE_GAP_MS           250
+ #define CHGR_POLL_MS            500
+ static bool battery_soon;
++static uint32_t battery_mode;   /* 1 = K90 BQ27Z561 (GPIO52/53), 2 = PKR110 BQ28Z610 (GPIO66/67, read-only) */
+ 
+ static bool
+ sample(void)
+@@ -972,7 +973,8 @@ sample(void)
+ 			return false;
+ 		}
+ 	}
+-	if (values[0] > 100 || values[1] < 2500 || values[1] > 5000 ||
++	uint16_t max_mv = (battery_mode == 2) ? 9500u : 5000u;
++	if (values[0] > 100 || values[1] < 2500 || values[1] > max_mv ||
+ 	    (has_temperature && (values[3] < 2331 || values[3] > 3582)) ||
+ 	    values[4] > GAUGE_MAH_MAX || values[5] > GAUGE_MAH_MAX || values[6] > GAUGE_MAH_MAX) {
+ 		printf("battery: BQ27Z561 invalid sample: SOC=%u voltage=%u temperature=%u RM=%u FCC=%u DC=%u\n",
+@@ -982,50 +984,61 @@ sample(void)
+ 	if (!has_temperature) {
+ 		/* QBG supplies no temperature. Keep charging control active for valid fallback
+ 		 * data without publishing a sample; the charger keeps the limits it has. */
+-		pmic_glink_poll_and_control(NULL);
+-		printf("battery: BQ27Z561 read failed at command %#x (%u completed)\n", registers[count], count);
++		if (battery_mode != 2) { pmic_glink_poll_and_control(NULL); }
++		printf("battery: %s read failed at command %#x (%u completed)\n", battery_mode == 2 ? "BQ28Z610" : "BQ27Z561", registers[count], count);
+ 		return false;
+ 	}
+ 	struct annibale_battery_state state = {0};
+ 	state.size = sizeof(state);
+-	int percent = shown_percent(values[4], values[5], values[0]);
++	int percent = (battery_mode == 2) ? (int)values[0] : shown_percent(values[4], values[5], values[0]);
+ 	state.percent_hundredths = percent * 100;
+-	state.voltage_uv = values[1] * 1000;
++	/* 2S dual-cell packs (BQ28Z610) report ~7000..9000 mV; expose per-cell mV to iOS AppleSmartBattery */
++	state.voltage_uv = (battery_mode == 2 && values[1] > 5000u ? (values[1] / 2u) : values[1]) * 1000;
+ 	state.current_ua = (int16_t)values[2] * 1000;
+ 	/* BQ Temperature() is in 0.1 K; the published value is in 0.01 degrees C. */
+ 	state.temperature_hundredths = values[3] * 10 - 27315;
+ 	state.present = 1;
+-	static struct charge_latch latch = { .band = -1 };
+-	struct charge_limits limits;
+-	int32_t type = XM_UNKNOWN, pdo_ma = 0;
+-	/* the type and PDO answered to the previous sample's requests */
+-	if (!mca_recent(MCA_USB_REAL_TYPE, &type)) {
+-		type = XM_UNKNOWN;
+-	}
+-	if (!mca_recent(MCA_PDOS, &pdo_ma)) {
+-		pdo_ma = 0;
+-	}
+-	charge_limits_for(state.temperature_hundredths, (int32_t)values[1], type, pdo_ma, &latch, &limits);
+-	uint64_t asked = mach_absolute_time();
+-	/* also asks the DSP for VBUS, the charger's state and type, whose answers come in while the requests are sent */
+-	pmic_glink_poll_and_control(&limits);
+ 	uint32_t dctl = 0, dsts = 0;
+ 	if (dwc3_dev != 0) {
+ 		dctl = *(volatile uint32_t *)(dwc3_dev + 0x704);
+ 		dsts = *(volatile uint32_t *)(dwc3_dev + 0x70c);
+ 	}
+ 	bool host_link = usb_host_link(dctl, dsts);
+-	int32_t vbus_uv = 0, chgr = 0, type_now = XM_UNKNOWN, pdo_now = 0;
+-	bool vbus_now = mca_since(MCA_VBUS, asked, &vbus_uv);
+-	bool vbus_known = mca_recent(MCA_VBUS, &vbus_uv);
+-	bool chgr_now = mca_since(MCA_CHG_STATUS, asked, &chgr);
+-	if (!chgr_now && !mca_recent(MCA_CHG_STATUS, &chgr)) {
+-		chgr = -1;
++	int32_t vbus_uv = 0, chgr = -1, type = XM_UNKNOWN, pdo_ma = 0, type_now = XM_UNKNOWN, pdo_now = 0;
++	bool vbus_now = false, vbus_known = false, chgr_now = false, type_answered = false;
++	uint64_t asked = mach_absolute_time();
++	if (battery_mode == 2) {
++		uint8_t st = 0;
++		if (spmi_read_reg(&chgr_mod, CHGR_STATUS_1, &st)) {
++			chgr = st & CHGR_STATE_MASK;
++			chgr_now = true;
++		}
++		bool chg_active = (chgr >= CHGR_TRICKLE && chgr <= CHGR_TERMINATE);
++		state.external = (host_link || chg_active || state.current_ua >= CHARGE_FLOW_UA) ? 1 : 0;
++		state.status = charge_status(state.external, chgr, state.current_ua, percent);
++	} else {
++		static struct charge_latch latch = { .band = -1 };
++		struct charge_limits limits;
++		if (!mca_recent(MCA_USB_REAL_TYPE, &type)) {
++			type = XM_UNKNOWN;
++		}
++		if (!mca_recent(MCA_PDOS, &pdo_ma)) {
++			pdo_ma = 0;
++		}
++		charge_limits_for(state.temperature_hundredths, (int32_t)values[1], type, pdo_ma, &latch, &limits);
++		/* also asks the DSP for VBUS, the charger's state and type, whose answers come in while the requests are sent */
++		pmic_glink_poll_and_control(&limits);
++		vbus_now = mca_since(MCA_VBUS, asked, &vbus_uv);
++		vbus_known = mca_recent(MCA_VBUS, &vbus_uv);
++		chgr_now = mca_since(MCA_CHG_STATUS, asked, &chgr);
++		if (!chgr_now && !mca_recent(MCA_CHG_STATUS, &chgr)) {
++			chgr = -1;
++		}
++		type_answered = mca_since(MCA_USB_REAL_TYPE, asked, &type_now);
++		bool gone = type_answered && type_now == XM_UNKNOWN && chgr_now && chgr == CHGR_DISABLE;
++		state.external = external_power(vbus_now, vbus_known, vbus_uv, gone, state.current_ua, host_link);
++		state.status = charge_status(state.external, chgr, state.current_ua, percent);
+ 	}
+-	bool type_answered = mca_since(MCA_USB_REAL_TYPE, asked, &type_now);
+-	bool gone = type_answered && type_now == XM_UNKNOWN && chgr_now && chgr == CHGR_DISABLE;
+-	state.external = external_power(vbus_now, vbus_known, vbus_uv, gone, state.current_ua, host_link);
+-	state.status = charge_status(state.external, chgr, state.current_ua, percent);
+ 	/*
+ 	 * Once more after SAMPLE_SOON_MS when the published supply or charging changed, or the DSP has
+ 	 * answered another type or PDO than the limits were made for: what follows a plug (the type's
+@@ -1049,8 +1062,10 @@ sample(void)
+ 	annibale_battery_report(&state);
+ 	battery_trace_sample(values, traced_ok ? traced : NULL, &state, vbus_now ? 2 : vbus_known, dctl, dsts);
+ 	int magnitude = state.temperature_hundredths < 0 ? -state.temperature_hundredths : state.temperature_hundredths;
+-	printf("battery: BQ27Z561 SOC=%u%% V=%u mV I=%d mA T=%s%d.%02d C\n", values[0], values[1],
+-	    (int16_t)values[2], state.temperature_hundredths < 0 ? "-" : "", magnitude / 100, magnitude % 100);
++	printf("battery: %s SOC=%u%% V=%u mV I=%d mA T=%s%d.%02d C RM=%u FCC=%u DC=%u cyc=%u ext=%d st=%d\n",
++	    battery_mode == 2 ? "BQ28Z610" : "BQ27Z561", values[0], values[1],
++	    (int16_t)values[2], state.temperature_hundredths < 0 ? "-" : "", magnitude / 100, magnitude % 100,
++	    values[4], values[5], values[6], values[7], state.external, state.status);
+ 	return true;
+ }
+ 
+@@ -1141,8 +1156,13 @@ battery_wait(uint32_t interval_ms)
+ static void
+ battery_thread(__unused void *parameter, __unused wait_result_t result)
+ {
+-	printf("battery: BQ27Z561 on GPIO52/53, address %#x; reading standard commands\n", GAUGE_ADDRESS);
+-	pins = ml_io_map(0x0f134000UL, 0x2000);
++	if (battery_mode == 2) {
++		printf("battery: BQ28Z610 on GPIO66/67, address %#x (read-only); reading standard commands\n", GAUGE_ADDRESS);
++		pins = ml_io_map(0x0f142000UL, 0x2000);
++	} else {
++		printf("battery: BQ27Z561 on GPIO52/53, address %#x; reading standard commands\n", GAUGE_ADDRESS);
++		pins = ml_io_map(0x0f134000UL, 0x2000);
++	}
+ 	dwc3_dev = ml_io_map(0x0a60c000UL, 0x1000);
+ 	spmi_probe();
+ 	if (pins) {
+@@ -1182,6 +1202,7 @@ annibale_battery_init(void)
+ 	if (!AnnibaleSMCStart()) { printf("battery: the AppleSMC stub failed to register\n"); }
+ 	if (!AnnibaleBatteryStart()) { printf("battery: the power source service failed to register\n"); }
+ 	if (!PE_parse_boot_argn("battery", &enabled, sizeof(enabled)) || !enabled) { return; }
++	battery_mode = enabled;
+ 	battery_trace_boot();
+ 	if (kernel_thread_start(battery_thread, NULL, &thread) == KERN_SUCCESS) { thread_deallocate(thread); }
+ }
+diff --git a/xnu/files/bsd/dev/annibale/annibale_bt_hci.c b/xnu/files/bsd/dev/annibale/annibale_bt_hci.c
+index 282e1e7..e10aa32 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_bt_hci.c
++++ b/xnu/files/bsd/dev/annibale/annibale_bt_hci.c
+@@ -74,6 +74,7 @@ static struct {
+ 
+ SYSCTL_DECL(_kern_annibale);
+ static uint32_t bt_piece;
++static uint32_t bt_is_peach;
+ SYSCTL_UINT(_kern_annibale, OID_AUTO, bt_piece, CTLFLAG_RD | CTLFLAG_LOCKED, &bt_piece, 0,
+     "Bluetooth firmware pieces sent");
+ 
+@@ -400,12 +401,12 @@ nvm(char *used, size_t size)
+ 	unsigned count = 0;
+ 
+ 	if (chip.board != 0) {
+-		snprintf(names[count++], sizeof(names[0]), (chip.board & 0xff00) ? "hmtnv%02x.b%x" : "hmtnv%02x.b%02x",
++		snprintf(names[count++], sizeof(names[0]), bt_is_peach ? ((chip.board & 0xff00) ? "brhbtnv%02x.b%x" : "brhbtnv%02x.b%02x") : ((chip.board & 0xff00) ? "hmtnv%02x.b%x" : "hmtnv%02x.b%02x"),
+ 		    chip.rom_ver, chip.board);
+-		snprintf(names[count], sizeof(names[0]), "hmtnv%02x.b%04x", chip.rom_ver, chip.board);
++		snprintf(names[count], sizeof(names[0]), bt_is_peach ? "brhbtnv%02x.b%04x" : "hmtnv%02x.b%04x", chip.rom_ver, chip.board);
+ 		count += strcmp(names[count], names[0]) != 0;
+ 	}
+-	snprintf(names[count++], sizeof(names[0]), "hmtnv%02x.bin", chip.rom_ver);
++	snprintf(names[count++], sizeof(names[0]), bt_is_peach ? "brhbtnv%02x.bin" : "hmtnv%02x.bin", chip.rom_ver);
+ 	for (unsigned i = 0; i < count; i++) {
+ 		uint64_t length = 0;
+ 
+@@ -442,7 +443,7 @@ build_info(void)
+ 	while (len > 0 && (build[len - 1] == '\n' || build[len - 1] == '\r' || build[len - 1] == 0)) {
+ 		build[--len] = 0;
+ 	}
+-	snprintf(name, sizeof(name), "hmtbtfw%02x.ver", chip.rom_ver);
++	snprintf(name, sizeof(name), bt_is_peach ? "brhbtfw%02x.ver" : "hmtbtfw%02x.ver", chip.rom_ver);
+ 	ver = annibale_image_file("fw", name, &ver_size, NULL);
+ 	if (ver != NULL) {
+ 		uint64_t vlen = ver_size;
+@@ -615,7 +616,7 @@ bring_up(uint32_t steps)
+ 		bt_say("bt: end after step 2\n");
+ 		return;
+ 	}
+-	snprintf(patch, sizeof(patch), "hmtbtfw%02x.tlv", chip.rom_ver);
++	snprintf(patch, sizeof(patch), bt_is_peach ? "brhbtfw%02x.tlv" : "hmtbtfw%02x.tlv", chip.rom_ver);
+ 	if (!download(patch, false)) {
+ 		return;
+ 	}
+@@ -692,6 +693,7 @@ annibale_bt_start(void)
+ 	uint32_t steps = 0, bt_en = 0;
+ 	thread_t thread;
+ 
++	(void)PE_parse_boot_argn("pcie_peach", &bt_is_peach, sizeof(bt_is_peach));
+ 	if (!PE_parse_boot_argn("bt", &steps, sizeof(steps)) || steps == 0) {
+ 		return;
+ 	}
+diff --git a/xnu/files/bsd/dev/annibale/annibale_buttons.c b/xnu/files/bsd/dev/annibale/annibale_buttons.c
+index 7804504..ebb0520 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_buttons.c
++++ b/xnu/files/bsd/dev/annibale/annibale_buttons.c
+@@ -604,6 +604,14 @@ annibale_buttons_init(void)
+ 	if (!PE_parse_boot_argn("buttons", &enabled, sizeof(enabled)) || enabled == 0) {
+ 		return;
+ 	}
++	uint32_t swap_vol = 0;
++	PE_parse_boot_argn("buttons_swap", &swap_vol, sizeof(swap_vol));
++	if (enabled == 2 || swap_vol) {
++		volume_up.name = "volume down";
++		volume_up.record = ANNIBALE_BUTTON_VOLUME_DOWN;
++		volume_down.name = "volume up";
++		volume_down.record = ANNIBALE_BUTTON_VOLUME_UP;
++	}
+ 	PE_parse_boot_argn("buttons_hv_steps", &steps, sizeof(steps));
+ 	if (steps == 0) {
+ 		return;
+diff --git a/xnu/files/bsd/dev/annibale/annibale_goodix.c b/xnu/files/bsd/dev/annibale/annibale_goodix.c
+index 5ef7ef3..5972527 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_goodix.c
++++ b/xnu/files/bsd/dev/annibale/annibale_goodix.c
+@@ -662,7 +662,7 @@ annibale_goodix_init(void)
+ 	uint32_t enabled = 0;
+ 	thread_t thread;
+ 
+-	if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || !enabled) {
++	if (!PE_parse_boot_argn("touchscreen", &enabled, sizeof(enabled)) || (enabled != 1 && enabled != 2)) {
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("touch_hv_steps", &touch_steps, sizeof(touch_steps));
+diff --git a/xnu/files/bsd/dev/annibale/annibale_input.c b/xnu/files/bsd/dev/annibale/annibale_input.c
+index b8975d3..0bc10a4 100644
+--- a/xnu/files/bsd/dev/annibale/annibale_input.c
++++ b/xnu/files/bsd/dev/annibale/annibale_input.c
+@@ -417,6 +417,7 @@ annibale_input_init(void)
+ 	}
+ 	annibale_virtio_input_init();
+ 	annibale_goodix_init();
++	annibale_s3910_init();
+ 	annibale_ufs_init();
+ 	annibale_net_init();
+ 	annibale_bt_probe_init();
+diff --git a/xnu/files/bsd/dev/mhi/mhi_pcie.c b/xnu/files/bsd/dev/mhi/mhi_pcie.c
+index 94cf7cd..bf50b99 100644
+--- a/xnu/files/bsd/dev/mhi/mhi_pcie.c
++++ b/xnu/files/bsd/dev/mhi/mhi_pcie.c
+@@ -217,6 +217,8 @@ static const struct { uint32_t offset; const char *name; } pcie0_clocks[] = {
+ /* the endpoint the device tree expects (wlan_kiwi, line 1005: supported-ids <0x1107>) */
+ #define WCN_VENDOR                0x17cb
+ #define WCN7850_DEVICE            0x1107
++#define PEACH_DEVICE              0x110e
++static inline bool wcn_device_ok(uint32_t d) { return d == WCN7850_DEVICE || d == PEACH_DEVICE; }
+ 
+ /* the card's register block (Linux 6.6 drivers/bus/mhi/common.h 17-27, 111-114) */
+ #define MHI_REGLEN                0x00
+@@ -668,6 +670,7 @@ probe_endpoint(void)
+ 		if (ep_alive) {
+ 			printf("pcie: vendor %04x is Qualcomm; device %#x is %s\n", ep_vendor, ep_device,
+ 			    ep_device == WCN7850_DEVICE ? "exactly the WCN7850 of the device tree" :
++			    ep_device == PEACH_DEVICE ? "Qualcomm Peach (WCN7750, 0x110e)" :
+ 			    "some other Qualcomm function of this card family");
+ 		}
+ 		show_bars();
+@@ -763,7 +766,7 @@ read_apps_smmu_header(void)
+ 
+ 	mhi_pcie_pause("step 6: map apps SMMU global registers");
+ 	if (!show_power() || !(rd(dm_core + PCIE20_LINKCTRLSTATUS) & LINK_ACTIVE) ||
+-	    ep_vendor != WCN_VENDOR || ep_device != WCN7850_DEVICE) {
++	    ep_vendor != WCN_VENDOR || !wcn_device_ok(ep_device)) {
+ 		printf("pcie: step 6: PCIe power, link or endpoint check failed; apps SMMU left unread\n");
+ 		return;
+ 	}
+@@ -823,7 +826,7 @@ read_mhi_boot(vm_offset_t mhi, uint32_t where)
+ 		return;
+ 	}
+ 	if (!(rd(dm_core + PCIE20_LINKCTRLSTATUS) & LINK_ACTIVE) ||
+-	    ep_vendor != WCN_VENDOR || ep_device != WCN7850_DEVICE ||
++	    ep_vendor != WCN_VENDOR || !wcn_device_ok(ep_device) ||
+ 	    (where & (BAR0_SIZE - 1)) != 0 || where > PCIE_MEM_END - BAR0_SIZE) {
+ 		printf("pcie: step 5: link, endpoint or BAR0 range check failed; stopped\n");
+ 		return;
+@@ -1010,6 +1013,8 @@ mhi_pcie_radio_file(const char *name, uint64_t *size)
+ 	} else if (strcmp(last, "m3.bin") == 0) {
+ 		(void)PE_parse_boot_argn("pcie_fw", &firmware, sizeof(firmware));
+ 		file = firmware == 3 ? "lfw-m3.bin" : "phy_ucode20.elf";
++	} else if (strcmp(last, "aux_ucode.bin") == 0 || strcmp(last, "aux_ucode.elf") == 0 || strcmp(last, "aux_ucode20.elf") == 0) {
++		file = "aux_ucode20.elf";
+ 	}
+ 	printf("pcie: the driver asks for %s: %s\n", last, file == NULL ? "not there" : file);
+ 	return file == NULL ? NULL : annibale_image_file("fw", file, size, &disk);
+@@ -1077,7 +1082,7 @@ pcie_thread(void *parameter, __unused wait_result_t result)
+ 	if (steps >= 6) {
+ 		read_apps_smmu_header();
+ 	}
+-	if (steps >= 7 && power && ep_alive && ep_device == WCN7850_DEVICE) {
++	if (steps >= 7 && power && ep_alive && wcn_device_ok(ep_device)) {
+ 		struct mhi_pcie_card card = { parf, dm_core, conf, ep_bar0 & ~0xfu };
+ 
+ 		config_window();
+diff --git a/xnu/files/bsd/dev/mhi/mhi_pcie_fw.c b/xnu/files/bsd/dev/mhi/mhi_pcie_fw.c
+index 106a4c7..a2b6c76 100644
+--- a/xnu/files/bsd/dev/mhi/mhi_pcie_fw.c
++++ b/xnu/files/bsd/dev/mhi/mhi_pcie_fw.c
+@@ -37,6 +37,7 @@
+ #include <sys/errno.h>
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include <sys/sysctl.h>
+ #include <sys/annibale_qrtr.h>
+ #include <vm/vm_kern.h>
+ #include <vm/memory_types.h>
+@@ -70,7 +71,12 @@ extern const uint8_t *annibale_image_file(const char *dir, const char *name, uin
+ 
+ /* the card's registers above the first 512 KiB of BAR0 go through a window (ath12k_pci_select_window) */
+ #define WINDOW_REG                0x310c
++#define WINDOW_REG_QCC2072        0x3278
+ #define WINDOW_ENABLE             0x40000000u
++static uint32_t window_reg = WINDOW_REG;
++static char peach_sbl_buf[2048];
++SYSCTL_STRING(_kern, OID_AUTO, annibale_peach_sbl, CTLFLAG_RD, peach_sbl_buf, sizeof(peach_sbl_buf), "Peach SBL RAM log and diag");
++
+ #define WINDOW_START              0x80000u
+ #define BAR_MAP                   0x100000u
+ 
+@@ -113,8 +119,8 @@ card_rd(uint32_t off)
+ 	}
+ 	if (((off >> 19) & 0x3f) != window) {
+ 		window = (off >> 19) & 0x3f;
+-		wr(bar + WINDOW_REG, WINDOW_ENABLE | window);
+-		(void)rd(bar + WINDOW_REG);
++		wr(bar + window_reg, WINDOW_ENABLE | window);
++		(void)rd(bar + window_reg);
+ 	}
+ 	return rd(bar + WINDOW_START + (off & 0x7ffff));
+ }
+@@ -128,8 +134,8 @@ card_wr(uint32_t off, uint32_t value)
+ 	}
+ 	if (((off >> 19) & 0x3f) != window) {
+ 		window = (off >> 19) & 0x3f;
+-		wr(bar + WINDOW_REG, WINDOW_ENABLE | window);
+-		(void)rd(bar + WINDOW_REG);
++		wr(bar + window_reg, WINDOW_ENABLE | window);
++		(void)rd(bar + window_reg);
+ 	}
+ 	wr(bar + WINDOW_START + (off & 0x7ffff), value);
+ }
+@@ -317,8 +323,31 @@ smmu_pass(uint16_t stream)
+ static void
+ card_power_up(void)
+ {
+-	uint32_t v = card_rd(PCIE_PARF_LTSSM);
++	uint32_t peach = 0, bhie = rd(bar + 0x2c), v;
++	(void)PE_parse_boot_argn("pcie_peach", &peach, sizeof(peach));
++
++	if (peach) {
++		window_reg = WINDOW_REG_QCC2072;
++		window = UINT32_MAX;
++		printf("pcie: step 7: peach window_reg=%#x (val=%#x)\n",
++		    window_reg, rd(bar + window_reg));
++		if (bhie >= 0x100 && bhie + 0x80 <= BAR_MAP) {
++			wr(bar + bhie + 0x3c, 0);
++			wr(bar + bhie + 0x44, 0);
++			wr(bar + bhie + 0x70, 0);
++			wr(bar + bhie + 0x78, 0);
++		}
++		printf("pcie: step 7: peach power_up: skipped WCN7850 windowed regs, cleared BHIe@%#x; MHI status %#x EE %u\n",
++		    bhie, rd(bar + 0x48), rd(bar + rd(bar + 0x28) + 0x28));
++		wr(bar + 0x38, 2);
++		ms(10);
++		printf("pcie: step 7: after the MHI reset: status %#x, execution environment %u\n", rd(bar + 0x48),
++		    rd(bar + rd(bar + 0x28) + 0x28));
++		annibale_bt_start();
++		return;
++	}
+ 
++	v = card_rd(PCIE_PARF_LTSSM);
+ 	for (unsigned i = 0; v != PARM_LTSSM_VALUE && i < 5; i++) {
+ 		if (v == UINT32_MAX) {
+ 			ms(5);
+@@ -517,7 +546,9 @@ stage_image(uint64_t *seg_pa, uint32_t *size, uint32_t *segments)
+ 	if (!dma_open()) {
+ 		return false;
+ 	}
+-	soc_version = card_rd(TCSR_SOC_HW_VERSION);
++	uint32_t peach_si = 0;
++	(void)PE_parse_boot_argn("pcie_peach", &peach_si, sizeof(peach_si));
++	soc_version = peach_si ? 0x40210200u : card_rd(TCSR_SOC_HW_VERSION);
+ 	(void)PE_parse_boot_argn("pcie_fw", &which, sizeof(which));
+ 	if (which == 0 || which >= sizeof(names) / sizeof(names[0])) {
+ 		which = ((soc_version >> 8) & 0xf) == 2 ? 2 : 1;
+@@ -653,6 +684,9 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
+ 	uint64_t seg_pa[MAX_SEGMENTS], table_pa, sink_pa, start, since;
+ 	uint32_t size = 0, segments = 0, entries, phase, last;
+ 	unsigned acks = 0;
++	uint32_t peach_to = 0;
++	(void)PE_parse_boot_argn("pcie_peach", &peach_to, sizeof(peach_to));
++	window_reg = peach_to ? WINDOW_REG_QCC2072 : WINDOW_REG;
+ 	MhiBhieEntry *table;
+ 	MhiBoot boot;
+ 	MhiIo io = { mhi_read, mhi_write, NULL, BAR_MAP };
+@@ -673,10 +707,12 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
+ 		return false;
+ 	}
+ 	sink_pa = mhi_pcie_sink_pa;
+-	entries = mhi_bhie_table(table, 4096 / sizeof(MhiBhieEntry), seg_pa, size, SEGMENT);
++	uint32_t bhie_skip = (peach_to && size > SEGMENT) ? 1u : 0u;
++	entries = mhi_bhie_table(table, 4096 / sizeof(MhiBhieEntry),
++	    seg_pa + bhie_skip, size - bhie_skip * SEGMENT, SEGMENT);
+ 	__builtin_arm_dsb(0xf);
+-	printf("pcie: step 7: image %u bytes in %u segments from %#llx, table %#llx (%u entries), contexts %#llx\n",
+-	    size, segments, seg_pa[0], table_pa, entries, ctx_pa);
++	printf("pcie: step 7: image %u bytes in %u segments from %#llx (bhie_skip=%u), table %#llx (%u entries), contexts %#llx\n",
++	    size, segments, seg_pa[0], bhie_skip, table_pa, entries, ctx_pa);
+ 
+ 	mhi_pcie_pause("step 7: the controller's BDF-to-SID table");
+ 	sid_table(card->parf);
+@@ -703,6 +739,9 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
+ 	while (phase != MhiDone && phase != MhiFailed && uptime_ms() - start < RUN_LIMIT_MS) {
+ 		if (phase == MhiNeedContexts) {
+ 			contexts(ctx_pa);               /* the boot loader clears the MHI registers when it starts */
++			if (peach_to && rddm.va == NULL) {
++				rddm_prepare(boot.bhie);
++			}
+ 			phase = mhi_boot_contexts_done(&boot);
+ 		} else {
+ 			phase = mhi_boot_step(&boot);
+@@ -715,7 +754,7 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
+ 			    phases[phase], uptime_ms() - start, boot.ee, boot.state, boot.last_status);
+ 			last = phase;
+ 			since = uptime_ms();
+-		} else if (uptime_ms() - since > PHASE_LIMIT_MS) {
++		} else if (uptime_ms() - since > (peach_to ? 10000u : PHASE_LIMIT_MS)) {
+ 			phase = mhi_boot_timeout(&boot);
+ 		}
+ 		ms(5);
+@@ -724,8 +763,74 @@ mhi_pcie_firmware(const struct mhi_pcie_card *card)
+ 	    "%#x error %#x; %u event ring moves)\n", uptime_ms() - start, phases[MIN(phase, 9u)], boot.error,
+ 	    phases[MIN(boot.failed_phase, 9u)], mhi_boot_ee(&boot), mhi_boot_state(&boot),
+ 	    rd(bar + boot.bhi + 0x2c), rd(bar + boot.bhi + 0x30), acks);
++	if (phase != MhiDone) {
++		printf("pcie: step 7: diag: BHI errdbg=%#x/%#x/%#x txvec=%#x rxvec=%#x ctrl=%#x status=%#x\n",
++		    rd(bar + boot.bhi + 0x34), rd(bar + boot.bhi + 0x38), rd(bar + boot.bhi + 0x3c),
++		    rd(bar + boot.bhie + 0x44), rd(bar + boot.bhie + 0x78), rd(bar + 0x38), rd(bar + 0x48));
++		uint32_t dbgoff = rd(bar + 0x30);
++		if (dbgoff >= 0x100 && dbgoff + 0x20 <= BAR_MAP) {
++			printf("pcie: step 7: mhidbg@%#x: %#x %#x %#x %#x %#x %#x\n", dbgoff,
++			    rd(bar + dbgoff), rd(bar + dbgoff + 4), rd(bar + dbgoff + 8),
++			    rd(bar + dbgoff + 12), rd(bar + dbgoff + 16), rd(bar + dbgoff + 20));
++		}
++		uint32_t wreg = 0;
++		if (PE_parse_boot_argn("pcie_win", &wreg, sizeof(wreg)) && wreg >= 0x100 && wreg < WINDOW_START) {
++			window_reg = wreg;
++			window = UINT32_MAX;
++			printf("pcie: step 7: window_reg=%#x (before=%#x)\n",
++			    window_reg, rd(bar + window_reg));
++		}
++		uint32_t slog = rd(bar + boot.bhi + 0x38), slen = rd(bar + boot.bhi + 0x3c);
++		uint32_t pbl_log = peach_to ? card_rd(0x1e04040) : 0;
++		uint32_t q0 = peach_to ? card_rd(0x1400000) : 0, q1 = peach_to ? card_rd(0x1400004) : 0;
++		uint32_t q2 = peach_to ? card_rd(0x14e0358) : 0, q3 = peach_to ? card_rd(0x17f257c) : 0;
++		uint32_t pos = (uint32_t)snprintf(peach_sbl_buf, sizeof(peach_sbl_buf),
++		    "ee=%u st=%u bhi=%#x err=%#x dbg=%#x/%#x/%#x tx=%#x rx=%#x pbl=%#x q=%#x/%#x/%#x/%#x\n",
++		    mhi_boot_ee(&boot), mhi_boot_state(&boot),
++		    rd(bar + boot.bhi + 0x2c), rd(bar + boot.bhi + 0x30),
++		    rd(bar + boot.bhi + 0x34), slog, slen,
++		    rd(bar + boot.bhie + 0x44), rd(bar + boot.bhie + 0x78),
++		    pbl_log, q0, q1, q2, q3);
++		printf("pcie: step 7: pbl_scratch@0x1e04040=%#x\n", pbl_log);
++		if (slog >= 0x100000 && slog < 0x2000000 && slen > 0 && slen <= 0x4000) {
++			uint32_t total = slen < 1800 ? slen : 1800;
++			for (uint32_t off = 0; off < total; off += 128) {
++				char sbuf[129];
++				uint32_t chunk = (total - off) < 128 ? (total - off) : 128;
++				bool any = false;
++				for (uint32_t si = 0; si < chunk; si += 4) {
++					uint32_t w = card_rd(slog + off + si);
++					if (w != 0 && w != UINT32_MAX) any = true;
++					for (uint32_t b = 0; b < 4 && si + b < chunk; b++) {
++						char ch = (char)((w >> (b * 8)) & 0xff);
++						sbuf[si + b] = (ch >= 32 && ch < 127) ? ch : (ch == 10 ? 124 : 46);
++					}
++				}
++				sbuf[chunk] = 0;
++				if (any || off == 0) {
++					printf("pcie: step 7: sbl_log+%#x: %s\n", off, sbuf);
++					if (pos + chunk + 2 < sizeof(peach_sbl_buf)) {
++						memcpy(peach_sbl_buf + pos, sbuf, chunk);
++						pos += chunk;
++						peach_sbl_buf[pos++] = '\n';
++						peach_sbl_buf[pos] = 0;
++					}
++				}
++			}
++		}
++		uint8_t *ev0 = ctx_va + (ev_pa[0] - ctx_pa);
++		for (unsigned ei = 0; ei < 6; ei++) {
++			uint32_t d[4];
++			memcpy(d, ev0 + ei * 16, 16);
++			if (d[0] | d[1] | d[2] | d[3]) {
++				printf("pcie: step 7: ev0[%u]: %08x %08x %08x %08x\n", ei, d[0], d[1], d[2], d[3]);
++			}
++		}
++	}
+ 	if (phase == MhiDone) {
+-		rddm_prepare(boot.bhie);
++		snprintf(peach_sbl_buf, sizeof(peach_sbl_buf), "DONE ee=%u st=%u after %llu ms\n",
++		    mhi_boot_ee(&boot), mhi_boot_state(&boot), uptime_ms() - start);
++		if (rddm.va == NULL) rddm_prepare(boot.bhie);
+ 	}
+ 	return phase == MhiDone;
+ }
+diff --git a/xnu/files/bsd/dev/mhi/mhi_pcie_power.c b/xnu/files/bsd/dev/mhi/mhi_pcie_power.c
+index cb579e1..d2590c7 100644
+--- a/xnu/files/bsd/dev/mhi/mhi_pcie_power.c
++++ b/xnu/files/bsd/dev/mhi/mhi_pcie_power.c
+@@ -195,7 +195,7 @@ static const struct supply {
+ 	const char *name, *what;
+ 	uint32_t mv, min_uv, max_uv;
+ 	bool ldo;
+-} supplies[] = {
++} supplies_k90[] = {
+ 	{ "ldof1", "PHY vdda-phy (L1F)", 880, 880000, 920000, true },
+ 	{ "ldog3", "PHY vdda-pll (L3G)", 1200, 1200000, 1256000, true },
+ 	{ "ldof3", "card vdd-wlan-io (L3F)", 1800, 1800000, 1800000, true },
+@@ -206,7 +206,19 @@ static const struct supply {
+ 	{ "smpd1", "card vdd-wlan-dig (S1D)", 976, 916000, 1100000, false },
+ 	{ "smpg3", "card vdd-wlan-rfa1 (S3G)", 1866, 1864000, 2000000, false },
+ 	{ "smpi7", "card vdd-wlan-rfa2 (S7I)", 1316, 1316000, 1340000, false },
++}, supplies_peach[] = {
++	{ "ldof1", "PHY vdda-phy (L1F)", 880, 880000, 920000, true },
++	{ "ldog3", "PHY vdda-pll (L3G)", 1200, 1200000, 1256000, true },
++	{ "ldof3", "card vdd-wlan-io (L3F)", 1800, 1800000, 1800000, true },
++	{ "ldof2", "card vdd-wlan-io12 (L2F)", 1200, 1200000, 1200000, true },
++	{ "ldob8", "card vdd-wlan-ant-share (L8B)", 2800, 2800000, 2800000, true },
++	{ "smpf5", "card vdd-wlan-dig (S5F)", 954, 876000, 1000000, false },
++	{ "smpd4", "card vdd-wlan-aon (S4D)", 954, 876000, 1036000, false },
++	{ "smpg3", "card vdd-wlan-rfa1 (S3G)", 1866, 1860000, 2000000, false },
++	{ "smpi7", "card vdd-wlan-rfa2 (S7I)", 1316, 1312000, 1340000, false },
+ };
++static const struct supply *active_supplies = supplies_k90;
++static unsigned active_supply_count = sizeof(supplies_k90) / sizeof(supplies_k90[0]);
+ #define XO_NAME                 "rfclka1"           /* RPMH_RF_CLK1, the card's crystal (clk-rpmh.c) */
+ #define VRM_CLOCK_ENABLE        4
+ 
+@@ -215,9 +227,9 @@ supplies_found(uint32_t *found, uint32_t *xo)
+ {
+ 	bool all = true;
+ 
+-	for (unsigned i = 0; i < sizeof(supplies) / sizeof(supplies[0]); i++) {
+-		found[i] = rpmh_address(supplies[i].name);
+-		printf("pcie: power: %s for the %s at RPMh %#x\n", supplies[i].name, supplies[i].what, found[i]);
++	for (unsigned i = 0; i < active_supply_count; i++) {
++		found[i] = rpmh_address(active_supplies[i].name);
++		printf("pcie: power: %s for the %s at RPMh %#x\n", active_supplies[i].name, active_supplies[i].what, found[i]);
+ 		if (found[i] == 0 || (found[i] >> 16 & 0xf) != CMD_DB_VRM) {
+ 			all = false;
+ 		}
+@@ -239,8 +251,8 @@ supplies_on(const uint32_t *found, uint32_t xo)
+ 	uint32_t smps_hpm = 0;
+ 
+ 	(void)PE_parse_boot_argn("pcie_smps_hpm", &smps_hpm, sizeof(smps_hpm));
+-	for (unsigned i = 0; i < sizeof(supplies) / sizeof(supplies[0]); i++) {
+-		const struct supply *s = &supplies[i];
++	for (unsigned i = 0; i < active_supply_count; i++) {
++		const struct supply *s = &active_supplies[i];
+ 		uint32_t address[3] = { found[i] + VRM_VOLTAGE, found[i] + VRM_ENABLE, found[i] + VRM_MODE };
+ 		uint32_t data[3] = { s->mv, 1, VRM_MODE_LDO_HPM };
+ 
+@@ -299,6 +311,13 @@ supplies_on(const uint32_t *found, uint32_t xo)
+ #define QMP_UP                  0x0000ffffu
+ #define QMP_MESSAGE             64                  /* cnss2's CNSS_MBOX_MSG_MAX_LEN */
+ 
++static const char *const pdc_messages_peach[] = {
++	"{class: wlan_pdc, ss: rf, res: s5f.m, enable: 1}",
++	"{class: wlan_pdc, ss: rf, res: s5f.v, enable: 1}",
++	"{class: wlan_pdc, ss: rf, res: s5f.v, upval: 876}",
++	"{class: wlan_pdc, ss: rf, res: s5f.v, dwnval: 876}",
++};
++
+ static const char *const pdc_messages[] = {
+ 	"{class: wlan_pdc, ss: rf, res: s3g.v, upval: 1856}",
+ 	"{class: wlan_pdc, ss: rf, res: s3g.v, dwnval: 1844}",
+@@ -384,12 +403,16 @@ aop_pdc(void)
+ {
+ 	uint32_t box = aop_open(), taken = 0;
+ 
+-	for (unsigned m = 0; box != 0 && m < sizeof(pdc_messages) / sizeof(pdc_messages[0]); m++) {
++	const char *const *msgs = (active_supplies == supplies_peach) ? pdc_messages_peach : pdc_messages;
++	unsigned nmsgs = (active_supplies == supplies_peach)
++	    ? (unsigned)(sizeof(pdc_messages_peach) / sizeof(pdc_messages_peach[0]))
++	    : (unsigned)(sizeof(pdc_messages) / sizeof(pdc_messages[0]));
++	for (unsigned m = 0; box != 0 && m < nmsgs; m++) {
+ 		uint32_t words[QMP_MESSAGE / 4] = { 0 };
+ 
+-		strlcpy((char *)words, pdc_messages[m], sizeof(words));
++		strlcpy((char *)words, msgs[m], sizeof(words));
+ 		if (rd(aoss + box) != 0) {
+-			printf("pcie: power: our mailbox still holds %u bytes; \"%s\" not sent\n", rd(aoss + box), pdc_messages[m]);
++			printf("pcie: power: our mailbox still holds %u bytes; \"%s\" not sent\n", rd(aoss + box), msgs[m]);
+ 			break;
+ 		}
+ 		for (unsigned i = 0; i < QMP_MESSAGE / 4; i++) {
+@@ -404,8 +427,7 @@ aop_pdc(void)
+ 		}
+ 		taken++;
+ 	}
+-	printf("pcie: power: AOP took %u of the %u WLAN PDC messages\n", taken,
+-	    (unsigned)(sizeof(pdc_messages) / sizeof(pdc_messages[0])));
++	printf("pcie: power: AOP took %u of the %u WLAN PDC messages\n", taken, nmsgs);
+ }
+ 
+ /* ---- A and H: two PMIC GPIOs the card's side of the board uses ---------------------------------- */
+@@ -715,7 +737,10 @@ root_port_setup(void)
+ bool
+ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
+ {
+-	uint32_t found[sizeof(supplies) / sizeof(supplies[0])], xo, ltssm = 0xff;
++	uint32_t found[16], xo, ltssm = 0xff;
++	uint32_t peach = 0;
++	(void)PE_parse_boot_argn("pcie_peach", &peach, sizeof(peach));
++	if (peach) { active_supplies = supplies_peach; active_supply_count = sizeof(supplies_peach) / sizeof(supplies_peach[0]); }
+ 	bool up = false;
+ 
+ 	w = windows;
+diff --git a/xnu/files/bsd/sys/annibale_input.h b/xnu/files/bsd/sys/annibale_input.h
+index 4def38a..d5500e4 100644
+--- a/xnu/files/bsd/sys/annibale_input.h
++++ b/xnu/files/bsd/sys/annibale_input.h
+@@ -57,7 +57,8 @@ void annibale_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y)
+ bool annibale_platform_is_annibale(void);
+ void annibale_input_init(void);
+ void annibale_virtio_input_init(void);   /* boot-arg virtio_input=1: QEMU's virtio pointer and keyboard */
+-void annibale_goodix_init(void);         /* boot-arg touchscreen=1: the phone's Goodix touch screen */
++void annibale_goodix_init(void);
++void annibale_s3910_init(void);         /* boot-arg touchscreen=1: the phone's Goodix touch screen */
+ void annibale_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
+ void annibale_ufs_report(const char *when); /* where reading the storage has spent its time so far */
+ bool annibale_ufs_dev(dev_t dev);           /* one of the storage's devices */
+diff --git a/xnu/files/osfmk/minicrypto/mc_ce_arm64.c b/xnu/files/osfmk/minicrypto/mc_ce_arm64.c
+index 692208b..ad65121 100644
+--- a/xnu/files/osfmk/minicrypto/mc_ce_arm64.c
++++ b/xnu/files/osfmk/minicrypto/mc_ce_arm64.c
+@@ -37,14 +37,13 @@ mc_ce_init(void)
+ 	uint64_t aes_val = (isar0 >> 4) & 0xf;
+ 	uint64_t sha1_val = (isar0 >> 8) & 0xf;
+ 	uint64_t sha2_val = (isar0 >> 12) & 0xf;
+-	uint64_t sha512_val = (isar0 >> 16) & 0xf;
+ 	uint64_t rndr_val = (isar0 >> 60) & 0xf;
+ 
+ 	mc_ce_caps.has_aes = (aes_val >= 1);
+ 	mc_ce_caps.has_pmull = (aes_val >= 2);
+ 	mc_ce_caps.has_sha1 = (sha1_val >= 1);
+ 	mc_ce_caps.has_sha256 = (sha2_val >= 1);
+-	mc_ce_caps.has_sha512 = (sha512_val >= 1);
++	mc_ce_caps.has_sha512 = (sha2_val >= 2);
+ 	mc_ce_caps.has_rndr = (rndr_val >= 1);
+ #else
+ 	mc_ce_caps.has_aes = true;
+diff --git a/xnu26/patches/04-bsd%conf%files.patch b/xnu26/patches/04-bsd%conf%files.patch
+index efa4c42..dd22327 100644
+--- a/xnu26/patches/04-bsd%conf%files.patch
++++ b/xnu26/patches/04-bsd%conf%files.patch
+@@ -1,8 +1,8 @@
+ diff --git a/bsd/conf/files b/bsd/conf/files
+-index 60d8aa6..f8d3038 100644
++index 60d8aa6..21e3e75 100644
+ --- a/bsd/conf/files
+ +++ b/bsd/conf/files
+-@@ -108,6 +108,71 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
++@@ -108,6 +108,72 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+  bsd/dev/unix_startup.c			standard
+  
+  bsd/dev/monotonic.c         optional config_cpu_counters
+@@ -11,6 +11,7 @@ index 60d8aa6..f8d3038 100644
+ +bsd/dev/annibale/annibale_threads.c	standard
+ +bsd/dev/annibale/annibale_virtio_input.c	standard
+ +bsd/dev/annibale/annibale_goodix.c	standard
+++bsd/dev/annibale/annibale_s3910.c		standard
+ +bsd/dev/annibale/annibale_battery_state.c	standard
+ +bsd/dev/annibale/annibale_ufs.c	standard
+ +bsd/dev/annibale/annibale_ufshc.c	standard
+@@ -74,7 +75,7 @@ index 60d8aa6..f8d3038 100644
+  
+  bsd/libkern/crc32.c			standard
+  bsd/libkern/random.c			standard
+-@@ -155,6 +220,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
++@@ -155,6 +221,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
+  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
+  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
+@@ -89,7 +90,7 @@ index 60d8aa6..f8d3038 100644
+  
+  bsd/miscfs/routefs/routefs_ops.c	optional routefs
+  
+-@@ -380,6 +453,7 @@ bsd/security/audit/audit_syscalls.c		standard
++@@ -380,6 +454,7 @@ bsd/security/audit/audit_syscalls.c		standard
+  bsd/security/audit/audit_worker.c		optional config_audit
+  
+  bsd/pthread/pthread_shims.c		standard
+@@ -97,7 +98,7 @@ index 60d8aa6..f8d3038 100644
+  bsd/pthread/pthread_priority.c		standard
+  bsd/pthread/pthread_workqueue.c		standard
+  
+-@@ -403,6 +477,7 @@ bsd/kern/kern_debug.c			standard
++@@ -403,6 +478,7 @@ bsd/kern/kern_debug.c			standard
+  bsd/kern/kern_symfile.c			standard
+  bsd/kern/kern_descrip.c			standard
+  bsd/kern/kern_guarded.c			standard
+diff --git a/xnu26/patches/30-iokit%conf%files.patch b/xnu26/patches/30-iokit%conf%files.patch
+index 192d322..22ccc8e 100644
+--- a/xnu26/patches/30-iokit%conf%files.patch
++++ b/xnu26/patches/30-iokit%conf%files.patch
+@@ -1,5 +1,5 @@
+ diff --git a/iokit/conf/files b/iokit/conf/files
+-index c72c690d7c74..b91083851d1b 100644
++index c72c690..86613ee 100644
+ --- a/iokit/conf/files
+ +++ b/iokit/conf/files
+ @@ -80,12 +80,27 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
+@@ -30,3 +30,14 @@ index c72c690d7c74..b91083851d1b 100644
+  
+  iokit/Kernel/IOExtensiblePaniclog.cpp   optional iokitcpp
+  
++@@ -111,8 +126,8 @@ iokit/Tests/TestServices/TestIODeviceMemoryRosetta.cpp optional iokitcpp
++ iokit/Tests/TestServices/TestIOUserClient2022Entitlements.cpp optional iokitcpp
++ iokit/Tests/TestServices/TestIOServiceUserNotification.cpp optional iokitcpp
++ iokit/Tests/TestServices/TestIODataQueues.cpp optional iokitcpp
++-./Tests/TestServices/TestDextRematch.iig.cpp optional iokitcpp
++-iokit/Tests/TestServices/TestDextRematchKernel.cpp optional iokitcpp
+++./Tests/TestServices/TestDextRematch.iig.cpp optional iig_test_dext_rematch
+++iokit/Tests/TestServices/TestDextRematchKernel.cpp optional iig_test_dext_rematch
++ 
++ iokit/Kernel/IOStatistics.cpp				optional iokitcpp
++ iokit/Kernel/IOInterruptAccounting.cpp			optional iokitcpp

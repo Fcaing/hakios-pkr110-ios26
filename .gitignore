@@ -1,0 +1,12 @@
+*.o
+*.obj
+*.efi
+*.bin
+*.apfs
+*.img
+*.ipsw
+*.ipa
+*.dylib
+*.a
+*.log
+*.bak*

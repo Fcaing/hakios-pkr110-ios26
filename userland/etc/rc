@@ -1,0 +1,4 @@
+# Hand process 1 over to the real iOS launchd. The boot-args name the RAM disk root with rootdev=md0
+# alone: with rd=md0 launchd starts as a restore environment and skips its boot tasks, among them
+# usermanagerd --init, which allocates the kernel personas, and dirs_cleaner.
+exec /sbin/launchd.ios
