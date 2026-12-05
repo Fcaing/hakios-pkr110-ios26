@@ -38,3 +38,34 @@ powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\�
 ```powershell
 fastboot -s xnuloader oem push; fastboot -s xnuloader stage "C:\path\App.ipa"; fastboot -s xnuloader oem "sh pull /private/var/tmp/app.ipa"; Start-Sleep 2; fastboot -s xnuloader oem "sh /annibale/bin/trollstorehelper install /private/var/tmp/app.ipa"; Start-Sleep 5; fastboot -s xnuloader oem "sh rm /private/var/tmp/app.ipa"; fastboot -s xnuloader oem log; fastboot -s xnuloader get_staged "$env:TEMP\ipa.log"; Select-String "trollstorehelper:|annsh .* exit" "$env:TEMP\ipa.log" | Select-Object -Last 10
 ```
+
+## 直接下载实测可用成品（GitHub Release `v0.30-run30`）与一键启动
+
+如需直接在 **OnePlus Ace 5 Pro (PKR110 / SM8750)** 真机运行当前已验证的 iOS 26.6.2 (`run30`)，请前往 [Releases v0.30-run30](https://github.com/Fcaing/hakios-pkr110-ios26/releases/tag/v0.30-run30) 下载以下文件放入同一目录：
+
+- `pkr110-boot-k90loader-v6.img` — 驻留 Fastboot 引导镜像
+- `flashboot-k90-v026.apfs` — flashboot APFS 启动盘
+- `handoff-pkr110-ios26-m4-audio.bin` — 已打包 `run30` 内核 + `root-pkr110-m4.apfs` + boot-args 的完整载荷
+- `boot-ios26.ps1` — Windows 一键引导脚本
+- `install-ipa.ps1` — Windows 一键安装解密 IPA 脚本
+
+手机连上 USB（Android 已开 USB 调试或已进入 Fastboot）后，在下载目录运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\boot-ios26.ps1 -ImageDir .
+```
+
+或手动依次执行：
+
+```powershell
+fastboot boot .\pkr110-boot-k90loader-v6.img
+# 等待设备重新枚举为 xnuloader 后执行：
+fastboot -s xnuloader oem ramdisk
+fastboot -s xnuloader stage .\flashboot-k90-v026.apfs
+fastboot -s xnuloader stage .\handoff-pkr110-ios26-m4-audio.bin
+fastboot -s xnuloader oem run
+```
+
+## 设备侧说明（UEFI / DTB）
+
+- `uefi/BootShim/` & `uefi/pkr110Pkg/` — PKR110 EDK2 / Silicium UEFI 平台定义、内存映射与 DTB (`sm8750-oneplus-pkr110.dtb`)
