@@ -1,8 +1,8 @@
 #import <Foundation/Foundation.h>
-#import <objc/runtime.h>
-#include <dispatch/dispatch.h>
+#import <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <objc/runtime.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #define PATCHED_TRN_PATH "/annibale/fw/trn_processor_air2.metallib"
+#define AWEME_SHARE_DIR  "/annibale/share/aweme-metal"
 
 static int ann_set_owner_with_identity(id self, SEL _cmd, unsigned int identity) {
     (void)self; (void)_cmd; (void)identity;
@@ -21,13 +22,43 @@ static id (*orig_newLibURL)(id, SEL, NSURL *, NSError **);
 static id (*orig_newLibData)(id, SEL, dispatch_data_t, NSError **);
 static __thread int ann_in_lib_hook = 0;
 
-static BOOL ann_is_trn_path(NSString *p) {
-    if (!p) return NO;
-    return [p containsString:@"trn_processor"] || [p containsString:@"VideoProcessor"];
+struct ann_data_map {
+    size_t orig_size;
+    const char *marker;
+    const char *patched_path;
+};
+
+static const struct ann_data_map kAwemeDataMaps[] = {
+    { 112182, "panorama_vertex_shader_vod", AWEME_SHARE_DIR "/trn_processor.metallib" },
+    { 145081, "pro_rgb_nv12_compute_ypass", AWEME_SHARE_DIR "/processor.metallib" },
+    {  56647, "y_tofloatbuffer",            AWEME_SHARE_DIR "/ttplayer.metallib" },
+    {  48693, "iesscBottomMaskFragment",    AWEME_SHARE_DIR "/IESLiveResource_douyin_local.bundle/file/linkmic/IESSCDefault.metallib" },
+    {  22928, "maskFragmentShaderV2",       AWEME_SHARE_DIR "/IESLiveVideoGift.bundle/default.metallib" },
+    {  45825, "denoise_v4",                 AWEME_SHARE_DIR "/hydra_lite.metallib" },
+    { 393024, "denoise_v6_enforce",         AWEME_SHARE_DIR "/bmf_hydra_lite.metallib" },
+    { 781957, "sr_raisr_20x_roi",           AWEME_SHARE_DIR "/bmf_hydra/hydra.metallib" },
+    {  98933, "kernel105",                  AWEME_SHARE_DIR "/vhdr.bundle/vhdr.metallib" },
+    {  84401, "kernel000",                  AWEME_SHARE_DIR "/umvfi.bundle/umvfi.metallib" },
+};
+
+static NSString *ann_map_aweme_path(NSString *p) {
+    if (!p) return nil;
+    if ([p hasPrefix:@AWEME_SHARE_DIR] || [p isEqualToString:@PATCHED_TRN_PATH]) return nil;
+    NSRange r = [p rangeOfString:@"Aweme.app/"];
+    if (r.location != NSNotFound) {
+        NSString *rel = [p substringFromIndex:r.location + r.length];
+        NSString *cand = [NSString stringWithFormat:@"%s/%@", AWEME_SHARE_DIR, rel];
+        if (access([cand UTF8String], R_OK) == 0) return cand;
+    }
+    if (([p containsString:@"trn_processor"] || [p containsString:@"VideoProcessor"]) &&
+        access(PATCHED_TRN_PATH, R_OK) == 0) {
+        return @PATCHED_TRN_PATH;
+    }
+    return nil;
 }
 
-static dispatch_data_t ann_load_patched_trn_data(size_t *out_len) {
-    int fd = open(PATCHED_TRN_PATH, O_RDONLY);
+static dispatch_data_t ann_load_file_data(const char *path, size_t *out_len) {
+    int fd = open(path, O_RDONLY);
     if (fd < 0) return nil;
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); return nil; }
@@ -42,46 +73,64 @@ static dispatch_data_t ann_load_patched_trn_data(size_t *out_len) {
 }
 
 static id hook_newLibFile(id self, SEL _cmd, NSString *path, NSError **err) {
-    if (!ann_in_lib_hook && ann_is_trn_path(path) && access(PATCHED_TRN_PATH, R_OK) == 0) {
-        fprintf(stderr, "annibale-metal-compat: redirecting file %s -> %s\n", [path UTF8String], PATCHED_TRN_PATH);
-        ann_in_lib_hook++;
-        id r = orig_newLibFile(self, _cmd, @PATCHED_TRN_PATH, err);
-        ann_in_lib_hook--;
-        return r;
+    if (!ann_in_lib_hook) {
+        NSString *mapped = ann_map_aweme_path(path);
+        if (mapped) {
+            fprintf(stderr, "annibale-metal-compat: redirecting file %s -> %s\n",
+                    [path UTF8String], [mapped UTF8String]);
+            ann_in_lib_hook++;
+            id r = orig_newLibFile(self, _cmd, mapped, err);
+            ann_in_lib_hook--;
+            return r;
+        }
     }
     return orig_newLibFile(self, _cmd, path, err);
 }
 
 static id hook_newLibURL(id self, SEL _cmd, NSURL *url, NSError **err) {
-    if (!ann_in_lib_hook && url && ann_is_trn_path([url path]) && access(PATCHED_TRN_PATH, R_OK) == 0) {
-        fprintf(stderr, "annibale-metal-compat: redirecting url %s -> %s\n", [[url path] UTF8String], PATCHED_TRN_PATH);
-        ann_in_lib_hook++;
-        id r = orig_newLibURL(self, _cmd, [NSURL fileURLWithPath:@PATCHED_TRN_PATH], err);
-        ann_in_lib_hook--;
-        return r;
+    if (!ann_in_lib_hook && url) {
+        NSString *mapped = ann_map_aweme_path([url path]);
+        if (mapped) {
+            fprintf(stderr, "annibale-metal-compat: redirecting url %s -> %s\n",
+                    [[url path] UTF8String], [mapped UTF8String]);
+            ann_in_lib_hook++;
+            id r = orig_newLibURL(self, _cmd, [NSURL fileURLWithPath:mapped], err);
+            ann_in_lib_hook--;
+            return r;
+        }
     }
     return orig_newLibURL(self, _cmd, url, err);
 }
 
 static id hook_newLibData(id self, SEL _cmd, dispatch_data_t data, NSError **err) {
-    if (!ann_in_lib_hook && data && access(PATCHED_TRN_PATH, R_OK) == 0) {
+    if (!ann_in_lib_hook && data) {
         const void *ptr = NULL;
         size_t sz = 0;
         dispatch_data_t mapped = dispatch_data_create_map(data, &ptr, &sz);
-        struct stat pst;
-        size_t patched_sz = (stat(PATCHED_TRN_PATH, &pst) == 0 && pst.st_size > 0) ? (size_t)pst.st_size : 0;
-        BOOL match = (ptr != NULL && sz >= 64 && sz != patched_sz && memcmp(ptr, "MTLB", 4) == 0 &&
-                      memmem(ptr, sz, "frag_common_shader_plane_count_2", 32) != NULL);
-        if (mapped) dispatch_release(mapped);
-        if (match) {
+        const char *target = NULL;
+        if (mapped && ptr != NULL && sz >= 64 && memcmp(ptr, "MTLB", 4) == 0) {
+            for (unsigned i = 0; i < sizeof(kAwemeDataMaps) / sizeof(kAwemeDataMaps[0]); i++) {
+                const struct ann_data_map *m = &kAwemeDataMaps[i];
+                if ((sz == m->orig_size || memmem(ptr, sz, m->marker, strlen(m->marker)) != NULL) &&
+                    memmem(ptr, sz, m->marker, strlen(m->marker)) != NULL &&
+                    access(m->patched_path, R_OK) == 0) {
+                    struct stat pst;
+                    if (stat(m->patched_path, &pst) == 0 && (size_t)pst.st_size != sz) {
+                        target = m->patched_path;
+                    }
+                    break;
+                }
+            }
+        }
+        if (target) {
             size_t psz = 0;
-            dispatch_data_t rep = ann_load_patched_trn_data(&psz);
+            dispatch_data_t rep = ann_load_file_data(target, &psz);
             if (rep) {
-                fprintf(stderr, "annibale-metal-compat: substituting trn_processor data (%zu -> %zu B)\n", sz, psz);
+                fprintf(stderr, "annibale-metal-compat: substituting data (%zu -> %zu B) -> %s\n",
+                        sz, psz, target);
                 ann_in_lib_hook++;
                 id r = orig_newLibData(self, _cmd, rep, err);
                 ann_in_lib_hook--;
-                dispatch_release(rep);
                 return r;
             }
         }

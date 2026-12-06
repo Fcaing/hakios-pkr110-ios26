@@ -465,7 +465,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 	struct minisurf_result * info;
 	uint32_t width, height, format, bpe, ew, eh, bpr, alloc, offset, planeCount = 0;
 	uint32_t hsub, vsub;
-	bool wide, onePlane = false;
+	bool wide, onePlane = false, bprAligned = false;
 	OSArray * planeInfo;
 	OSNumber * wrapped;
 	uint64_t needed;
@@ -567,18 +567,30 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 					return NULL;
 				}
 				p->bytesPerRow = (uint32_t) row;
-			}
-			p->size = dictNumber(pd, "IOSurfacePlaneSize", 0);
-			if (p->size == 0) {
-				uint64_t size = (uint64_t) p->bytesPerRow * (((uint64_t) p->height + peh - 1) / peh);
+			} else if (wrapped == NULL && parent == NULL && (p->bytesPerRow & (MINISURF_ROW_ALIGN - 1)) != 0) {
+				uint64_t row = ((uint64_t) p->bytesPerRow + MINISURF_ROW_ALIGN - 1) /
+				    MINISURF_ROW_ALIGN * MINISURF_ROW_ALIGN;
 
-				if (size > MINISURF_MAX_ALLOC) {
+				if (row > MINISURF_MAX_ALLOC) {
 					s->release();
 					return NULL;
 				}
-				p->size = (uint32_t) size;
+				p->bytesPerRow = (uint32_t) row;
+				bprAligned = true;
+			}
+			p->size = dictNumber(pd, "IOSurfacePlaneSize", 0);
+			uint64_t minPlaneSize = (uint64_t) p->bytesPerRow * (((uint64_t) p->height + peh - 1) / peh);
+			if (p->size == 0 || (wrapped == NULL && parent == NULL && bprAligned && p->size < minPlaneSize)) {
+				if (minPlaneSize > MINISURF_MAX_ALLOC) {
+					s->release();
+					return NULL;
+				}
+				p->size = (uint32_t) minPlaneSize;
 			}
 			p->offset = dictNumber(pd, "IOSurfacePlaneOffset", dictNumber(pd, "IOSurfacePlaneBase", (uint32_t) needed));
+			if (wrapped == NULL && parent == NULL && i > 0 && p->offset < needed) {
+				p->offset = (uint32_t) alignUp(needed, MINISURF_ROW_ALIGN);
+			}
 			p->extendedPixels[0] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnLeft", 0);
 			p->extendedPixels[1] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnRight", 0);
 			p->extendedPixels[2] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnTop", 0);
@@ -639,6 +651,16 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 			}
 			bpr = (uint32_t) row;
 		}
+	} else if (wrapped == NULL && parent == NULL && planeCount == 0 && width != 0 && height != 0 && (bpr & (MINISURF_ROW_ALIGN - 1)) != 0) {
+		uint64_t row = ((uint64_t) bpr + MINISURF_ROW_ALIGN - 1) /
+		    MINISURF_ROW_ALIGN * MINISURF_ROW_ALIGN;
+
+		if (row > MINISURF_MAX_ALLOC) {
+			s->release();
+			return NULL;
+		}
+		bpr = (uint32_t) row;
+		bprAligned = true;
 	}
 	if (planeCount == 0) {
 		needed = (uint64_t) bpr * (((uint64_t) height + eh - 1) / eh);
@@ -676,7 +698,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		}
 	} else {
 		if (alloc < needed) {
-			if (alloc != 0) {
+			if (alloc != 0 && !bprAligned) {
 				IOLog("MiniIOSurface: alloc size %u too small for %ux%u '%.4s', using %llu\n", alloc, width, height,
 				    (const char *) &format, needed);
 			}

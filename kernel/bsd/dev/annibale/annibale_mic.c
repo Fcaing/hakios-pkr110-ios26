@@ -37,7 +37,7 @@
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern bool annibale_adsp_is_hw_up(void);
-extern bool annibale_audio_reach_is_active(void);
+extern bool annibale_audio_reach_is_ready(void);
 extern bool annibale_adsp_gpr_send(const void *pkt, uint32_t len, uint32_t wait_ms,
     uint32_t *rsp_opcode, uint32_t *rsp_words, uint32_t max_words);
 extern bool annibale_audio_reach_dma_info(volatile uint8_t **va_out, uint64_t *pa_out,
@@ -47,6 +47,7 @@ extern bool annibale_audio_reach_send_cmd(const void *raw_pkt, uint32_t raw_len,
 
 bool annibale_mic_gpr_event(uint32_t src_port, uint32_t dst_port, uint32_t opcode,
     const void *payload, uint32_t len);
+bool annibale_mic_is_active(void);
 
 #define say(...) printf("dmic: " __VA_ARGS__)
 
@@ -140,6 +141,7 @@ static uint32_t mic_ring_tail;
 static uint32_t mic_open_clients;
 static uint32_t mic_graphs_opened; /* bit 0 SG_MIC, bit 1 SG_CAPTURE */
 static bool mic_graphs_started;
+static volatile bool mic_gpr_busy;
 static int mic_capture_error;
 static bool mic_hw_prepared;
 static uint32_t mic_token = 500;
@@ -807,7 +809,7 @@ mic_hw_prepare(void)
 	if (mic_hw_prepared) {
 		return true;
 	}
-	if (!annibale_adsp_is_hw_up() || !annibale_audio_reach_is_active()) {
+	if (!annibale_adsp_is_hw_up() || !annibale_audio_reach_is_ready()) {
 		return false;
 	}
 
@@ -988,13 +990,24 @@ mic_apply_combo(const struct mic_combo *c)
 	    c->lpaif, c->intf, c->dec, c->swr ? "swrmic" : "dmic", c->dmic);
 }
 
+bool
+annibale_mic_is_active(void)
+{
+	return mic_open_clients > 0 || mic_graphs_started ||
+	    __atomic_load_n(&mic_gpr_busy, __ATOMIC_ACQUIRE);
+}
+
 static bool
 start_capture_graphs(void)
 {
 	if (mic_graphs_started) {
 		return true;
 	}
-	if (!mic_hw_prepare()) return false;
+	__atomic_store_n(&mic_gpr_busy, true, __ATOMIC_RELEASE);
+	if (!mic_hw_prepare()) {
+		__atomic_store_n(&mic_gpr_busy, false, __ATOMIC_RELEASE);
+		return false;
+	}
 	if (mic_sweep && mic_combo_idx < (uint32_t)(sizeof(mic_combos) / sizeof(mic_combos[0]))) {
 		mic_apply_combo(&mic_combos[mic_combo_idx]);
 	}
@@ -1002,6 +1015,7 @@ start_capture_graphs(void)
 	if (mic_graphs_opened != 3u) {
 		if (!open_capture_graphs()) {
 			close_capture_graphs();
+			__atomic_store_n(&mic_gpr_busy, false, __ATOMIC_RELEASE);
 			return false;
 		}
 	}
@@ -1013,10 +1027,14 @@ start_capture_graphs(void)
 	if (!mic_graph_cmd_retry(OP_GRAPH_PREPARE, SG_MIC, "PREPARE SG_MIC") ||
 	    !mic_graph_cmd_retry(OP_GRAPH_PREPARE, SG_CAPTURE, "PREPARE SG_CAPTURE") ||
 	    !mic_graph_cmd_retry(OP_GRAPH_START, SG_CAPTURE, "START SG_CAPTURE") ||
-	    !mic_graph_cmd_retry(OP_GRAPH_START, SG_MIC, "START SG_MIC")) return false;
+	    !mic_graph_cmd_retry(OP_GRAPH_START, SG_MIC, "START SG_MIC")) {
+		__atomic_store_n(&mic_gpr_busy, false, __ATOMIC_RELEASE);
+		return false;
+	}
 
 	__atomic_store_n(&mic_async_failed, false, __ATOMIC_RELEASE);
 	mic_graphs_started = true;
+	__atomic_store_n(&mic_gpr_busy, false, __ATOMIC_RELEASE);
 	say("AudioReach capture graphs SG_MIC (0x4007) & SG_CAPTURE (0x4003) started\n");
 	mic_dump_regs();
 	return true;
@@ -1061,12 +1079,14 @@ static void
 stop_capture_graphs(void)
 {
 	if (mic_graphs_started) {
+		__atomic_store_n(&mic_gpr_busy, true, __ATOMIC_RELEASE);
 		say("capture stops: %u reads asked, %u done, the last of %u bytes, loudest sample %u\n",
 		    mic_sent_count, mic_done_count, mic_last_bytes, mic_peak);
 		mic_peak = 0;
 		(void)mic_graph_cmd(OP_GRAPH_STOP, SG_CAPTURE, "STOP SG_CAPTURE");
 		(void)mic_graph_cmd(OP_GRAPH_STOP, SG_MIC, "STOP SG_MIC");
 		mic_graphs_started = false;
+		__atomic_store_n(&mic_gpr_busy, false, __ATOMIC_RELEASE);
 	}
 	lck_spin_lock(amic_ring_lock);
 	mic_inflight_mask = 0;

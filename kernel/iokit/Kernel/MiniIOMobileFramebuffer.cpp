@@ -393,6 +393,8 @@ public:
 	void compositeLayerOver(MiniIOSurface * s, const int32_t * src, const int32_t * dst);
 	bool drawYuvWithUiOverlay(MiniIOSurface * yuvS, const int32_t * yuvSrc, const int32_t * yuvDst,
 	    MiniIOSurface * uiS, const int32_t * uiSrc, const int32_t * uiDst);
+	bool drawBgraWithUiOverlay(MiniIOSurface * bgS, const int32_t * bgSrc, const int32_t * bgDst,
+	    MiniIOSurface * uiS, const int32_t * uiSrc, const int32_t * uiDst);
 	void showLayers(const uint8_t * swap, uint32_t set, uint32_t cleared, bool report,
 	    uint32_t * layersOut, MiniIOSurface ** recordedOut, bool * clearedBlackOut);
 	bool drawDpuScaled(MiniIOSurface * s, int32_t sx, int32_t sy, int32_t sw, int32_t sh, int32_t px0, int32_t py0, int32_t px1, int32_t py1);

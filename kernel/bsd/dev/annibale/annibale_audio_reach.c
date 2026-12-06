@@ -103,6 +103,7 @@ bool annibale_audio_reach_send_cmd(const void *raw_pkt, uint32_t raw_len, const 
 bool annibale_audio_reach_dma_info(volatile uint8_t **va_out, uint64_t *pa_out,
     uint64_t *dsp_addr_out, uint32_t *map_handle_out);
 bool annibale_audio_reach_is_active(void);
+bool annibale_audio_reach_is_ready(void);
 void annibale_audio_reach_init(void);
 
 #define RATE                    48000u
@@ -720,6 +721,13 @@ annibale_audio_reach_is_active(void)
 {
 	return __atomic_load_n(&reach_stream_active, __ATOMIC_RELAXED) ||
 	    __atomic_load_n(&in_flight_mask, __ATOMIC_RELAXED) != 0;
+}
+
+bool
+annibale_audio_reach_is_ready(void)
+{
+	return annibale_adsp_gpr_ready() && reach_buffer != NULL && map_handle != 0 &&
+	    !__atomic_load_n(&reach_write_failed, __ATOMIC_ACQUIRE);
 }
 
 extern bool annibale_mic_gpr_event(uint32_t src_port, uint32_t dst_port, uint32_t opcode,

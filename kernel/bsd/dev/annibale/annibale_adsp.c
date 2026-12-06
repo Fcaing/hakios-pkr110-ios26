@@ -183,6 +183,7 @@ bool annibale_adsp_gpr_send(const void *pkt, uint32_t len, uint32_t wait_ms,
     uint32_t *rsp_opcode, uint32_t *rsp_words, uint32_t max_words);
 void annibale_adsp_set_gpr_event(annibale_gpr_event_fn handler);
 extern bool annibale_audio_reach_is_active(void);
+extern bool annibale_mic_is_active(void);
 extern void annibale_pmic_glink_set_tx(int (*tx_fn)(const void *data, uint32_t len));
 extern void annibale_pmic_glink_rx(const void *data, uint32_t len);
 
@@ -217,6 +218,7 @@ static struct glink_intent_pool glink_gpr_intents, glink_pmic_intents;
 static uint32_t glink_our_read_at, glink_our_write_at, glink_their_read_at, glink_their_write_at;
 static uint32_t glink_our_q, glink_their_q, glink_our_q_size, glink_their_q_size, glink_tx_write_pos;
 static uint32_t smp2p_our_val;
+static volatile uint64_t glink_last_rx_us;
 
 static annibale_gpr_event_fn gpr_event_handler;
 static uint32_t waited_token, waited_opcode, waited_words[32], waited_word_count;
@@ -681,6 +683,9 @@ static void glink_poll_rx(void)
 		return;
 	}
 
+	if (r != w && r < glink_their_q_size && w < glink_their_q_size) {
+		__atomic_store_n(&glink_last_rx_us, now_us(), __ATOMIC_RELEASE);
+	}
 	while (r != w && r < glink_their_q_size && w < glink_their_q_size) {
 		uint32_t w0 = glink_q_read32(glink_their_q, glink_their_q_size, r);
 		uint32_t w1 = glink_q_read32(glink_their_q, glink_their_q_size, r + 4);
@@ -1186,7 +1191,14 @@ static void annibale_adsp_boot_thread(void *arg __unused, wait_result_t w __unus
 		glink_poll_rx();
 		adsp_fastrpc_thread_start();
 		annibale_tftp_poll(glink_poll_rx);
-		sleep_ms(annibale_audio_reach_is_active() ? 1 : (glink_gpr_our_cid == 0 ? 5 : 20));
+		uint64_t last_rx = __atomic_load_n(&glink_last_rx_us, __ATOMIC_ACQUIRE);
+		if (last_rx != 0 && (now_us() - last_rx) < 1000000ULL) {
+			sleep_us(250);
+		} else if (annibale_audio_reach_is_active() || annibale_mic_is_active()) {
+			sleep_ms(1);
+		} else {
+			sleep_ms(glink_gpr_our_cid == 0 ? 5 : 20);
+		}
 	}
 }
 
