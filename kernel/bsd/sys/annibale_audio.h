@@ -37,6 +37,13 @@ struct annibale_audio_volume {
 };
 #define ANNIBALE_AUDIO_SET_VOLUME _IOW('r', 1, struct annibale_audio_volume)
 
+struct annibale_audio_ref {
+	uint64_t buf;                   /* user pointer to int16_t stereo L,R frames */
+	uint32_t frames;                /* in: requested frames; out: frames copied */
+	uint32_t pad;
+};
+#define ANNIBALE_AUDIO_READ_REF _IOWR('r', 2, struct annibale_audio_ref)
+
 #ifdef KERNEL
 #include <stdbool.h>
 
@@ -49,6 +56,7 @@ typedef uint32_t (*annibale_audio_sink_t)(const int16_t *frames, uint32_t count)
 void annibale_audio_set_sink(const char *name, annibale_audio_sink_t sink);
 /* The volume iOS has set last (ANNIBALE_AUDIO_SET_VOLUME): false if it has set none; *generation counts the settings. */
 bool annibale_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
+uint32_t annibale_audio_reach_read_ref(int16_t *dst, uint32_t max_frames);
 void annibale_audio_init(void);
 void annibale_virtio_sound_init(void);   /* boot-arg virtio_sound=1: QEMU's virtio sound device */
 void annibale_haptic_init(void);        /* boot-arg hv_haptic=N: annibale's vibration motor, the PMIC's haptics block (bsd/dev/annibale_haptic.c) */

@@ -27,6 +27,7 @@
 #include <sys/annibale_lx.h>
 #include <sys/annibale_net.h>
 #include <sys/annibale_sta.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <vm/memory_types.h>
 #include <vm/vm_kern.h>
@@ -47,6 +48,77 @@ static LCK_GRP_DECLARE(lx_lock_group, "annibale-lx");
 static LCK_MTX_DECLARE(lx_lock, &lx_lock_group);
 static bool leaving;
 
+SYSCTL_DECL(_kern_annibale);
+#define WIFI_LOG_SIZE 32768u
+static char wifi_log_buf[WIFI_LOG_SIZE];
+static uint32_t wifi_log_head;
+static uint32_t wifi_log_len;
+
+static void
+wifi_log_append(const char *s)
+{
+	for (size_t i = 0; s[i] != '\0' && i < 400; i++) {
+		uint32_t pos = os_atomic_inc_orig(&wifi_log_head, relaxed) % WIFI_LOG_SIZE;
+		wifi_log_buf[pos] = s[i];
+		uint32_t cur = os_atomic_load(&wifi_log_len, relaxed);
+		if (cur < WIFI_LOG_SIZE - 1) {
+			os_atomic_store(&wifi_log_len, cur + 1, relaxed);
+		}
+	}
+}
+
+static int
+wifi_log_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	char *tmp = kalloc_data(WIFI_LOG_SIZE, Z_WAITOK | Z_ZERO);
+	if (tmp == NULL) {
+		return ENOMEM;
+	}
+	uint32_t head = os_atomic_load(&wifi_log_head, relaxed);
+	uint32_t len = os_atomic_load(&wifi_log_len, relaxed);
+	if (len >= WIFI_LOG_SIZE) {
+		len = WIFI_LOG_SIZE - 1;
+	}
+	uint32_t start = (head - len) % WIFI_LOG_SIZE;
+	for (uint32_t i = 0; i < len; i++) {
+		char c = wifi_log_buf[(start + i) % WIFI_LOG_SIZE];
+		tmp[i] = (c == '\0') ? ' ' : c;
+	}
+	tmp[len] = '\0';
+	int err = SYSCTL_OUT(req, tmp, len + 1);
+	kfree_data(tmp, WIFI_LOG_SIZE);
+	return err;
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, wifi_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, wifi_log_sysctl, "A", "Recent Wi-Fi lx: log ring buffer");
+
+extern void *mhi_pcie_rddm_copy_va;
+extern uint32_t mhi_pcie_rddm_copy_len;
+static uint32_t rddm_read_off;
+
+SYSCTL_UINT(_kern_annibale, OID_AUTO, rddm_off, CTLFLAG_RW | CTLFLAG_LOCKED, &rddm_read_off, 0, "");
+SYSCTL_UINT(_kern_annibale, OID_AUTO, rddm_len, CTLFLAG_RD | CTLFLAG_LOCKED, &mhi_pcie_rddm_copy_len, 0, "");
+
+static int
+rddm_chunk_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2, struct sysctl_req *req)
+{
+	void *va = mhi_pcie_rddm_copy_va;
+	uint32_t len = mhi_pcie_rddm_copy_len;
+	uint32_t off = rddm_read_off;
+	if (va == NULL || len == 0 || off >= len) {
+		return ENOENT;
+	}
+	uint32_t n = len - off;
+	if (n > 65536u) {
+		n = 65536u;
+	}
+	return SYSCTL_OUT(req, (const uint8_t *)va + off, n);
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, rddm_chunk, CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, rddm_chunk_sysctl, "S", "Peach RDDM dump chunk (64 KiB at rddm_off)");
+
 int
 annibale_wifi_say(const char *format, ...)
 {
@@ -56,8 +128,7 @@ annibale_wifi_say(const char *format, ...)
 	va_start(list, format);
 	vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
-	/* printf lands in the loader's log through console_write; write the line
-	   directly only when printf cannot run */
+	wifi_log_append(line);
 	if (leaving || !ml_get_interrupts_enabled() ||
 	    disable_serial_output || disable_kprintf_output) {
 		loader_log_line(line);
@@ -76,8 +147,7 @@ annibale_wifi_tell(const char *format, ...)
 	va_start(list, format);
 	vsnprintf(line, sizeof(line), format, list);
 	va_end(list);
-	/* printf lands in the loader's log through console_write; write the line
-	   directly only when printf cannot run */
+	wifi_log_append(line);
 	if (leaving || !ml_get_interrupts_enabled() ||
 	    disable_serial_output || disable_kprintf_output) {
 		loader_log_line(line);
@@ -339,6 +409,8 @@ lx_os_rproc_boot(void)
 }
 
 extern char peach_sbl_buf[2048];
+extern char pcie_gpio_diag[256];
+SYSCTL_STRING(_kern_annibale, OID_AUTO, pcie_gpio, CTLFLAG_RD | CTLFLAG_LOCKED, pcie_gpio_diag, 0, "TLMM GPIO 18/19");
 
 int
 lx_os_rproc_reboot(void)
@@ -375,7 +447,7 @@ lx_os_network(__unused unsigned char *name, __unused unsigned *name_length, __un
  * a record of every thread that enters it: so frames are put in a queue here, and one thread of
  * ours takes them to the driver. A queue that is full drops what comes (TCP sends it again).
  */
-#define LX_QUEUE        64
+#define LX_QUEUE        512
 
 struct lx_frame {
 	uint16_t length;
@@ -392,17 +464,24 @@ static void
 lx_queue_runs(__unused void *parameter, __unused wait_result_t result)
 {
 	for (;;) {
-		struct lx_frame *frame;
+		uint64_t out_idx, batch;
 
 		lck_mtx_lock(&lx_queue_lock);
 		while (lx_queue_in == lx_queue_out) {
 			lck_mtx_sleep(&lx_queue_lock, LCK_SLEEP_DEFAULT, (event_t)&lx_queue_in, THREAD_UNINT);
 		}
-		frame = &lx_queue[lx_queue_out % LX_QUEUE];     /* (stays ours until lx_queue_out moves) */
+		out_idx = lx_queue_out;
+		batch = lx_queue_in - out_idx;
+		if (batch > 32) {
+			batch = 32;
+		}
 		lck_mtx_unlock(&lx_queue_lock);
-		lx_transmit(frame->bytes, frame->length);
+		for (uint64_t i = 0; i < batch; i++) {
+			struct lx_frame *frame = &lx_queue[(out_idx + i) % LX_QUEUE];
+			lx_transmit(frame->bytes, frame->length);
+		}
 		lck_mtx_lock(&lx_queue_lock);
-		lx_queue_out++;
+		lx_queue_out += batch;
 		lck_mtx_unlock(&lx_queue_lock);
 	}
 }
@@ -453,6 +532,7 @@ lx_os_net_attach(const unsigned char *address)
 	thread_deallocate(thread);
 	memcpy(lx_link.address, address, sizeof(lx_link.address));
 	lx_link_attached = annibale_net_attach(&lx_link);
+	say("lx: pcie_gpio: %s\n", pcie_gpio_diag);
 	say("lx: %s\n", lx_link_attached ? "the radio is the link behind en0" : "EN0 HAS A LINK ALREADY: the radio's frames go "
 	    "nowhere");
 }
@@ -480,11 +560,29 @@ lx_os_net_link(int up)
 	}
 }
 
+static int rx_batch_opt = -1;
+
 void
 lx_os_net_input(const unsigned char *frame, unsigned long length)
 {
-	if (lx_link_attached && length <= ANNIBALE_NET_FRAME_MAX) {
+	if (!lx_link_attached || length > ANNIBALE_NET_FRAME_MAX) {
+		return;
+	}
+	if (rx_batch_opt < 0) {
+		rx_batch_opt = annibale_wifi_option("wifi_rx_batch") != 0 ? 1 : 0;
+	}
+	if (rx_batch_opt) {
+		annibale_net_input_queue(frame, length);
+	} else {
 		annibale_net_input(frame, length);
+	}
+}
+
+void
+lx_os_net_input_flush(void)
+{
+	if (lx_link_attached && rx_batch_opt > 0) {
+		annibale_net_input_flush();
 	}
 }
 

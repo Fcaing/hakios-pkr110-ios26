@@ -58,18 +58,23 @@ usb_start(void)
 	static const void *cfg = usb_cfg_desc, *ss_cfg = usb_ss_cfg_desc;
 	static const void *strings[5] = { usb_str0, usb_str_mfr, usb_str_prod, usb_str_serial, usb_str_iface };
 	static usb_device_descriptor_set set;
-	void *event;
+	static int start_attempted;
+	void *event, *interface, *rx, *tx;
 
+	if (USB != NULL || start_attempted) {
+		return USB != NULL;
+	}
 	/* Ask the platform to bring the controller up in peripheral mode (as the stock fastboot does). */
 	if (!EFI_ERROR(BS->create_event_ex(0x200 /* EVT_NOTIFY_SIGNAL */, 8 /* TPL_CALLBACK */, usb_dummy_notify, NULL,
 	    &init_guid, &event))) {
 		BS->signal_event(event);
 		BS->close_event(event);
 	}
-	if (EFI_ERROR(BS->locate_protocol(&usb_guid, NULL, (void **)&USB))) {
+	if (EFI_ERROR(BS->locate_protocol(&usb_guid, NULL, &interface))) {
 		print("usb: device protocol not found\n");
 		return 0;
 	}
+	usb_device_protocol *device = interface;
 	set.device_descriptor = usb_dev_desc;
 	set.descriptors = &cfg;
 	set.ss_device_descriptor = usb_ss_dev_desc;
@@ -78,16 +83,20 @@ usb_start(void)
 	set.bos = usb_bos;
 	set.string_count = 5;
 	set.strings = strings;
-	efi_status s = USB->start_ex(&set);
+	start_attempted = 1;
+	efi_status s = device->start_ex(&set);
 	if (EFI_ERROR(s)) {
 		print("usb: start failed %x\n", s);
 		return 0;
 	}
-	if (EFI_ERROR(USB->allocate_transfer_buffer(USB_CHUNK, (void **)&usb_rx_buf)) ||
-	    EFI_ERROR(USB->allocate_transfer_buffer(USB_CHUNK, (void **)&usb_tx_buf))) {
+	if (EFI_ERROR(device->allocate_transfer_buffer(USB_CHUNK, &rx)) ||
+	    EFI_ERROR(device->allocate_transfer_buffer(USB_CHUNK, &tx))) {
 		print("usb: no transfer buffers\n");
 		return 0;
 	}
+	usb_rx_buf = rx;
+	usb_tx_buf = tx;
+	USB = device;
 	print("usb: started\n");
 	return 1;
 }
@@ -1173,7 +1182,13 @@ efi_main(efi_handle image, efi_system_table *st)
 	if (menu_choice == MENU_CHOICE_IOS && have_payload && !pi.usb_mode) {
 		kernel_return_intent = 0;
 		run_kernel(0, 0);
-		if (kernel_return_intent == LOADER_INTENT_RESTART) {
+		if (kernel_return_intent == LOADER_INTENT_BOOTLOADER) {
+			(void)spmi_reboot_lk_prepare();
+			reboot();
+		} else if (kernel_return_intent == LOADER_INTENT_FASTBOOT) {
+			(void)nvram_fastboot_set();
+			reboot();
+		} else if (kernel_return_intent == LOADER_INTENT_RESTART) {
 			reboot();
 		} else if (kernel_return_intent == LOADER_INTENT_POWEROFF) {
 			int64_t status;

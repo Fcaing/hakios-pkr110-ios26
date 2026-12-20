@@ -891,19 +891,17 @@ int ath12k_wmi_vdev_create(struct ath12k *ar, u8 *macaddr,
 	txrx_streams->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_VDEV_TXRX_STREAMS,
 							  len);
 	txrx_streams->band = cpu_to_le32(WMI_TPC_CHAINMASK_CONFIG_BAND_2G);
-	txrx_streams->supported_tx_streams =
-				cpu_to_le32(args->chains[NL80211_BAND_2GHZ].tx);
-	txrx_streams->supported_rx_streams =
-				cpu_to_le32(args->chains[NL80211_BAND_2GHZ].rx);
-
-	txrx_streams++;
-	txrx_streams->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_VDEV_TXRX_STREAMS,
-							  len);
-	txrx_streams->band = cpu_to_le32(WMI_TPC_CHAINMASK_CONFIG_BAND_5G);
-	txrx_streams->supported_tx_streams =
-				cpu_to_le32(args->chains[NL80211_BAND_5GHZ].tx);
-	txrx_streams->supported_rx_streams =
-				cpu_to_le32(args->chains[NL80211_BAND_5GHZ].rx);
+	{
+		extern unsigned lx_os_option(const char *name);
+		bool s1 = (lx_os_option("wifi_peach5g") & 0x20) != 0;
+		txrx_streams->supported_tx_streams = cpu_to_le32(s1 ? 1u : args->chains[NL80211_BAND_2GHZ].tx);
+		txrx_streams->supported_rx_streams = cpu_to_le32(s1 ? 1u : args->chains[NL80211_BAND_2GHZ].rx);
+		txrx_streams++;
+		txrx_streams->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_VDEV_TXRX_STREAMS, len);
+		txrx_streams->band = cpu_to_le32(WMI_TPC_CHAINMASK_CONFIG_BAND_5G);
+		txrx_streams->supported_tx_streams = cpu_to_le32(s1 ? 1u : args->chains[NL80211_BAND_5GHZ].tx);
+		txrx_streams->supported_rx_streams = cpu_to_le32(s1 ? 1u : args->chains[NL80211_BAND_5GHZ].rx);
+	}
 
 	ptr += WMI_NUM_SUPPORTED_BAND_MAX * sizeof(*txrx_streams);
 
@@ -962,6 +960,98 @@ int ath12k_wmi_vdev_delete(struct ath12k *ar, u8 vdev_id)
 	return ret;
 }
 
+
+#define HAKIOS_REOQ3_MAX 24
+static struct {
+	bool used;
+	struct ath12k *ar;
+	int vdev_id;
+	u8 addr[ETH_ALEN];
+	dma_addr_t paddr;
+	u8 tid, valid;
+	u32 win;
+} hakios_reoq3[HAKIOS_REOQ3_MAX];
+static unsigned long long hakios_reoq3_started_map;
+
+static bool hakios_reoq3_on(void)
+{
+	extern unsigned lx_os_option(const char *name);
+	unsigned r = lx_os_option("wifi_reoq");
+	return r == 0 || r == 3;
+}
+
+static bool hakios_reoq3_started(int vdev_id)
+{
+	return vdev_id >= 0 && vdev_id < 64 && ((hakios_reoq3_started_map >> vdev_id) & 1);
+}
+
+static bool hakios_reoq3_hold(struct ath12k *ar, int vdev_id, const u8 *addr, dma_addr_t paddr, u8 tid, u8 valid, u32 win)
+{
+	int i;
+	if (!hakios_reoq3_on() || hakios_reoq3_started(vdev_id))
+		return false;
+	for (i = 0; i < HAKIOS_REOQ3_MAX; i++) {
+		if (hakios_reoq3[i].used && hakios_reoq3[i].vdev_id == vdev_id && hakios_reoq3[i].tid == tid &&
+		    ether_addr_equal(hakios_reoq3[i].addr, addr))
+			break;
+	}
+	if (i == HAKIOS_REOQ3_MAX) {
+		for (i = 0; i < HAKIOS_REOQ3_MAX && hakios_reoq3[i].used; i++)
+			;
+	}
+	if (i == HAKIOS_REOQ3_MAX)
+		return false;
+	hakios_reoq3[i].used = true;
+	hakios_reoq3[i].ar = ar;
+	hakios_reoq3[i].vdev_id = vdev_id;
+	ether_addr_copy(hakios_reoq3[i].addr, addr);
+	hakios_reoq3[i].paddr = paddr;
+	hakios_reoq3[i].tid = tid;
+	hakios_reoq3[i].valid = valid;
+	hakios_reoq3[i].win = win;
+	return true;
+}
+
+static void hakios_reoq3_started_now(struct ath12k *ar, int vdev_id)
+{
+	static const u8 first[2] = { 16, 0 };
+	int i, k, sent = 0;
+	if (!hakios_reoq3_on() || vdev_id < 0 || vdev_id >= 64)
+		return;
+	hakios_reoq3_started_map |= 1ULL << vdev_id;
+	for (k = 0; k < 3; k++) {
+		for (i = 0; i < HAKIOS_REOQ3_MAX; i++) {
+			if (!hakios_reoq3[i].used || hakios_reoq3[i].vdev_id != vdev_id)
+				continue;
+			if (k < 2 && hakios_reoq3[i].tid != first[k])
+				continue;
+			hakios_reoq3[i].used = false;
+			ath12k_wmi_peer_rx_reorder_queue_setup(hakios_reoq3[i].ar, vdev_id, hakios_reoq3[i].addr,
+							       hakios_reoq3[i].paddr, hakios_reoq3[i].tid,
+							       hakios_reoq3[i].valid, hakios_reoq3[i].win);
+			sent++;
+		}
+	}
+	ath12k_info(ar->ab, "reoq3: vdev %d started, flushed %d held queue(s) as 0x6026\n", vdev_id, sent);
+}
+
+void ath12k_wmi_reoq3_vdev_started(struct ath12k *ar, int vdev_id)
+{
+	hakios_reoq3_started_now(ar, vdev_id);
+}
+
+static void hakios_reoq3_drop(int vdev_id, const u8 *addr, bool stopped)
+{
+	int i;
+	if (stopped && vdev_id >= 0 && vdev_id < 64)
+		hakios_reoq3_started_map &= ~(1ULL << vdev_id);
+	for (i = 0; i < HAKIOS_REOQ3_MAX; i++) {
+		if (hakios_reoq3[i].used && hakios_reoq3[i].vdev_id == vdev_id &&
+		    (addr == NULL || ether_addr_equal(hakios_reoq3[i].addr, addr)))
+			hakios_reoq3[i].used = false;
+	}
+}
+
 int ath12k_wmi_vdev_stop(struct ath12k *ar, u8 vdev_id)
 {
 	struct ath12k_wmi_pdev *wmi = ar->wmi;
@@ -981,6 +1071,7 @@ int ath12k_wmi_vdev_stop(struct ath12k *ar, u8 vdev_id)
 
 	ath12k_dbg(ar->ab, ATH12K_DBG_WMI, "WMI vdev stop id 0x%x\n", vdev_id);
 
+	hakios_reoq3_drop(vdev_id, NULL, true);
 	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_VDEV_STOP_CMDID);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to submit WMI_VDEV_STOP cmd\n");
@@ -1036,7 +1127,8 @@ static void ath12k_wmi_put_wmi_channel(struct ath12k_wmi_channel_params *chan,
 		chan->band_center_freq2 = cpu_to_le32(center_freq1);
 
 	} else if (arg->mode == MODE_11BE_EHT160 ||
-		   arg->mode == MODE_11AX_HE160) {
+		   arg->mode == MODE_11AX_HE160 ||
+		   arg->mode == MODE_11AC_VHT160) {
 		if (arg->freq > center_freq1)
 			chan->band_center_freq1 = cpu_to_le32(center_freq1 + 40);
 		else
@@ -1339,6 +1431,7 @@ int ath12k_wmi_send_peer_delete_cmd(struct ath12k *ar,
 		   "WMI peer delete vdev_id %d peer_addr %pM\n",
 		   vdev_id,  peer_addr);
 
+	hakios_reoq3_drop(vdev_id, peer_addr, false);
 	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_PEER_DELETE_CMDID);
 	if (ret) {
 		ath12k_warn(ar->ab, "failed to send WMI_PEER_DELETE cmd\n");
@@ -1466,6 +1559,42 @@ int ath12k_wmi_peer_rx_reorder_queue_setup(struct ath12k *ar,
 	struct sk_buff *skb;
 	int ret;
 
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned reoq_mode = lx_os_option("wifi_reoq");
+		if (reoq_mode == 0 && ar->ab->hw_rev == ATH12K_HW_QCC2072_HW10)
+			reoq_mode = 3;
+		if (reoq_mode == 3 && hakios_reoq3_hold(ar, vdev_id, addr, paddr, tid, ba_window_size_valid, ba_window_size))
+			return 0;
+		if (reoq_mode != 99 && (reoq_mode == 1 || reoq_mode == 3 || (reoq_mode == 2 && ba_window_size_valid && ba_window_size > 1))) {
+			__le32 *w;
+			skb = ath12k_wmi_alloc_skb(ar->wmi->wmi_ab, 48);
+			if (!skb)
+				return -ENOMEM;
+			w = (__le32 *)skb->data;
+			memset(w, 0, 48);
+			w[0] = cpu_to_le32(0x04c5000c);
+			w[1] = cpu_to_le32(vdev_id);
+			ether_addr_copy((u8 *)&w[2], addr);
+			w[4] = cpu_to_le32(0x0012001c);
+			w[5] = cpu_to_le32(0x04c60018);
+			w[6] = cpu_to_le32(tid);
+			w[7] = cpu_to_le32(lower_32_bits(paddr));
+			w[8] = cpu_to_le32(upper_32_bits(paddr));
+			w[9] = cpu_to_le32(tid);
+			w[10] = cpu_to_le32(ba_window_size_valid);
+			w[11] = cpu_to_le32(ba_window_size);
+			ath12k_info(ar->ab, "wmi rx reorder queue setup (0x6026) vdev_id %d tid %d window %u\n",
+				    vdev_id, tid, ba_window_size);
+			ret = ath12k_wmi_cmd_send(ar->wmi, skb, 0x6026);
+			if (ret) {
+				ath12k_warn(ar->ab, "failed to send reorder queue setup (0x6026)\n");
+				dev_kfree_skb(skb);
+			}
+			return ret;
+		}
+	}
+
 	skb = ath12k_wmi_alloc_skb(ar->wmi->wmi_ab, sizeof(*cmd));
 	if (!skb)
 		return -ENOMEM;
@@ -1563,6 +1692,28 @@ int ath12k_wmi_pdev_set_param(struct ath12k *ar, u32 param_id,
 		dev_kfree_skb(skb);
 	}
 
+	return ret;
+}
+
+
+int ath12k_wmi_coex_config(struct ath12k *ar, u32 vdev_id, u32 type, const u32 *args)
+{
+	struct ath12k_wmi_pdev *wmi = ar->wmi;
+	struct sk_buff *skb = ath12k_wmi_alloc_skb(wmi->wmi_ab, 9 * sizeof(__le32));
+	__le32 *cmd;
+	int ret;
+
+	if (!skb)
+		return -ENOMEM;
+	cmd = (__le32 *)skb->data;
+	cmd[0] = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_COEX_CONFIG_CMD, 9 * sizeof(__le32));
+	cmd[1] = cpu_to_le32(vdev_id);
+	cmd[2] = cpu_to_le32(type);
+	for (int i = 0; i < 6; i++)
+		cmd[3 + i] = cpu_to_le32(args[i]);
+	ret = ath12k_wmi_cmd_send(wmi, skb, WMI_COEX_CONFIG_CMDID);
+	if (ret)
+		dev_kfree_skb(skb);
 	return ret;
 }
 
@@ -2626,6 +2777,7 @@ int ath12k_wmi_send_scan_start_cmd(struct ath12k *ar,
 		arg->scan_priority = WMI_SCAN_PRIORITY_MEDIUM;
 	else
 		arg->scan_priority = WMI_SCAN_PRIORITY_LOW;
+	cmd->scan_priority = cpu_to_le32(arg->scan_priority);
 	cmd->notify_scan_events = cpu_to_le32(arg->notify_scan_events);
 
 	ath12k_wmi_copy_scan_event_cntrl_flags(cmd, arg);
@@ -2827,7 +2979,7 @@ int ath12k_wmi_send_scan_chan_list_cmd(struct ath12k *ar,
 		cmd = (struct wmi_scan_chan_list_cmd *)skb->data;
 		cmd->tlv_header = ath12k_wmi_tlv_cmd_hdr(WMI_TAG_SCAN_CHAN_LIST_CMD,
 							 sizeof(*cmd));
-		cmd->pdev_id = cpu_to_le32(arg->pdev_id);
+		{ extern unsigned lx_os_option(const char *name); cmd->pdev_id = cpu_to_le32((lx_os_option("wifi_peach5g") & 0x02) ? 0u : arg->pdev_id); }
 		cmd->num_scan_chans = cpu_to_le32(num_send_chans);
 		if (num_sends)
 			cmd->flags |= cpu_to_le32(WMI_APPEND_TO_EXISTING_CHAN_LIST_FLAG);
@@ -4048,9 +4200,13 @@ ath12k_wmi_copy_resource_config(struct ath12k_base *ab,
 	wmi_cfg->bpf_instruction_size = cpu_to_le32(tg_cfg->bpf_instruction_size);
 	wmi_cfg->max_bssid_rx_filters = cpu_to_le32(tg_cfg->max_bssid_rx_filters);
 	wmi_cfg->use_pdev_id = cpu_to_le32(tg_cfg->use_pdev_id);
-	wmi_cfg->flag1 = cpu_to_le32(tg_cfg->atf_config |
-				     WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64 |
-				     WMI_RSRC_CFG_FLAG1_ACK_RSSI);
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (lx_os_option("wifi_peach5g") & 0x01)
+			wmi_cfg->flag1 = cpu_to_le32(BIT(30) | BIT(10));
+		else
+			wmi_cfg->flag1 = cpu_to_le32(tg_cfg->atf_config | WMI_RSRC_CFG_FLAG1_BSS_CHANNEL_INFO_64 | WMI_RSRC_CFG_FLAG1_ACK_RSSI);
+	}
 	wmi_cfg->peer_map_unmap_version = cpu_to_le32(tg_cfg->peer_map_unmap_version);
 	wmi_cfg->sched_params = cpu_to_le32(tg_cfg->sched_params);
 	wmi_cfg->twt_ap_pdev_count = cpu_to_le32(tg_cfg->twt_ap_pdev_count);
@@ -4064,7 +4220,15 @@ ath12k_wmi_copy_resource_config(struct ath12k_base *ab,
 			cpu_to_le32(1 << WMI_RSRC_CFG_HOST_SVC_FLAG_REO_QREF_SUPPORT_BIT);
 	wmi_cfg->ema_max_vap_cnt = cpu_to_le32(tg_cfg->ema_max_vap_cnt);
 	wmi_cfg->ema_max_profile_period = cpu_to_le32(tg_cfg->ema_max_profile_period);
-	wmi_cfg->flags2 |= cpu_to_le32(WMI_RSRC_CFG_FLAGS2_CALC_NEXT_DTIM_COUNT_SET);
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (lx_os_option("wifi_peach5g") & 0x01) {
+			wmi_cfg->flags2 |= cpu_to_le32(BIT(14));
+			ath12k_info(ab, "peach5g WMI_INIT: flag1=%#x flags2=%#x pmu_ver=%#x\n", le32_to_cpu(wmi_cfg->flag1), le32_to_cpu(wmi_cfg->flags2), le32_to_cpu(wmi_cfg->peer_map_unmap_version));
+		} else {
+			wmi_cfg->flags2 |= cpu_to_le32(WMI_RSRC_CFG_FLAGS2_CALC_NEXT_DTIM_COUNT_SET);
+		}
+	}
 }
 
 static int ath12k_init_cmd_send(struct ath12k_wmi_pdev *wmi,
@@ -4235,6 +4399,47 @@ int ath12k_wmi_wait_for_unified_ready(struct ath12k_base *ab)
 	return 0;
 }
 
+static u32 pkr_default_conc_scan_config_bits;
+static u32 pkr_default_fw_config_bits;
+
+int ath12k_wmi_mac_config42(struct ath12k_base *ab, u32 scan_cfg, u32 fw_cfg);
+
+int ath12k_wmi_disable_async_sbs(struct ath12k_base *ab)
+{
+	extern unsigned lx_os_option(const char *name);
+	unsigned mc = lx_os_option("wifi_maccfg");
+	if (mc == 0 && ab->hw_rev == ATH12K_HW_QCC2072_HW10)
+		mc = 2;
+	u32 scan_cfg = (mc == 2) ? 0u : pkr_default_conc_scan_config_bits;
+	u32 fw_cfg = (mc == 2) ? 0u : (pkr_default_fw_config_bits & ~BIT(26));
+	int ret;
+
+	ret = ath12k_wmi_mac_config42(ab, scan_cfg, fw_cfg);
+	ath12k_info(ab, "WMI mac_config(mc=%u): scan=0x%x fw=0x%x (def scan=0x%x fw=0x%x) ret=%d\n",
+		    mc, scan_cfg, fw_cfg, pkr_default_conc_scan_config_bits, pkr_default_fw_config_bits, ret);
+	return ret;
+}
+
+int ath12k_wmi_mac_config42(struct ath12k_base *ab, u32 scan_cfg, u32 fw_cfg)
+{
+	struct ath12k_wmi_base *wmi_ab = &ab->wmi_ab;
+	struct sk_buff *skb = ath12k_wmi_alloc_skb(wmi_ab, 4 * sizeof(__le32));
+	__le32 *cmd;
+	int ret;
+
+	if (!skb)
+		return -ENOMEM;
+	cmd = (__le32 *)skb->data;
+	cmd[0] = ath12k_wmi_tlv_cmd_hdr(0x204, 4 * sizeof(__le32));
+	cmd[1] = 0;
+	cmd[2] = cpu_to_le32(scan_cfg);
+	cmd[3] = cpu_to_le32(fw_cfg);
+	ret = ath12k_wmi_cmd_send(&wmi_ab->wmi[0], skb, 0x401f);
+	if (ret)
+		dev_kfree_skb(skb);
+	return ret;
+}
+
 int ath12k_wmi_set_hw_mode(struct ath12k_base *ab,
 			   enum wmi_host_hw_mode_config_type mode)
 {
@@ -4310,6 +4515,10 @@ int ath12k_wmi_cmd_init(struct ath12k_base *ab)
 		    arg.hw_mode_id, arg.num_band_to_mac, ab->fw_pdev_count,
 		    arg.band_to_mac[0].pdev_id, arg.band_to_mac[0].start_freq, arg.band_to_mac[0].end_freq,
 		    arg.band_to_mac[1].pdev_id, arg.band_to_mac[1].start_freq, arg.band_to_mac[1].end_freq);
+	for (u32 pi = 0; pi < ab->fw_pdev_count; pi++)
+		ath12k_info(ab, "WMI fw_pdev[%u]: pdev_id=%u phy_id=%u bands=%#x\n",
+			    pi, ab->fw_pdev[pi].pdev_id, ab->fw_pdev[pi].phy_id,
+			    ab->fw_pdev[pi].supported_bands);
 
 	dp->peer_metadata_ver = arg.res_cfg.peer_metadata_ver;
 
@@ -4613,6 +4822,10 @@ static int ath12k_wmi_hw_mode_caps(struct ath12k_base *soc,
 	for (i = 0 ; i < svc_rdy_ext->n_hw_mode_caps; i++) {
 		hw_mode_caps = &svc_rdy_ext->hw_mode_caps[i];
 		mode = le32_to_cpu(hw_mode_caps->hw_mode_id);
+		ath12k_info(soc, "WMI hw_mode[%u]: id=%u phy_map=%#x cfg_type=%u\n",
+			    i, mode,
+			    le32_to_cpu(hw_mode_caps->phy_id_map),
+			    le32_to_cpu(hw_mode_caps->hw_mode_config_type));
 
 		if (mode >= WMI_HOST_HW_MODE_MAX)
 			continue;
@@ -4627,8 +4840,9 @@ static int ath12k_wmi_hw_mode_caps(struct ath12k_base *soc,
 
 	svc_ext_info->num_hw_modes = svc_rdy_ext->n_hw_mode_caps;
 
-	ath12k_dbg(soc, ATH12K_DBG_WMI, "num hw modes %u preferred_hw_mode %d\n",
-		   svc_ext_info->num_hw_modes, soc->wmi_ab.preferred_hw_mode);
+	ath12k_info(soc, "WMI hw_modes=%u preferred=%d default_dbs=%u\n",
+		    svc_ext_info->num_hw_modes, soc->wmi_ab.preferred_hw_mode,
+		    soc->target_caps.default_dbs_hw_mode_index);
 
 	if (soc->wmi_ab.preferred_hw_mode == WMI_HOST_HW_MODE_MAX)
 		return -EINVAL;
@@ -4934,6 +5148,10 @@ static int ath12k_wmi_svc_rdy_ext_parse(struct ath12k_base *ab,
 			ath12k_warn(ab, "unable to extract ext params\n");
 			return ret;
 		}
+		pkr_default_conc_scan_config_bits = svc_rdy_ext->arg.default_conc_scan_config_bits;
+		pkr_default_fw_config_bits = svc_rdy_ext->arg.default_fw_config_bits;
+		ath12k_info(ab, "WMI svc_rdy_ext: conc_scan=0x%x fw_cfg=0x%x\n",
+			    pkr_default_conc_scan_config_bits, pkr_default_fw_config_bits);
 		break;
 
 	case WMI_TAG_SOC_MAC_PHY_HW_MODE_CAPS:

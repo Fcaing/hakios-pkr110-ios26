@@ -473,6 +473,14 @@ adreno8_memory_reset_for_recovery(void)
 		return false;
 	}
 	adreno8_memory_failed = false;
+	for (unsigned i = 0; i < adreno8_memory_count; i++) {
+		struct adreno8_memory_entry *entry = &adreno8_memory_entries[i];
+		if (entry->from_hfi && entry->complete && !entry->secure &&
+		    entry->buffer.memory != 0 && entry->buffer.size != 0) {
+			memset((void *)entry->buffer.memory, 0, entry->buffer.size);
+			(void)adreno8_memory_publish(&entry->buffer, 0, entry->buffer.size);
+		}
+	}
 	return true;
 }
 

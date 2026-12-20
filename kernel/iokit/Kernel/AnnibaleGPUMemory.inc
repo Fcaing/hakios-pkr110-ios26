@@ -59,8 +59,14 @@ gpuGarbageFlush(struct gpu_garbage * garbage)
 static bool
 gpuReleaseMapping(uint64_t address, uint64_t size)
 {
+	if (!gGPUReported && !annibale_gpu_ready()) {
+		(void) gpuTryRecoverLocked("faulted on unmap");
+	}
 	if (gGPUReported || !annibale_gpu_ready() || !annibale_gpu_unmap(address, size)) {
-		gGPUReported = true;
+		if (!gGPUReported) {
+			strlcpy(gGPULastWhy, "unmap failed", sizeof(gGPULastWhy));
+			gGPUReported = true;
+		}
 		return false;
 	}
 	annibale_gpu_address_free(address, size);
@@ -78,7 +84,10 @@ gpuReleaseMapping(uint64_t address, uint64_t size)
 void
 AnnibaleGPUUserClient::freeBuffer(struct gpu_buffer * b, struct gpu_garbage * garbage)
 {
-	uint32_t last = annibale_gpu_ready() ? annibale_gpu_last() : 0;
+	if (!gGPUReported && !annibale_gpu_ready()) {
+		(void) gpuTryRecoverLocked("faulted on freeBuffer");
+	}
+	uint32_t last = (!gGPUReported && annibale_gpu_ready()) ? annibale_gpu_last() : 0;
 	bool busy = gGPUReported || !annibale_gpu_ready() || (last != 0 && !annibale_gpu_done(last));
 
 	if (busy && fLeftCount == GPU_LEFT && !gGPUReported && annibale_gpu_ready()) {
@@ -112,10 +121,13 @@ AnnibaleGPUUserClient::freeBuffer(struct gpu_buffer * b, struct gpu_garbage * ga
 		left->pooled = b->pooled;
 	} else {
 		if (!busy && b->surface == NULL && b->pooled &&
-		    keep(b->memory, b->kernel, b->address, b->size, b->flags, garbage)) {
+		    keep(b->memory, b->address, b->size, b->flags, garbage)) {
 			b->memory = NULL;
 		} else if (busy || !gpuReleaseMapping(b->address, b->size)) {
-			gGPUReported = true;
+			if (!gGPUReported) {
+				strlcpy(gGPULastWhy, busy ? "freeBuffer busy" : "freeBuffer unmap", sizeof(gGPULastWhy));
+				gGPUReported = true;
+			}
 			IOLog("AnnibaleGPU: retaining %llu bytes until reset after unconfirmed completion or unmap\n", b->size);
 			return;
 		}
@@ -150,7 +162,7 @@ AnnibaleGPUUserClient::reap(struct gpu_garbage * garbage, uint32_t budget)
 			continue;
 		}
 		if (left->surface == NULL && left->pooled &&
-		    keep(left->memory, NULL, left->address, left->size, left->flags, garbage)) {
+		    keep(left->memory, left->address, left->size, left->flags, garbage)) {
 			left->memory = NULL;
 		} else if (!gpuReleaseMapping(left->address, left->size)) {
 			i++;
@@ -260,8 +272,11 @@ AnnibaleGPUUserClient::buffer(uint32_t handle)
 {
 	if (handle == 0 || handle > GPU_BUFFERS || fBuffers[handle - 1].memory == NULL) {
 		/* (a program that names a buffer it has given back draws into somebody else's next: worth knowing) */
-		if (handle != 0 && fStrangers++ < 16) {
-			IOLog("AnnibaleGPU: buffer %u is asked for and is not there\n", handle);
+		if (handle != 0) {
+			__atomic_fetch_add(&gGPUStrangersTotal, 1u, __ATOMIC_RELAXED);
+			if (fStrangers++ < 16) {
+				IOLog("AnnibaleGPU: buffer %u is asked for and is not there\n", handle);
+			}
 		}
 		return NULL;
 	}
@@ -375,6 +390,26 @@ AnnibaleGPUUserClient::gemInfo(struct msm_gem_info * request)
 
 /* Every started client, so that a reclaim reaches what the others hold. With the lock held. */
 static AnnibaleGPUUserClient * gGPUClients[GPU_CLIENTS];
+
+void
+AnnibaleGPUUserClient::diagSummary(uint32_t * clients, uint32_t * bufs, uint64_t * bufBytes, uint64_t * keptBytes)
+{
+	uint32_t nc = 0, nb = 0;
+	uint64_t bb = 0, kb = 0;
+	for (uint32_t i = 0; i < GPU_CLIENTS; i++) {
+		AnnibaleGPUUserClient * c = gGPUClients[i];
+		if (c != NULL) {
+			nc++;
+			nb += c->fBufferCount;
+			bb += c->fBufferBytes;
+			kb += c->fKeptBytes;
+		}
+	}
+	*clients = nc;
+	*bufs = nb;
+	*bufBytes = bb;
+	*keptBytes = kb;
+}
 
 /* With the lock held: into the list of clients, or out of it. */
 void
@@ -535,23 +570,28 @@ AnnibaleGPUUserClient::newBuffer(IOMemoryDescriptor * memory, uint64_t from, uin
 		return NULL;
 	}
 	b->address = address;
-	/* one entry for each 4 KB, one lookup for each physically contiguous run of them */
-	addr64_t phys = 0;
-	IOByteCount length = 0;
+	/* Map each physically contiguous segment in a single leaf-chunked range call. */
+	bool ro = (flags & MSM_BO_GPU_READONLY) != 0;
+	for (uint64_t offset = 0; offset < size && mapped; ) {
+		IOByteCount segLen = 0;
+		addr64_t phys = memory->getPhysicalSegment(from + offset, &segLen, kIOMemoryMapperNone);
+		uint64_t span = (uint64_t)(segLen & ~(IOByteCount)4095);
 
-	for (uint64_t offset = 0; offset < size && mapped; offset += 4096, phys += 4096, length -= 4096) {
-		if (length < 4096) {
-			phys = memory->getPhysicalSegment(from + offset, &length, kIOMemoryMapperNone);
-			mapped = phys != 0 && (phys & 4095) == 0 && length >= 4096;
+		if (phys == 0 || (phys & 4095) != 0 || span < 4096) {
+			mapped = false;
+			break;
 		}
-		mapped = mapped && annibale_gpu_map(b->address + offset, phys, flags & MSM_BO_GPU_READONLY);
+		if (span > size - offset) {
+			span = size - offset;
+		}
+		mapped = annibale_gpu_map_range(b->address + offset, phys, span, ro);
+		offset += span;
 	}
 	mapped = annibale_gpu_mapped() && mapped;
 	if (!mapped) {
 		if (!gpuReleaseMapping(b->address, size)) {
 			/* The caller releases its reference on failure; this record retains the backing pages. */
 			memory->retain();
-			b->kernel = NULL;
 			b->surface = NULL;
 			b->size = size;
 			b->flags = flags;
@@ -599,7 +639,7 @@ AnnibaleGPUUserClient::dropKept(struct gpu_kept * k, struct gpu_garbage * garbag
 }
 
 #define GPU_KEPT_BYTES          (256ull << 20)
-#define GPU_KEPT_SECONDS        120             /* a buffer not asked for again in so long is let go */
+#define GPU_KEPT_SECONDS        30             /* a buffer not asked for again in so long is let go */
 #define GPU_BUCKET_TO           (256u << 10)    /* smaller sizes are made in power-of-two buckets, this one and up exact */
 
 /* The size classes of GPU_KEPT_SMALL/MEDIUM/LARGE/HUGE_TARGET and of the statistics' size counters. */
@@ -612,15 +652,14 @@ static const uint32_t gGPUKeptTarget[4] = {
 	GPU_KEPT_SMALL_TARGET, GPU_KEPT_MEDIUM_TARGET, GPU_KEPT_LARGE_TARGET, GPU_KEPT_HUGE_TARGET
 };
 
-/* With the lock held, the GPU done with the buffer: kept if it is worth it. */
+/* With the lock held, the GPU done with the buffer: kept if it is worth it (only memory gemNew() made). */
 bool
-AnnibaleGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags,
+AnnibaleGPUUserClient::keep(IOMemoryDescriptor * memory, uint64_t address, uint64_t size, uint32_t flags,
     struct gpu_garbage * garbage)
 {
 	struct gpu_kept * place = NULL;
 
-	if (gGPUKeep == 0 || size > GPU_KEPT_BYTES / 4 || memory == NULL ||
-	    (kernel == NULL && OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL)) {
+	if (gGPUKeep == 0 || size > GPU_KEPT_BYTES / 4 || OSDynamicCast(IOBufferMemoryDescriptor, memory) == NULL) {
 		return false;
 	}
 	for (uint32_t evicts = 0;; evicts++) {
@@ -686,7 +725,6 @@ AnnibaleGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint6
 		gGPUStat.evict_bytecap += place != NULL;
 	}
 	place->memory = memory;
-	place->kernel = kernel != NULL ? kernel : (uint8_t *) OSDynamicCast(IOBufferMemoryDescriptor, memory)->getBytesNoCopy();
 	place->address = address;
 	place->size = size;
 	place->flags = flags;
@@ -695,9 +733,40 @@ AnnibaleGPUUserClient::keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint6
 	return true;
 }
 
+/*
+ * `size` bytes of a wired buffer out of the processors' caches to memory, where a GPU that does not
+ * snoop reads them; zeroed first if asked. The kernel keeps no mapping of a buffer gemNew() makes,
+ * so the pages are reached through the physical aperture (K90 218e938).
+ */
+static void
+gpuPagesToMemory(IOMemoryDescriptor * memory, uint64_t size, bool zero)
+{
+	for (uint64_t offset = 0; offset < size;) {
+		IOByteCount length = 0;
+		addr64_t phys = memory->getPhysicalSegment(offset, &length, kIOMemoryMapperNone);
+
+		if (phys == 0 || length == 0) {
+			return;
+		}
+		length = length < size - offset ? length : size - offset;
+		if (zero) {
+			bzero_phys(phys, (vm_size_t) length);
+		}
+		for (uint64_t done = 0; done < length;) {
+			vm_size_t run = (vm_size_t) (length - done);
+			vm_map_address_t at = phystokv_range(phys + done, &run);
+
+			annibale_gpu_to_memory((void *) at, run);
+			done += run;
+		}
+		offset += length;
+	}
+}
+
 IOReturn
 AnnibaleGPUUserClient::gemNew(struct msm_gem_new * request, uint64_t * iova, struct gpu_io_stat * io)
 {
+	static bool saidOwner;
 	uint64_t size = round_page_64(request->size), began = mach_absolute_time();
 	struct gpu_buffer * b;
 	IOBufferMemoryDescriptor * memory;
@@ -778,7 +847,6 @@ AnnibaleGPUUserClient::gemNew(struct msm_gem_new * request, uint64_t * iova, str
 		if (fBuffers[h].memory == NULL) {
 			b = &fBuffers[h];
 			bzero(b, sizeof(*b));
-			b->kernel = found->kernel;
 			b->address = found->address;
 			b->size = found->size;
 			b->flags = found->flags;
@@ -794,36 +862,55 @@ AnnibaleGPUUserClient::gemNew(struct msm_gem_new * request, uint64_t * iova, str
 			fKeptBytes -= found->size;
 			gGPUStat.given_again++;
 			gGPUStat.hit_by_size[b->size < (64u << 10) ? 0 : b->size < (1u << 20) ? 1 : b->size < (8u << 20) ? 2 : 3]++;
+			uint64_t zeroSize = b->size;
+			IOMemoryDescriptor * zeroMem = b->memory;
+			if (gGPUKeep == 2) {
+				zeroMem->retain();
+			}
 			ioUnlock(io, acq);
 			gpuGarbageFlush(&garbage);
 			if (gGPUKeep == 2) {
-				bzero(b->kernel, (size_t) b->size);
+				gpuPagesToMemory(zeroMem, zeroSize, true);
+				zeroMem->release();
 			}
 			return kIOReturnSuccess;
 		}
 	}
 	ioUnlock(io, acq);
 	gpuGarbageFlush(&garbage);
-	/* (the memory comes zeroed, and making it write-combined pushes the zeroes out of the cache) */
-	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
-	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
-	if (memory == NULL) {
-		IOLog("AnnibaleGPU: no memory for a buffer of %llu bytes (%u buffers, %llu MB with this client)\n", size, fBufferCount,
-		    fBufferBytes >> 20);
+	/* K90 218e938: allocate unmapped TASK_NULL graphics-ledger BO instead of exhausting kernel_task KVA. */
+	memory = IOBufferMemoryDescriptor::inTaskWithOptions(TASK_NULL, kIODirectionInOut | kIOMemoryPageable |
+	    kIOMemoryPurgeable | (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
+	IOReturn wired = memory != NULL ? kIOReturnSuccess : kIOReturnNoMemory, owned = kIOReturnSuccess;
+
+	if (memory != NULL) {
+		owned = memory->setOwnership(fTask, kIOMemoryLedgerTagGraphics, VM_LEDGER_FLAG_FROM_KERNEL);
+		wired = memory->prepare();
+	}
+	if (owned != kIOReturnSuccess && !saidOwner) {
+		saidOwner = true;
+		IOLog("AnnibaleGPU: a buffer stays its maker's purgeable memory, not its graphics memory: %#x\n", owned);
+	}
+	if (wired != kIOReturnSuccess) {
+		IOLog("AnnibaleGPU: no memory for a buffer of %llu bytes (%#x; %u buffers, %llu MB with this client)\n", size, wired,
+		    fBufferCount, fBufferBytes >> 20);
+		OSSafeReleaseNULL(memory);
 		return kIOReturnNoMemory;
 	}
-	if (gGPUCached && !gGPUCoherent) {
-		annibale_gpu_to_memory(memory->getBytesNoCopy(), size);
+	if (!gGPUCoherent) {
+		gpuPagesToMemory(memory, size, false);
 	}
 	uint64_t allocated = mach_absolute_time();
 
 	acq = ioLock(io, kMsmGemNew);
 	gGPUStat.locking += mach_absolute_time() - allocated;
-	IOReturn error = kIOReturnNoMemory;
+	IOReturn error = kIOReturnNotReady;
 
-	b = newBuffer(memory, 0, size, request->flags, &request->handle, &error, &garbage);
+	if (!gGPUReported && annibale_gpu_ready()) {
+		error = kIOReturnNoMemory;
+		b = newBuffer(memory, 0, size, request->flags, &request->handle, &error, &garbage);
+	}
 	if (b != NULL) {
-		b->kernel = (uint8_t *) memory->getBytesNoCopy();
 		b->pooled = true;
 		if (iova) *iova = b->address;
 		gGPUStat.made++;
@@ -911,7 +998,6 @@ AnnibaleGPUUserClient::surfaceBuffer(struct annibale_surface * request, struct g
 		memory->release();
 		MiniIOSurfaceDrop(s);
 	} else if ((b = newBuffer(pixelsMemory, pixelsOffset, size, 0, &request->handle, &error, &garbage)) != NULL) {
-		b->kernel = s->kpixels;
 		b->surface = s;
 		b->pooled = false;
 		gGPUStat.surfaces++;
@@ -963,11 +1049,17 @@ AnnibaleGPUUserClient::memoryBuffer(struct annibale_memory * request, struct gpu
 	if (request->size == 0 || request->size > GPU_BUFFER_MAX || ((request->address | request->size) & 4095) != 0) {
 		return kIOReturnBadArgument;
 	}
-	memory = IOMemoryDescriptor::withAddressRange(request->address, request->size, kIODirectionInOut, fTask);
+	bool readonly = (request->flags & MSM_BO_GPU_READONLY) != 0;
+	if (readonly) {
+		flags = MSM_BO_GPU_READONLY;
+	}
+	memory = IOMemoryDescriptor::withAddressRange(request->address, request->size,
+	    readonly ? kIODirectionOut : kIODirectionInOut, fTask);
 	if (memory == NULL) {
 		return kIOReturnNoMemory;
 	}
-	if ((ret = memory->prepare()) == KERN_PROTECTION_FAILURE) {
+	ret = memory->prepare();
+	if (!readonly && ret == KERN_PROTECTION_FAILURE) {
 		memory->release();
 		memory = IOMemoryDescriptor::withAddressRange(request->address, request->size, kIODirectionOut, fTask);
 		if (memory == NULL) {
@@ -990,7 +1082,6 @@ AnnibaleGPUUserClient::memoryBuffer(struct annibale_memory * request, struct gpu
 	if (gGPUReported || !annibale_gpu_ready()) {
 		error = kIOReturnNotReady;
 	} else if ((b = newBuffer(memory, 0, request->size, flags, &request->handle, &error, &garbage)) != NULL) {
-		b->kernel = NULL;
 		b->pooled = false;
 		/* the memory reference is the slot's validity, published last for gemInfo's lock-free read */
 		__atomic_store_n(&b->memory, memory, __ATOMIC_RELEASE);

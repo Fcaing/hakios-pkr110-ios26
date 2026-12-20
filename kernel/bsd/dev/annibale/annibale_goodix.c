@@ -24,6 +24,7 @@
  * drivers/input/touchscreen/goodix_berlin_*, and the phone's own device tree.
  */
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -558,6 +559,17 @@ goodix_poll_next_sleep_us(struct goodix_poll_sched *s, uint64_t looked_us, uint6
 	return (uint32_t)(desired - done_us);
 }
 
+static bool goodix_panel_off;
+
+void
+annibale_goodix_display_power(bool on)
+{
+	__atomic_store_n(&goodix_panel_off, !on, __ATOMIC_RELEASE);
+	if (on) {
+		thread_wakeup((event_t)&goodix_panel_off);
+	}
+}
+
 static bool
 goodix_any_contact_down(void)
 {
@@ -652,7 +664,17 @@ goodix_thread(__unused void *parameter, __unused wait_result_t result)
 			    gpio_get(PIN_INT) ? "high" : "low", reads ? reading / reads : 0,
 			    sched.active_us, sched.idle_us, report_rate);
 		}
-		sleep_us(goodix_poll_next_sleep_us(&sched, looked, read_at, waiting, goodix_any_contact_down()));
+		uint32_t pause_us = goodix_poll_next_sleep_us(&sched, looked, read_at, waiting, goodix_any_contact_down());
+		if (__atomic_load_n(&goodix_panel_off, __ATOMIC_ACQUIRE) && !sched.in_active) {
+			assert_wait_timeout((event_t)&goodix_panel_off, THREAD_UNINT, 30, NSEC_PER_MSEC);
+			if (!__atomic_load_n(&goodix_panel_off, __ATOMIC_ACQUIRE)) {
+				thread_wakeup((event_t)&goodix_panel_off);
+			}
+			thread_block(THREAD_CONTINUE_NULL);
+			sched.next_deadline_us = 0;
+		} else {
+			sleep_us(pause_us);
+		}
 	}
 }
 

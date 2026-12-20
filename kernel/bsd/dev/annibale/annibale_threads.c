@@ -652,6 +652,7 @@ SYSCTL_PROC(_kern_annibale, OID_AUTO, say, CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG
     NULL, 0, annibale_say_sysctl, "A", "a line for the kernel log, from any process");
 
 extern void halt_all_cpus(boolean_t reboot) __attribute__((noreturn));
+extern void loader_return_for_intent(uint8_t intent) __attribute__((noreturn));
 
 static int
 annibale_halt_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
@@ -661,7 +662,12 @@ annibale_halt_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __un
 	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
 
 	if (error == 0 && changed && value != 0) {
-		annibale_tl("halt requested by pid %d\n", proc_selfpid());
+		annibale_tl("halt requested value=%d by pid %d\n", value, proc_selfpid());
+		if (value == 2) {
+			loader_return_for_intent(3);
+		} else if (value == 3) {
+			loader_return_for_intent(4);
+		}
 		halt_all_cpus(FALSE);
 	}
 	return error;

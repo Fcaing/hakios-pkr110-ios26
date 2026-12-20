@@ -45,6 +45,7 @@
 #include <mach/vm_param.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
+#include <sys/sysctl.h>
 
 #include "MiniIOSurface.h"
 
@@ -68,6 +69,7 @@ void annibale_gpu_space(uint64_t * used, uint32_t * live, uint64_t * largest, un
     uint64_t * lost, uint32_t * refused);
 extern uint32_t gpu_va;                 /* boot-arg gpu_va: 0 as before, 1 describe the addresses, 2 also guard them */
 bool annibale_gpu_map(uint64_t address, uint64_t phys, bool read_only);
+bool annibale_gpu_map_range(uint64_t address, uint64_t phys, uint64_t size, bool read_only);
 bool annibale_gpu_mapped(void);
 bool annibale_gpu_unmap(uint64_t address, uint64_t size);
 void annibale_gpu_to_memory(void * start, uint64_t size);
@@ -90,9 +92,17 @@ uint32_t annibale_gpu_depth_target(int32_t slot, uint32_t depth);
 uint32_t adreno8_context_depth(void);
 void annibale_gpu_worked(uint64_t * microseconds, uint32_t * submissions, uint32_t by[7]);
 void annibale_gpu_speed(uint32_t * mhz, uint32_t * changes);
+void annibale_gpu_speed_idle(void);
+void annibale_gpu_display_power(bool on);
 void annibale_gpu_report(const char * why);
 bool annibale_gpu_recover(void);
+void annibale_gpu_recover_diag(char * buf, size_t len);
+bool adreno8_context_wait_idle(const char * what);
 void annibale_gpu_stop(void);
+
+/* osfmk: physical aperture for kernel access to TASK_NULL graphics-ledger BOs (K90 218e938) */
+vm_map_address_t phystokv_range(uint64_t pa, vm_size_t * max_len);
+void bzero_phys(addr64_t phys_address, vm_size_t length);
 
 bool AnnibaleGPUStart(void);
 void AnnibaleGPUStop(void);
@@ -190,7 +200,7 @@ struct annibale_surface {
 };
 struct annibale_memory {
 	uint64_t address, size;                 /* the caller's, in whole 4 KB pages */
-	uint32_t handle, pad;                   /* back: the buffer */
+	uint32_t handle, flags;                 /* back: the buffer; in/out: MSM_BO_GPU_READONLY or 0 */
 };
 struct annibale_show {
 	uint64_t pixels;
@@ -241,6 +251,7 @@ struct annibale_worked {
 #define GPU_BUFFER_MAX          (256u << 20)
 #define GPU_SUBMIT_CMDS         128
 #define GPU_A830_SUBMIT_CMDS    82
+#define GPU_ADDRESS_END         0x500000000ull  /* ADRENO8_BO_IOVA_END (16 GiB BO window) */
 #define GPU_SUBMIT_BOS          8192
 #define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */
 #define GPU_STALL_MS            30000           /* no submission retired for this long with one waited for: the core has stopped */
@@ -250,6 +261,30 @@ struct annibale_worked {
 
 static IOLock * gGPULock;                       /* around everything that is the GPU's (annibale_gpu_...) */
 static bool gGPUReported;
+static uint32_t gGPURecoverAttempts;
+static uint32_t gGPURecoverSuccesses;
+static uint32_t gGPURecoverFailures;
+static uint32_t gGPUStrangersTotal;
+static char gGPULastWhy[48] = "none";
+
+/* Called with gGPULock held. Attempts GPU recovery before permanently latching gGPUReported. */
+static bool
+gpuTryRecoverLocked(const char * why)
+{
+	if (gGPUReported) {
+		return false;
+	}
+	strlcpy(gGPULastWhy, why != NULL ? why : "unknown", sizeof(gGPULastWhy));
+	gGPURecoverAttempts++;
+	annibale_gpu_report(gGPULastWhy);
+	if (annibale_gpu_recover()) {
+		gGPURecoverSuccesses++;
+		return true;
+	}
+	gGPURecoverFailures++;
+	gGPUReported = true;
+	return false;
+}
 static bool gGPUCached;                         /* boot-arg gpu_cached=1 */
 static bool gGPUCoherent;                       /* boot-arg gpu_coherent=1: the GPU snoops the caches (adreno8.c) */
 static bool gGPUSaidSetIova;                    /* MSM_INFO_SET_IOVA has been refused out loud once */
@@ -373,7 +408,7 @@ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
 		done = !gGPUReported && (fence == 0 || (annibale_gpu_ready() && gpuWait(fence, milliseconds)));
 		if (done && fence != 0 && surface->cpuSyncedFence != fence) {
 			surface->cpuSyncedFence = fence;
-			syncCache = !gGPUCoherent && surface->client == NULL && surface->kbase != NULL &&
+			syncCache = !gGPUCoherent && surface->client == NULL && surface->splashSlot < 0 && surface->kbase != NULL &&
 			    surface->info.allocSize != 0;
 		}
 		IOLockUnlock(gGPULock);
@@ -385,16 +420,34 @@ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
 	return done;
 }
 
+/* The processor governor's tick (annibale_cpufreq.c): lower an idle GPU's speed vote, never waiting for the lock. */
+extern "C" void
+AnnibaleGPUIdleSpeed(void)
+{
+	if (gGPULock == NULL || !annibale_gpu_accepting() || !IOLockTryLock(gGPULock)) {
+		return;
+	}
+	if (!gGPUReported) {
+		annibale_gpu_speed_idle();
+	}
+	IOLockUnlock(gGPULock);
+}
+
+extern "C" void
+AnnibaleGPUDisplayPower(bool on)
+{
+	annibale_gpu_display_power(on);
+}
+
 bool
 MiniIOSurfaceGPUStopped(void)
 {
-	bool stopped = !annibale_gpu_ready();
-
-	if (gGPULock != NULL) {
-		IOLockLock(gGPULock);
-		stopped = stopped || gGPUReported;
-		IOLockUnlock(gGPULock);
+	if (gGPULock == NULL) {
+		return !annibale_gpu_accepting();
 	}
+	IOLockLock(gGPULock);
+	bool stopped = gGPUReported || !annibale_gpu_ready();
+	IOLockUnlock(gGPULock);
 	return stopped;
 }
 
@@ -665,6 +718,16 @@ public:
 
 OSDefineMetaClassAndStructors(AnnibaleGPU, IOGPU);
 
+class RedwoodGPU : public IOService
+{
+	OSDeclareDefaultStructors(RedwoodGPU);
+
+public:
+	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
+};
+
+OSDefineMetaClassAndStructors(RedwoodGPU, IOService);
+
 bool
 AnnibaleGPU::start(IOService * provider)
 {
@@ -677,7 +740,20 @@ AnnibaleGPU::start(IOService * provider)
 	return (getState() & (kIOServiceRegisteredState | kIOServiceInactiveState)) == kIOServiceRegisteredState;
 }
 
+bool
+RedwoodGPU::start(IOService * provider)
+{
+	if (!IOService::start(provider)) {
+		return false;
+	}
+	if (!setProperty(kIOUserClientClassKey, "AnnibaleGPUUserClient")) return false;
+	setName("RedwoodGPU");
+	registerService(kIOServiceSynchronous);
+	return (getState() & (kIOServiceRegisteredState | kIOServiceInactiveState)) == kIOServiceRegisteredState;
+}
+
 static AnnibaleGPU * gGPUService;
+static RedwoodGPU * gRedwoodGPUService;
 
 bool
 AnnibaleGPUStart(void)
@@ -722,6 +798,19 @@ AnnibaleGPUStart(void)
 		return false;
 	}
 	gGPUService = gpu; /* Keep the actual registered service for repeated start checks. */
+	if (gRedwoodGPUService == NULL) {
+		RedwoodGPU * rw = OSTypeAlloc(RedwoodGPU);
+		if (rw != NULL && rw->init() && rw->attach(provider)) {
+			if (rw->start(provider)) {
+				gRedwoodGPUService = rw;
+			} else {
+				rw->detach(provider);
+				rw->release();
+			}
+		} else {
+			OSSafeReleaseNULL(rw);
+		}
+	}
 	return true;
 }
 
@@ -739,7 +828,6 @@ AnnibaleGPUStop(void)
 
 struct gpu_buffer {
 	IOMemoryDescriptor *            memory;         /* NULL: this handle is free */
-	uint8_t *                       kernel;         /* where it is in the kernel */
 	MiniIOSurface *                 surface;        /* whose memory it is, when not its own */
 	uint64_t                        address;        /* the GPU's for it */
 	uint64_t                        size;
@@ -788,7 +876,6 @@ struct gpu_garbage;
  */
 struct gpu_kept {
 	IOMemoryDescriptor *            memory;         /* NULL: this place is free */
-	uint8_t *                       kernel;
 	uint64_t                        address, size, since;
 	uint32_t                        flags;
 };
@@ -799,7 +886,7 @@ struct gpu_queue {
 #define GPU_KEPT_SMALL_TARGET   320             /* soft share when full: sizes under 64 KB are most gemNew requests */
 #define GPU_KEPT_MEDIUM_TARGET  128             /* 64 KB to 1 MB */
 #define GPU_KEPT_LARGE_TARGET   48              /* 1 MB to 8 MB */
-#define GPU_KEPT_HUGE_TARGET    16              /* 8 MB and up: few requests, but costly to make again */
+#define GPU_KEPT_HUGE_TARGET    24              /* 8 MB and up: keep full swapchain + render targets */
 #define GPU_KEPT                (GPU_KEPT_SMALL_TARGET + GPU_KEPT_MEDIUM_TARGET + GPU_KEPT_LARGE_TARGET + GPU_KEPT_HUGE_TARGET)
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 
@@ -830,7 +917,7 @@ class AnnibaleGPUUserClient : public IOUserClient
 	uint64_t reclaimSpace(uint64_t size, uint32_t * refusal, struct gpu_garbage * garbage);
 	void enlist(bool in);
 	void freeBuffer(struct gpu_buffer * b, struct gpu_garbage * garbage = NULL);
-	bool keep(IOMemoryDescriptor * memory, uint8_t * kernel, uint64_t address, uint64_t size, uint32_t flags, struct gpu_garbage * garbage = NULL);
+	bool keep(IOMemoryDescriptor * memory, uint64_t address, uint64_t size, uint32_t flags, struct gpu_garbage * garbage = NULL);
 	bool dropKept(struct gpu_kept * k, struct gpu_garbage * garbage = NULL);
 	void reap(struct gpu_garbage * garbage = NULL, uint32_t budget = 0);
 	IOReturn gemClose(uint32_t handle);
@@ -847,6 +934,7 @@ class AnnibaleGPUUserClient : public IOUserClient
 	IOReturn iogpuControlMethod(uint32_t selector, IOExternalMethodArguments * args);
 
 public:
+	static void diagSummary(uint32_t * clients, uint32_t * bufs, uint64_t * bufBytes, uint64_t * keptBytes);
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -878,6 +966,9 @@ AnnibaleGPUUserClient::start(IOService * provider)
 	}
 	if (gGPULock == NULL) return false;
 	IOLockLock(gGPULock);
+	if (!gGPUReported && !annibale_gpu_ready()) {
+		(void) gpuTryRecoverLocked("faulted on open");
+	}
 	bool available = !gGPUReported && annibale_gpu_ready();
 	IOLockUnlock(gGPULock);
 	if (!available || !IOUserClient::start(provider)) {
@@ -951,7 +1042,7 @@ AnnibaleGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, 
 		 * IOConnectUnmapMemory64 cannot look the mapping up and panics in doMap (cmd35-bo8).
 		 */
 		*options = 0;
-		if (b->kernel == NULL && b->surface == NULL) {
+		if (OSDynamicCast(IOBufferMemoryDescriptor, b->memory) == NULL && b->surface == NULL) {
 			*options = kIOMapGuardedSmall | ((b->flags & MSM_BO_GPU_READONLY) ? kIOMapReadOnly : 0);
 		}
 		ret = kIOReturnSuccess;
@@ -1057,7 +1148,7 @@ AnnibaleGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgumen
 	 * GPU.
 	 */
 	if (selector != kAnnibaleShow &&
-	    (gGPULock == NULL || __atomic_load_n(&gGPUReported, __ATOMIC_RELAXED) || !annibale_gpu_accepting())) {
+	    (gGPULock == NULL || __atomic_load_n(&gGPUReported, __ATOMIC_RELAXED))) {
 		return kIOReturnNotReady;
 	}
 	bzero(&r, sizeof(r));
@@ -1168,3 +1259,77 @@ AnnibaleGPUUserClient::externalMethod(uint32_t selector, IOExternalMethodArgumen
 	}
 	return ret;
 }
+
+SYSCTL_DECL(_kern_annibale);
+
+static int
+annibale_gpu_diag_sysctl SYSCTL_HANDLER_ARGS
+{
+	char text[384];
+	char rec_diag[128] = "rec_step=n/a ctx_fail=n/a";
+	uint32_t reported = __atomic_load_n(&gGPUReported, __ATOMIC_RELAXED);
+	uint32_t ready = annibale_gpu_accepting() ? 1u : 0u;
+	uint32_t rec_try = 0, rec_ok = 0, rec_fail = 0, strangers = 0;
+	uint32_t clients = 0, bufs = 0;
+	uint64_t buf_mb = 0, kept_mb = 0;
+	char why[48];
+	bool locked = (gGPULock != NULL) && IOLockTryLock(gGPULock);
+
+	annibale_gpu_recover_diag(rec_diag, sizeof(rec_diag));
+	if (locked) {
+		reported = gGPUReported ? 1u : 0u;
+		rec_try = gGPURecoverAttempts;
+		rec_ok = gGPURecoverSuccesses;
+		rec_fail = gGPURecoverFailures;
+		strangers = gGPUStrangersTotal;
+		strlcpy(why, gGPULastWhy, sizeof(why));
+		uint64_t bufBytes = 0, keptBytes = 0;
+		AnnibaleGPUUserClient::diagSummary(&clients, &bufs, &bufBytes, &keptBytes);
+		buf_mb = bufBytes >> 20;
+		kept_mb = keptBytes >> 20;
+		IOLockUnlock(gGPULock);
+	} else {
+		rec_try = __atomic_load_n(&gGPURecoverAttempts, __ATOMIC_RELAXED);
+		rec_ok = __atomic_load_n(&gGPURecoverSuccesses, __ATOMIC_RELAXED);
+		rec_fail = __atomic_load_n(&gGPURecoverFailures, __ATOMIC_RELAXED);
+		strangers = __atomic_load_n(&gGPUStrangersTotal, __ATOMIC_RELAXED);
+		strlcpy(why, "busy", sizeof(why));
+	}
+	int n = snprintf(text, sizeof(text),
+	    "reported=%u ready=%u rec_try=%u rec_ok=%u rec_fail=%u strangers=%u clients=%u bufs=%u buf_mb=%llu kept_mb=%llu locked=%u last_why=%s %s",
+	    reported, ready, rec_try, rec_ok, rec_fail, strangers, clients, bufs,
+	    (unsigned long long)buf_mb, (unsigned long long)kept_mb, locked ? 1u : 0u, why, rec_diag);
+	if (n < 0 || (size_t)n >= sizeof(text)) {
+		return EOVERFLOW;
+	}
+	return SYSCTL_OUT(req, text, (size_t)n + 1);
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, gpu_diag, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, annibale_gpu_diag_sysctl, "A", "AnnibaleGPU recovery, fault latch, and live buffer diagnostics");
+
+static int
+annibale_gpu_test_recover_sysctl SYSCTL_HANDLER_ARGS
+{
+	int val = (int) __atomic_load_n(&gGPURecoverSuccesses, __ATOMIC_RELAXED);
+	int err = sysctl_handle_int(oidp, &val, 0, req);
+	if (err != 0 || req->newptr == USER_ADDR_NULL) {
+		return err;
+	}
+	if (val != 1 && val != 2) {
+		return EINVAL;
+	}
+	if (gGPULock == NULL) {
+		return ENXIO;
+	}
+	IOLockLock(gGPULock);
+	if (val == 1) {
+		(void) adreno8_context_wait_idle("self_test");
+	}
+	bool ok = gpuTryRecoverLocked(val == 1 ? "self_test" : "self_test_forced");
+	IOLockUnlock(gGPULock);
+	return ok ? 0 : EIO;
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, gpu_test_recover, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, annibale_gpu_test_recover_sysctl, "I", "Trigger live Adreno 830 recovery self-test when written with 1");

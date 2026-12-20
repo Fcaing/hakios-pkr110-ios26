@@ -62,10 +62,10 @@ index a4d2504..aad7299 100644
  kern_debug.o_INCFLAGS += -I$(SRCROOT)/osfmk
  
 diff --git a/bsd/conf/files b/bsd/conf/files
-index 60d8aa6..21e3e75 100644
+index 60d8aa6..7f3cf10 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -108,6 +108,72 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -108,6 +108,76 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c         optional config_cpu_counters
@@ -135,10 +135,14 @@ index 60d8aa6..21e3e75 100644
 +bsd/dev/annibale/annibale_sensors.c	standard
 +bsd/dev/annibale/annibale_ipa.c		standard
 +bsd/dev/annibale/annibale_modem.c	standard
++bsd/dev/annibale/redwood_gps.c		standard
++bsd/dev/annibale/annibale_gps.c		standard
++bsd/dev/hakios_fairplay.c		standard
++bsd/dev/redwood_usb_data.c		standard
  
  bsd/libkern/crc32.c			standard
  bsd/libkern/random.c			standard
-@@ -155,6 +221,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +225,14 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -153,7 +157,7 @@ index 60d8aa6..21e3e75 100644
  
  bsd/miscfs/routefs/routefs_ops.c	optional routefs
  
-@@ -380,6 +454,7 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -380,6 +458,7 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -161,7 +165,7 @@ index 60d8aa6..21e3e75 100644
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -403,6 +478,7 @@ bsd/kern/kern_debug.c			standard
+@@ -403,6 +482,7 @@ bsd/kern/kern_debug.c			standard
  bsd/kern/kern_symfile.c			standard
  bsd/kern/kern_descrip.c			standard
  bsd/kern/kern_guarded.c			standard
@@ -389,10 +393,23 @@ index d24535d..1cc966a 100644
  mdevremoveall(void)
  {
 diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
-index ffe7ce0..1759d44 100644
+index ffe7ce0..c45bad1 100644
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -146,6 +146,13 @@
+@@ -107,6 +107,12 @@
+ #include <kern/zalloc.h>
+ #include <kern/ux_handler.h>            /* for ux_handler_setup() */
+ #include <kern/sched_hygiene.h>
++#include <pexpert/qcom_usb_debug.h>
++#if XNU_QCOM_USB_DEBUG
++#include <kern/cpu_number.h>
++#include <kern/processor.h>
++#include <kern/debug.h>
++#endif
+ 
+ #if (DEVELOPMENT || DEBUG)
+ #include <kern/debug.h>
+@@ -146,6 +152,13 @@
  #include <net/if_ether.h>               /* for ether_family_init() */
  #include <net/if_gif.h>                 /* for gif_init() */
  #include <miscfs/devfs/devfsdefs.h>     /* for devfs_kernel_mount() */
@@ -406,7 +423,7 @@ index ffe7ce0..1759d44 100644
  #include <vm/vm_kern.h>                 /* for kmem_suballoc() */
  #include <sys/proc_uuid_policy.h>       /* proc_uuid_policy_init() */
  #include <netinet/flow_divert.h>        /* flow_divert_init() */
-@@ -457,7 +464,12 @@ bsd_rooted_ramdisk(void)
+@@ -457,7 +470,12 @@ bsd_rooted_ramdisk(void)
  		panic("failed to allocate devpath string!");
  	}
  
@@ -420,7 +437,7 @@ index ffe7ce0..1759d44 100644
  		if (strncmp(dev_path, RAMDEV, strlen(RAMDEV)) == 0) {
  			is_ramdisk = true;
  		}
-@@ -498,7 +510,7 @@ bsd_init(void)
+@@ -498,7 +516,7 @@ bsd_init(void)
  	check_for_failure_injection(XNU_STAGE_BSD_INIT_START);
  #endif
  
@@ -429,7 +446,7 @@ index ffe7ce0..1759d44 100644
  
  #if DEBUG_BSDINIT
  #define bsd_init_kprintf(x, ...) kprintf("bsd_init: " x, ## __VA_ARGS__)
-@@ -698,6 +710,24 @@ bsd_init(void)
+@@ -698,6 +716,24 @@ bsd_init(void)
  	IOKitInitializeTime();
  
  	/* Initialize the file systems. */
@@ -454,11 +471,13 @@ index ffe7ce0..1759d44 100644
  	bsd_init_kprintf("calling vfsinit\n");
  	vfsinit();
  
-@@ -1002,6 +1032,14 @@ bsd_init(void)
+@@ -1002,6 +1038,16 @@ bsd_init(void)
  
  		bsd_init_kprintf("calling devfs_kernel_mount\n");
  		devfs_kernel_mount(mounthere);
 +		annibale_input_init();           /* /dev/annibale-touch */
++		{ extern void hakios_fairplay_init(void); hakios_fairplay_init(); }
++		{ extern void redwood_usb_data_init(void); redwood_usb_data_init(); }
 +		annibale_audio_init();           /* /dev/annibale-audio */
 +		annibale_virtio_blk_init();      /* /dev/rvblk0, a disk image of the host (QEMU) */
 +		annibale_sparse_init();          /* /dev/rsp0, part of an image too big to hold */
@@ -469,6 +488,523 @@ index ffe7ce0..1759d44 100644
  	}
  #endif /* DEVFS */
  
+@@ -1109,11 +1155,516 @@ bsdinit_task(void)
+ 	lock_trace = 1;
+ }
+ 
++#if XNU_QCOM_USB_DEBUG
++extern processor_t thread_bind(processor_t processor);
++extern void thread_terminate_self(void);
++extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge,
++    void (*handler)(void *context, uint32_t intid), void *context) __attribute__((weak));
++extern void gic_v3_spi_detach(uint32_t intid) __attribute__((weak));
++extern void gic_v3_spi_mask(uint32_t intid) __attribute__((weak));
++extern void gic_v3_spi_unmask(uint32_t intid) __attribute__((weak));
++
++static unsigned int qcom_usb_worker_state;
++static volatile uint32_t qcom_usb_wake_seq;
++static volatile kern_return_t qcom_usb_worker_start_result;
++static unsigned int qcom_usb_reboot_state;
++static volatile uint32_t qcom_usb_irq_spurious_streak;
++static volatile uint32_t qcom_usb_irq_storm_disabled;
++
++#define QCOM_USB_SM8750_DWC3_INTID      165u
++#define QCOM_USB_IRQ_IDLE_POLL_US       500000u
++#define QCOM_USB_IRQ_SPURIOUS_LIMIT     8u
++
++/* ---- Pure v22 USB worker dark-idle cadence helper (host-testable, FP_ARITH=0) ---- */
++#define QCOM_USB_DARK_IDLE_AFTER_MS     2000u
++#define QCOM_USB_IDLE_POLL_US           5000u
++#define QCOM_USB_DARK_IDLE_POLL_US      50000u
++
++static inline uint32_t
++qcom_usb_worker_sleep_us(unsigned int active_burst, bool panel_dark,
++    bool had_activity, uint32_t *idle_ms_inout)
++{
++	if (active_burst >= 2u) {
++		if (idle_ms_inout != NULL) {
++			*idle_ms_inout = 0u;
++		}
++		return 100u;
++	}
++	if (active_burst != 0u) {
++		if (idle_ms_inout != NULL) {
++			*idle_ms_inout = 0u;
++		}
++		return 1000u;
++	}
++	if (had_activity || !panel_dark) {
++		if (idle_ms_inout != NULL) {
++			*idle_ms_inout = 0u;
++		}
++		return QCOM_USB_IDLE_POLL_US;
++	}
++	if (idle_ms_inout != NULL && *idle_ms_inout >= QCOM_USB_DARK_IDLE_AFTER_MS) {
++		return QCOM_USB_DARK_IDLE_POLL_US;
++	}
++	return QCOM_USB_IDLE_POLL_US;
++}
++
++static inline void
++qcom_usb_worker_idle_advance(uint32_t *idle_ms_inout, uint32_t slept_us,
++    bool panel_dark, bool had_activity, bool woken_early)
++{
++	uint32_t add_ms, next;
++
++	if (idle_ms_inout == NULL) {
++		return;
++	}
++	if (!panel_dark || had_activity || woken_early) {
++		*idle_ms_inout = 0u;
++		return;
++	}
++	add_ms = slept_us / 1000u;
++	if (add_ms == 0u) {
++		add_ms = 1u;
++	}
++	if (*idle_ms_inout <= QCOM_USB_DARK_IDLE_AFTER_MS) {
++		next = *idle_ms_inout + add_ms;
++		*idle_ms_inout = next > QCOM_USB_DARK_IDLE_AFTER_MS ?
++		    QCOM_USB_DARK_IDLE_AFTER_MS : next;
++	}
++}
++/* ---- End pure v22 USB worker dark-idle cadence helper ---- */
++
++/* ---- Pure v23 USB worker IRQ + polling cadence helper (host-testable, FP_ARITH=0) ---- */
++static inline bool
++qcom_usb_worker_v23_had_activity(unsigned int active_burst, uint32_t last_poll_events,
++    uint32_t rx_pending, uint64_t buffer_replayed, uint64_t prev_replayed,
++    uint64_t control_replies, uint64_t prev_ctl_replies, size_t data_rx_pending,
++    uint32_t wake_seq_now, uint32_t wake_seq_before)
++{
++	/* Passive COM6 console TX drain (buffer_replayed delta + its EP_IN completion)
++	 * must NOT pin dark-idle polling at 200 Hz; only real host RX/control/non-TX events do. */
++	bool non_tx_event = (last_poll_events != 0u) && (buffer_replayed == prev_replayed);
++	return (active_burst != 0u) || non_tx_event || (rx_pending != 0u) ||
++	    (control_replies != prev_ctl_replies) || (data_rx_pending != 0u) ||
++	    (wake_seq_now != wake_seq_before);
++}
++
++static inline uint32_t
++qcom_usb_worker_v23_sleep_us(unsigned int active_burst, bool panel_dark,
++    bool had_activity, bool irq_armed, bool suspended, uint32_t *idle_ms_inout)
++{
++	if (suspended) {
++		return QCOM_USB_IRQ_IDLE_POLL_US;
++	}
++	if (active_burst >= 2u) {
++		if (idle_ms_inout != NULL) {
++			*idle_ms_inout = 0u;
++		}
++		return 100u;
++	}
++	if (active_burst != 0u) {
++		if (idle_ms_inout != NULL) {
++			*idle_ms_inout = 0u;
++		}
++		return 1000u;
++	}
++	if (irq_armed && !had_activity) {
++		return QCOM_USB_IRQ_IDLE_POLL_US;
++	}
++	return qcom_usb_worker_sleep_us(active_burst, panel_dark, had_activity, idle_ms_inout);
++}
++/* ---- End pure v23 USB worker IRQ + polling cadence helper ---- */
++
++/* ---- Pure v26 USB worker dark IRQ fallback & coalescing leeway (host-testable, FP_ARITH=0) ---- */
++#define QCOM_USB_V26_DARK_IRQ_DEFAULT_MS 2000u
++#define QCOM_USB_V26_DARK_IRQ_MIN_MS     500u
++#define QCOM_USB_V26_DARK_IRQ_MAX_MS     5000u
++
++static inline uint32_t
++qcom_usb_worker_v26_sleep_us(uint32_t base_us, bool panel_dark, bool had_activity,
++    bool irq_armed, bool suspended, uint32_t dark_irq_ms)
++{
++	if (panel_dark && !had_activity && irq_armed && !suspended && base_us == QCOM_USB_IRQ_IDLE_POLL_US) {
++		uint32_t ms = dark_irq_ms;
++		if (ms < QCOM_USB_V26_DARK_IRQ_MIN_MS) {
++			ms = QCOM_USB_V26_DARK_IRQ_MIN_MS;
++		} else if (ms > QCOM_USB_V26_DARK_IRQ_MAX_MS) {
++			ms = QCOM_USB_V26_DARK_IRQ_MAX_MS;
++		}
++		return ms * 1000u;
++	}
++	return base_us;
++}
++
++static inline uint32_t
++qcom_usb_worker_v26_leeway_us(uint32_t sleep_us, bool panel_dark, bool irq_armed, bool coalesce)
++{
++	if (!panel_dark || !irq_armed || !coalesce || sleep_us < QCOM_USB_IRQ_IDLE_POLL_US) {
++		return 0u;
++	}
++	uint32_t lw = sleep_us / 5u;
++	return (lw > 400000u) ? 400000u : lw;
++}
++/* ---- End pure v26 USB worker dark IRQ fallback & coalescing leeway ---- */
++
++void
++qcom_usb_wake_worker(void)
++{
++	__atomic_add_fetch(&qcom_usb_wake_seq, 1u, __ATOMIC_RELEASE);
++	thread_wakeup((event_t)&qcom_usb_worker_state);
++}
++
++static void
++qcom_usb_irq_quiesce(int quiesce)
++{
++	if (gic_v3_spi_mask == NULL || gic_v3_spi_unmask == NULL) {
++		return;
++	}
++	if (quiesce) {
++		gic_v3_spi_mask(QCOM_USB_SM8750_DWC3_INTID);
++	} else if (!__atomic_load_n(&qcom_usb_irq_storm_disabled, __ATOMIC_ACQUIRE)) {
++		gic_v3_spi_unmask(QCOM_USB_SM8750_DWC3_INTID);
++	}
++}
++
++static void
++qcom_usb_dwc3_irq(__unused void *context, uint32_t intid)
++{
++	if (qcom_usb_debug_irq_top_half()) {
++		__atomic_store_n(&qcom_usb_irq_spurious_streak, 0u, __ATOMIC_RELAXED);
++	} else {
++		uint32_t streak = __atomic_add_fetch(&qcom_usb_irq_spurious_streak, 1u, __ATOMIC_RELAXED);
++		if (streak >= QCOM_USB_IRQ_SPURIOUS_LIMIT) {
++			if (gic_v3_spi_mask != NULL) {
++				gic_v3_spi_mask(intid);
++			}
++			__atomic_store_n(&qcom_usb_irq_storm_disabled, 1u, __ATOMIC_RELEASE);
++		}
++	}
++	qcom_usb_wake_worker();
++}
++
++static bool
++qcom_usb_worker_wait_us(uint32_t sleep_us, uint32_t wake_seq_before, uint32_t leeway_us)
++{
++	uint64_t deadline;
++	wait_result_t wr;
++
++	clock_interval_to_deadline(sleep_us, NSEC_PER_USEC, &deadline);
++	if (leeway_us != 0u) {
++		uint64_t leeway_abs = 0;
++		nanoseconds_to_absolutetime((uint64_t)leeway_us * NSEC_PER_USEC, &leeway_abs);
++		wr = assert_wait_deadline_with_leeway((event_t)&qcom_usb_worker_state,
++		    THREAD_UNINT, TIMEOUT_URGENCY_SYS_BACKGROUND | TIMEOUT_URGENCY_LEEWAY,
++		    deadline, leeway_abs);
++	} else {
++		wr = assert_wait_deadline((event_t)&qcom_usb_worker_state,
++		    THREAD_UNINT, deadline);
++	}
++	if (wr == THREAD_WAITING) {
++		if (__atomic_load_n(&qcom_usb_wake_seq, __ATOMIC_ACQUIRE) != wake_seq_before) {
++			clear_wait(current_thread(), THREAD_AWAKENED);
++			return true;
++		}
++		wr = thread_block(THREAD_CONTINUE_NULL);
++	}
++	return (wr == THREAD_AWAKENED) ||
++	    (__atomic_load_n(&qcom_usb_wake_seq, __ATOMIC_ACQUIRE) != wake_seq_before);
++}
++
++static void
++qcom_usb_worker_wait(unsigned int active_burst)
++{
++	uint32_t wake_seq = __atomic_load_n(&qcom_usb_wake_seq, __ATOMIC_ACQUIRE);
++	uint32_t sleep_us = active_burst >= 2u ? 100u :
++	    (active_burst != 0u ? 1000u : QCOM_USB_IDLE_POLL_US);
++
++	(void)qcom_usb_worker_wait_us(sleep_us, wake_seq, 0u);
++}
++
++static void
++qcom_usb_reboot_worker(void *argument __unused, wait_result_t result __unused)
++{
++	int boot_cpu = qcom_usb_debug_boot_cpu();
++	processor_t processor = cpu_to_processor(boot_cpu);
++	int reboot_result;
++
++	thread_set_thread_name(current_thread(), "qcom-usb-reboot");
++	if (processor == PROCESSOR_NULL) {
++		qcom_usb_debug_control_reboot_failed(-1);
++		goto out;
++	}
++	thread_bind(processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	if (cpu_number() != boot_cpu) {
++		qcom_usb_debug_control_reboot_failed(-2);
++		goto out;
++	}
++	(void)qcom_usb_debug_wait_drained(500);
++	if (!qcom_usb_debug_control_arm_reboot()) {
++		qcom_usb_debug_control_reboot_failed(-4);
++		goto out;
++	}
++	{
++		extern void loader_return_for(bool poweroff);
++		loader_return_for(false);
++	}
++	reboot_result = -5;
++	qcom_usb_debug_control_reboot_failed(reboot_result);
++
++out:
++	__atomic_store_n(&qcom_usb_reboot_state, 4u, __ATOMIC_RELEASE);
++	thread_bind(PROCESSOR_NULL);
++	thread_terminate_self();
++}
++
++static void
++qcom_usb_start_reboot_once(void)
++{
++	thread_t thread = THREAD_NULL;
++	unsigned int state, running = 1u;
++	kern_return_t result;
++
++	if (!qcom_usb_debug_control_take_reboot()) {
++		return;
++	}
++	for (;;) {
++		state = __atomic_load_n(&qcom_usb_reboot_state, __ATOMIC_ACQUIRE);
++		if (state != 0u && state != 3u && state != 4u) {
++			qcom_usb_debug_control_reboot_failed(-6);
++			return;
++		}
++		if (__atomic_compare_exchange_n(&qcom_usb_reboot_state, &state, 1u,
++		    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++			break;
++		}
++	}
++	result = kernel_thread_start(qcom_usb_reboot_worker, NULL, &thread);
++	if (result == KERN_SUCCESS) {
++		(void)__atomic_compare_exchange_n(&qcom_usb_reboot_state, &running,
++		    2u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++		thread_deallocate(thread);
++	} else {
++		__atomic_store_n(&qcom_usb_reboot_state, 3u, __ATOMIC_RELEASE);
++		qcom_usb_debug_control_reboot_failed(result);
++		printf("QCOM USB REBOOT start failed kr=%d\n", result);
++	}
++}
++
++static void
++qcom_usb_worker(void *argument __unused, wait_result_t result __unused)
++{
++	struct qcom_usb_debug_status status = {0};
++	int boot_cpu = qcom_usb_debug_boot_cpu();
++	processor_t processor = cpu_to_processor(boot_cpu);
++	int control_enabled = 0;
++	int control_active = 0;
++
++	thread_set_thread_name(current_thread(), "qcom-usb-debug");
++	if (processor == PROCESSOR_NULL) {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		goto exit_no_bind;
++	}
++	thread_bind(processor);
++	thread_block(THREAD_CONTINUE_NULL);
++	if (cpu_number() != boot_cpu) {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		goto stopped;
++	}
++
++	qcom_usb_debug_get_status(&status);
++	if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++		unsigned int spins;
++		for (spins = 0; spins < 12000u; spins++) {
++			if (panic_active()) {
++				break;
++			}
++			if (status.phase == QCOM_USB_DEBUG_REFUSED ||
++			    status.phase == QCOM_USB_DEBUG_DISABLED ||
++			    status.phase == QCOM_USB_DEBUG_STOPPED ||
++			    status.phase == QCOM_USB_DEBUG_IO_FAILED) {
++				break;
++			}
++			qcom_usb_worker_wait(0);
++			qcom_usb_debug_get_status(&status);
++			if (status.phase == QCOM_USB_DEBUG_ACTIVE) {
++				break;
++			}
++		}
++		if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++			printf("[PKR110-USB] worker stop phase=%u er=%u cr=%d qr=%u dr=%u bk=%u sl=%u rr=%u io=%u lt=%u ta=0x%x tb=0x%x hw=0x%x vs=0x%x pr=%u ps=%u pb=0x%x\n",
++			    status.phase, status.error, status.core_result, status.qcom_result, status.domain_result,
++			    status.domain_bank, status.domain_slot, status.restore_result, status.io_failed,
++			    status.last_trace, status.trace_a, status.trace_b, status.hwparams0, status.vbus_saved,
++			    status.prepare_result, status.prepare_stage, status.prepare_readback);
++			goto stopped;
++		}
++	}
++	__atomic_store_n(&qcom_usb_worker_state, 2u, __ATOMIC_RELEASE);
++	printf("QCOM USB WORKER active cpu=%d period_ms=5 buffer=%llu\n",
++	    cpu_number(), (unsigned long long)status.buffer_capacity);
++	printf("[PKR110-USB] ph=%u er=%u cr=%d qr=%u dr=%u ds=%u sl=%u bk=%u rr=%u io=%u da=%u pa=0x%llx vs=0x%x lt=%u ta=0x%x tb=0x%x hw=0x%x pr=%u ps=%u pb=0x%x\n",
++	    status.phase, status.error, status.core_result, status.qcom_result, status.domain_result,
++	    status.domain_stage, status.domain_slot, status.domain_bank, status.restore_result,
++	    status.io_failed, status.dma_address_width, (unsigned long long)status.dma_pa,
++	    status.vbus_saved, status.last_trace, status.trace_a, status.trace_b, status.hwparams0,
++	    status.prepare_result, status.prepare_stage, status.prepare_readback);
++	if (PE_parse_boot_argn("qcom-usb-ctl", &control_enabled, sizeof(control_enabled)) &&
++	    control_enabled == 1) {
++		if (!qcom_usb_debug_control_start()) {
++			printf("QCOM USB CONTROL unavailable\n");
++		} else {
++			control_active = 1;
++			qcom_usb_debug_get_status(&status);
++			printf("QCOM USB CONTROL active hook=%u\n", status.control_hook_owned);
++		}
++	}
++	{
++		int usb_irq_en = 1;
++		uint32_t usb_dark_irq_ms = QCOM_USB_V26_DARK_IRQ_DEFAULT_MS;
++		uint32_t v26_coal = 1u;
++		bool irq_attached = false;
++		bool irq_storm_logged = false;
++		unsigned int arm_retries = 0u;
++		uint32_t dark_idle_ms = 0u;
++		uint64_t prev_replayed = status.buffer_replayed;
++		uint64_t prev_ctl_replies = status.control_replies;
++
++		(void)PE_parse_boot_argn("usb_irq", &usb_irq_en, sizeof(usb_irq_en));
++		(void)PE_parse_boot_argn("usb_dark_irq_ms", &usb_dark_irq_ms, sizeof(usb_dark_irq_ms));
++		(void)PE_parse_boot_argn("v26_dark_coalesce", &v26_coal, sizeof(v26_coal));
++		if (usb_irq_en != 0 &&
++		    gic_v3_spi_attach != NULL && gic_v3_spi_detach != NULL &&
++		    gic_v3_spi_mask != NULL && gic_v3_spi_unmask != NULL) {
++			qcom_usb_debug_irq_disarm();
++			__atomic_store_n(&qcom_usb_irq_spurious_streak, 0u, __ATOMIC_RELEASE);
++			__atomic_store_n(&qcom_usb_irq_storm_disabled, 0u, __ATOMIC_RELEASE);
++			if (gic_v3_spi_attach(QCOM_USB_SM8750_DWC3_INTID, false,
++			    qcom_usb_dwc3_irq, NULL) == KERN_SUCCESS) {
++				qcom_usb_debug_set_irq_quiesce_cb(qcom_usb_irq_quiesce);
++				irq_attached = true;
++			}
++		}
++		printf("QCOM USB IRQ intid=%u enabled=%d attached=%d idle_us=%u\n",
++		    QCOM_USB_SM8750_DWC3_INTID, usb_irq_en, irq_attached ? 1 : 0,
++		    irq_attached ? QCOM_USB_IRQ_IDLE_POLL_US : QCOM_USB_DARK_IDLE_POLL_US);
++
++		for (;;) {
++			uint32_t wake_seq, sleep_us;
++			unsigned int active_burst;
++			bool panel_dark, had_activity, woken_early, suspended, irq_armed;
++
++			if (panic_active()) {
++				break;
++			}
++			if (irq_attached && __atomic_load_n(&qcom_usb_irq_storm_disabled, __ATOMIC_ACQUIRE)) {
++				qcom_usb_debug_set_irq_quiesce_cb(NULL);
++				qcom_usb_debug_irq_disarm();
++				gic_v3_spi_detach(QCOM_USB_SM8750_DWC3_INTID);
++				irq_attached = false;
++				if (!irq_storm_logged) {
++					irq_storm_logged = true;
++					printf("QCOM USB IRQ storm guard triggered on intid=%u; polling fallback\n",
++					    QCOM_USB_SM8750_DWC3_INTID);
++				}
++			}
++			wake_seq = __atomic_load_n(&qcom_usb_wake_seq, __ATOMIC_ACQUIRE);
++			qcom_usb_debug_poll();
++			qcom_usb_debug_get_status(&status);
++			if (status.phase != QCOM_USB_DEBUG_ACTIVE) {
++				break;
++			}
++			if (control_active) {
++				qcom_usb_start_reboot_once();
++			}
++			active_burst = (unsigned int)qcom_usb_debug_poll_active();
++			panel_dark = false;
++			suspended = (qcom_usb_debug_is_suspended() != 0);
++			had_activity = qcom_usb_worker_v23_had_activity(active_burst,
++			    status.last_poll_events, status.rx_pending,
++			    status.buffer_replayed, prev_replayed,
++			    status.control_replies, prev_ctl_replies,
++			    qcom_usb_data_rx_pending(),
++			    __atomic_load_n(&qcom_usb_wake_seq, __ATOMIC_ACQUIRE), wake_seq);
++			prev_replayed = status.buffer_replayed;
++			prev_ctl_replies = status.control_replies;
++			irq_armed = false;
++			if (irq_attached && !suspended && active_burst == 0u && !had_activity) {
++				if (qcom_usb_debug_irq_arm() != 0) {
++					irq_armed = true;
++					arm_retries = 0u;
++				} else if (arm_retries < 4u) {
++					arm_retries++;
++					continue;
++				}
++			} else {
++				arm_retries = 0u;
++			}
++			sleep_us = qcom_usb_worker_v23_sleep_us(active_burst, panel_dark,
++			    had_activity, irq_armed, suspended, &dark_idle_ms);
++			sleep_us = qcom_usb_worker_v26_sleep_us(sleep_us, panel_dark,
++			    had_activity, irq_armed, suspended, usb_dark_irq_ms);
++			{
++				bool coalesce = (v26_coal != 0u);
++				uint32_t lw_us = qcom_usb_worker_v26_leeway_us(sleep_us, panel_dark,
++				    irq_armed, coalesce);
++				woken_early = qcom_usb_worker_wait_us(sleep_us, wake_seq, lw_us);
++			}
++			if (irq_armed) {
++				qcom_usb_debug_irq_disarm();
++			}
++			qcom_usb_worker_idle_advance(&dark_idle_ms, sleep_us, panel_dark,
++			    had_activity, woken_early);
++		}
++		if (irq_attached) {
++			qcom_usb_debug_set_irq_quiesce_cb(NULL);
++			qcom_usb_debug_irq_disarm();
++			gic_v3_spi_detach(QCOM_USB_SM8750_DWC3_INTID);
++		}
++	}
++
++stopped:
++	if (__atomic_load_n(&qcom_usb_worker_state, __ATOMIC_ACQUIRE) != 3u) {
++		__atomic_store_n(&qcom_usb_worker_state, 4u, __ATOMIC_RELEASE);
++	}
++	thread_bind(PROCESSOR_NULL);
++exit_no_bind:
++	thread_terminate_self();
++}
++
++static void
++qcom_usb_start_worker_once(void)
++{
++	thread_t thread = THREAD_NULL;
++	unsigned int expected = 0;
++	int enabled = 0;
++	kern_return_t result;
++
++	if (!PE_parse_boot_argn("qcom-usb-debug", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	if (!__atomic_compare_exchange_n(&qcom_usb_worker_state, &expected, 1u,
++	    0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	result = kernel_thread_start(qcom_usb_worker, NULL, &thread);
++	qcom_usb_worker_start_result = result;
++	if (result == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	} else {
++		__atomic_store_n(&qcom_usb_worker_state, 3u, __ATOMIC_RELEASE);
++		printf("[PKR110-USB] worker start failed kr=%d\n", result);
++	}
++}
++#endif /* XNU_QCOM_USB_DEBUG */
++
+ kern_return_t
+ bsd_autoconf(void)
+ {
+ 	kprintf("bsd_autoconf: calling kminit\n");
+ 	kminit();
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_start_worker_once();
++#endif
+ 
+ 	/*
+ 	 * Early startup for bsd pseudodevices.
 diff --git a/bsd/kern/hvg_sysctl.c b/bsd/kern/hvg_sysctl.c
 index fb0b67c..57718ba 100644
 --- a/bsd/kern/hvg_sysctl.c
@@ -993,7 +1529,7 @@ index 2467b24..96f1f5e 100644
  		/*
  		 * Update the new process's signature-dependent process state.
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
-index 6f8a417..9e4b956 100644
+index 6f8a417..ee665bc 100644
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
 @@ -1043,7 +1043,7 @@ __options_closed_decl(memorystatus_policy_t, uint8_t, {
@@ -1005,6 +1541,24 @@ index 6f8a417..9e4b956 100644
  
  /*
   * Jetsam Page Shortage Thresholds (PSTs):
+@@ -1101,7 +1101,7 @@ TUNABLE_DT(uint32_t, memorystatus_idle_threshold_mb, "/defaults",
+ TUNABLE_DT(uint32_t, memorystatus_pressure_threshold_mb, "/defaults",
+     "kern.memstat_pressure_mb", "memorystatus_pressure_threshold_mb", 0, TUNABLE_DT_NONE);
+ TUNABLE_DT(uint32_t, memorystatus_reaper_threshold_mb, "/defaults",
+-    "kern.memstat_reaper_mb", "memorystatus_reaper_threshold_mb", 0, TUNABLE_DT_NONE);
++    "kern.memstat_reaper_mb", "memorystatus_reaper_threshold_mb", 2800, TUNABLE_DT_NONE);
+ TUNABLE_DT(uint32_t, memstat_ballast_offset_mb, "/defaults",
+     "kern.memstat_ballast_mb", "memstat_ballast_offset_mb", 0, TUNABLE_DT_NONE);
+ TUNABLE(uint32_t, memstat_ctd_offset_mb, "memstat_ballast_offset_mb", 0);
+@@ -1116,7 +1116,7 @@ uint32_t _Atomic memorystatus_kill_counts[JETSAM_PRIORITY_MAX + 1][JETSAM_REASON
+ uint32_t _Atomic memorystatus_idle_exit_kill_count = 0;
+ 
+ TUNABLE_DT(int32_t, memorystatus_reaper_minimum_age_seconds, "/defaults",
+-    "kern.memstat_reaper_minage_secs", "memorystatus_reaper_minimum_age_seconds", MEMORYSTATUS_REAPER_SENTINAL_VALUE_MEANING_USE_DEFAULT, TUNABLE_DT_NONE);
++    "kern.memstat_reaper_minage_secs", "memorystatus_reaper_minimum_age_seconds", 120, TUNABLE_DT_NONE);
+ TUNABLE_DT(int32_t, memorystatus_reaper_minimum_age_apps_seconds, "/defaults",
+     "kern.memstat_reaper_minapp_secs", "memorystatus_reaper_minimum_age_apps_seconds", MEMORYSTATUS_REAPER_SENTINAL_VALUE_MEANING_USE_DEFAULT, TUNABLE_DT_NONE);
+ TUNABLE_DT(uint32_t, memorystatus_reaper_rescan_delay_seconds, "/defaults",
 @@ -2054,7 +2054,7 @@ memorystatus_init(void)
  
  	memorystatus_sysproc_aging_aggr_pages = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_AGGR_SYSPROC_AGING_PERCENTAGE);
@@ -1045,9 +1599,14 @@ index 6f8a417..9e4b956 100644
  			memstat_soft_threshold = (MEMORYSTATUS_PRESSURE_RATIO_NUM_MEDIUM * memstat_critical_threshold) /
  			    MEMORYSTATUS_PRESSURE_RATIO_DENOM_MEDIUM;
  		} else {
-@@ -2107,11 +2107,11 @@ memorystatus_init(void)
+@@ -2105,13 +2105,15 @@ memorystatus_init(void)
+ 	memstat_reaper_max_priority = MEMORYSTATUS_REAPER_MAX_PRIORITY_DEFAULT;
+ 
  	if (memorystatus_reaper_threshold_mb != 0) {
- 		memstat_reaper_threshold = atop_32(memorystatus_reaper_threshold_mb << 20);
+-		memstat_reaper_threshold = atop_32(memorystatus_reaper_threshold_mb << 20);
++		uint32_t req_pages = atop_32((uint64_t)memorystatus_reaper_threshold_mb << 20);
++		uint32_t max_pages = MEMSTAT_PAGE_SHORTAGE_THRESHOLD_MAX;
++		memstat_reaper_threshold = (max_pages > 1 && req_pages >= max_pages) ? (max_pages - 1) : req_pages;
  	} else {
 -		if ((max_mem > MEMORYSTATUS_SMALL_MEMORY_THRESHOLD) &&
 -		    (max_mem <= MEMORYSTATUS_MEDIUM_MEMORY_THRESHOLD)) {
@@ -1060,7 +1619,7 @@ index 6f8a417..9e4b956 100644
  			memstat_reaper_threshold = (MEMORYSTATUS_REAPER_RATIO_NUM_LARGE * memstat_critical_threshold) /
  			    MEMORYSTATUS_REAPER_RATIO_DENOM_LARGE;
  		} else {
-@@ -2124,8 +2124,8 @@ memorystatus_init(void)
+@@ -2124,8 +2126,8 @@ memorystatus_init(void)
  	if (memorystatus_reaper_minimum_age_seconds != MEMORYSTATUS_REAPER_SENTINAL_VALUE_MEANING_USE_DEFAULT) {
  		memstat_reaper_min_age_secs = memorystatus_reaper_minimum_age_seconds;
  	} else {
@@ -1071,7 +1630,7 @@ index 6f8a417..9e4b956 100644
  			memstat_reaper_min_age_secs = MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT_MEDIUM;
  		} else {
  			memstat_reaper_min_age_secs = MEMORYSTATUS_REAPER_MIN_AGE_SECS_DEFAULT;
-@@ -2135,8 +2135,8 @@ memorystatus_init(void)
+@@ -2135,8 +2137,8 @@ memorystatus_init(void)
  	if (memorystatus_reaper_minimum_age_apps_seconds != MEMORYSTATUS_REAPER_SENTINAL_VALUE_MEANING_USE_DEFAULT) {
  		memstat_reaper_min_age_apps_secs = memorystatus_reaper_minimum_age_apps_seconds;
  	} else {
@@ -1082,7 +1641,7 @@ index 6f8a417..9e4b956 100644
  			memstat_reaper_min_age_apps_secs = MEMORYSTATUS_REAPER_MIN_AGE_APPS_SECS_DEFAULT_MEDIUM;
  		} else {
  			memstat_reaper_min_age_apps_secs = MEMORYSTATUS_REAPER_MIN_AGE_APPS_SECS_DEFAULT;
-@@ -2207,7 +2207,7 @@ memorystatus_init(void)
+@@ -2207,7 +2209,7 @@ memorystatus_init(void)
  	} else {
  		memorystatus_freeze_threshold = (unsigned int)MEMSTAT_PERCENT_TOTAL_PAGES(MEMORYSTATUS_FREEZE_THRESHOLD_PERCENTAGE);
  	}
@@ -1156,6 +1715,24 @@ index c25ed3f..5a6c370 100644
  	struct uthread *uth;
  
  	target_act = (thread_t)port_name_to_thread(uap->thread_port,
+diff --git a/bsd/kern/kern_sysctl.c b/bsd/kern/kern_sysctl.c
+index 94a949b..923f834 100644
+--- a/bsd/kern/kern_sysctl.c
++++ b/bsd/kern/kern_sysctl.c
+@@ -5701,11 +5701,13 @@ sysctl_panic_test SYSCTL_HANDLER_ARGS
+ 	case 3:
+ 		sptm_vs_sptm_panic_test();
+ #endif /* CONFIG_SPTM */
++#if CONFIG_XNUPOST
+ 	case 4:
+ 		xnu_vs_xnu_panic_test();
+ 	case 5:
+ 		(void) ml_set_interrupts_enabled(false);
+ 		stack_overflow_panic_test();
++#endif /* CONFIG_XNUPOST */
+ 	case 6:
+ 		Debugger("panic_test");
+ 		break;
 diff --git a/bsd/kern/sys_work_interval.c b/bsd/kern/sys_work_interval.c
 index b544bf3..9d9533d 100644
 --- a/bsd/kern/sys_work_interval.c
@@ -1265,10 +1842,10 @@ index a503508..d0deaa3 100644
  		crc = crc32_tab[(crc ^ *p++) & 0xFF] ^ (crc >> 8);
  	}
 diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
-index 4d50604..df62315 100644
+index 4d50604..c50d905 100644
 --- a/bsd/miscfs/bindfs/bind_vfsops.c
 +++ b/bsd/miscfs/bindfs/bind_vfsops.c
-@@ -136,8 +136,12 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
+@@ -136,8 +136,14 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
  		return ENOTSUP;
  	}
  
@@ -1279,7 +1856,9 @@ index 4d50604..df62315 100644
 +	 * its choice of launchd jobs and the like onto the read-only iOS root volume before it
 +	 * hands over to launchd (userland/src/init.c, root_apfs=)
 +	 */
-+	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) && proc_getpid(current_proc()) != 1) {
++	int cur_pid = proc_getpid(current_proc());
++	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT) &&
++	    !(cur_pid == 1 || (cur_pid <= 16 && vfs_context_suser(ctx) == 0))) {
  		return EPERM;
  	}
  
@@ -1356,6 +1935,165 @@ index e000126..4f993b3 100644
  			}
  		}
  
+diff --git a/bsd/netinet6/esp_core.c b/bsd/netinet6/esp_core.c
+index 40e1f5f..67ce80a 100644
+--- a/bsd/netinet6/esp_core.c
++++ b/bsd/netinet6/esp_core.c
+@@ -96,6 +96,7 @@
+ #include <netkey/keydb.h>
+ #include <netkey/key.h>
+ #include <libkern/crypto/des.h>
++#include <libkern/crypto/crypto_internal.h>
+ 
+ #include <net/net_osdep.h>
+ 
+@@ -317,9 +318,72 @@ static const struct esp_algorithm *esp_algorithms[] = {
+ 	&chacha_poly,
+ };
+ 
++/*
++ * Defense-in-depth guard for static-kernel crypto providers (e.g. minicrypto)
++ * that leave unimplemented algorithm descriptors NULL in g_crypto_funcs.
++ */
++static bool
++esp_crypto_provider_ready(int idx)
++{
++	if (idx == SADB_EALG_NULL) {
++		return true;
++	}
++	if (g_crypto_funcs == NULL) {
++		return false;
++	}
++	switch (idx) {
++	case SADB_EALG_DESCBC:
++		return g_crypto_funcs->ccdes_ecb_encrypt != NULL &&
++		       g_crypto_funcs->ccdes_ecb_encrypt->init != NULL &&
++		       g_crypto_funcs->ccdes_ecb_encrypt->ecb != NULL &&
++		       g_crypto_funcs->ccdes_ecb_decrypt != NULL &&
++		       g_crypto_funcs->ccdes_ecb_decrypt->init != NULL &&
++		       g_crypto_funcs->ccdes_ecb_decrypt->ecb != NULL &&
++		       g_crypto_funcs->ccdes_key_is_weak_fn != NULL;
++	case SADB_EALG_3DESCBC:
++		return g_crypto_funcs->cctdes_ecb_encrypt != NULL &&
++		       g_crypto_funcs->cctdes_ecb_encrypt->init != NULL &&
++		       g_crypto_funcs->cctdes_ecb_encrypt->ecb != NULL &&
++		       g_crypto_funcs->cctdes_ecb_decrypt != NULL &&
++		       g_crypto_funcs->cctdes_ecb_decrypt->init != NULL &&
++		       g_crypto_funcs->cctdes_ecb_decrypt->ecb != NULL &&
++		       g_crypto_funcs->ccdes_key_is_weak_fn != NULL;
++	case SADB_X_EALG_RIJNDAELCBC:
++		return g_crypto_funcs->ccaes_cbc_encrypt != NULL &&
++		       g_crypto_funcs->ccaes_cbc_encrypt->init != NULL &&
++		       g_crypto_funcs->ccaes_cbc_encrypt->cbc != NULL &&
++		       g_crypto_funcs->ccaes_cbc_decrypt != NULL &&
++		       g_crypto_funcs->ccaes_cbc_decrypt->init != NULL &&
++		       g_crypto_funcs->ccaes_cbc_decrypt->cbc != NULL;
++	case SADB_X_EALG_AES_GCM:
++	case SADB_X_EALG_AES_GMAC:
++		return g_crypto_funcs->ccaes_gcm_encrypt != NULL &&
++		       g_crypto_funcs->ccaes_gcm_decrypt != NULL &&
++		       g_crypto_funcs->ccgcm_init_with_iv_fn != NULL &&
++		       g_crypto_funcs->ccgcm_inc_iv_fn != NULL;
++	case SADB_X_EALG_CHACHA20POLY1305:
++		return g_crypto_funcs->ccchacha20poly1305_fns != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->info != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->init != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->reset != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->setnonce != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->incnonce != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->aad != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->encrypt != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->finalize != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->decrypt != NULL &&
++		       g_crypto_funcs->ccchacha20poly1305_fns->verify != NULL;
++	default:
++		return false;
++	}
++}
++
+ const struct esp_algorithm *
+ esp_algorithm_lookup(int idx)
+ {
++	if (!esp_crypto_provider_ready(idx)) {
++		return NULL;
++	}
+ 	switch (idx) {
+ 	case SADB_EALG_DESCBC:
+ 		return &des_cbc;
+@@ -363,6 +427,13 @@ esp_schedule(const struct esp_algorithm *algo, struct secasvar *sav)
+ 	size_t schedlen = 0;
+ 	int error;
+ 
++	if (!esp_crypto_provider_ready(sav->alg_enc)) {
++		ipseclog((LOG_ERR,
++		    "esp_schedule %s: crypto provider missing algorithm %d\n",
++		    algo->name, sav->alg_enc));
++		return EINVAL;
++	}
++
+ 	/* check for key length */
+ 	if (_KEYBITS(sav->key_enc) < algo->keymin ||
+ 	    _KEYBITS(sav->key_enc) > algo->keymax) {
+@@ -512,6 +583,12 @@ esp_descbc_mature(struct secasvar *sav)
+ 		return 1;
+ 	}
+ 
++	if (!esp_crypto_provider_ready(SADB_EALG_DESCBC)) {
++		ipseclog((LOG_ERR,
++		    "esp_descbc_mature: crypto provider lacks DES support.\n"));
++		return 1;
++	}
++
+ 	/* weak key check */
+ 	if (des_is_weak_key((des_cblock *)_KEYBUF(sav->key_enc))) {
+ 		ipseclog((LOG_ERR,
+@@ -552,6 +629,9 @@ esp_des_schedule(
+ 	struct secasvar *sav)
+ {
+ 	LCK_MTX_ASSERT(sadb_mutex, LCK_MTX_ASSERT_OWNED);
++	if (!esp_crypto_provider_ready(SADB_EALG_DESCBC)) {
++		return EINVAL;
++	}
+ 	if (des_ecb_key_sched((des_cblock *)_KEYBUF(sav->key_enc),
+ 	    (des_ecb_key_schedule *)sav->sched_enc)) {
+ 		return EINVAL;
+@@ -622,6 +702,12 @@ esp_cbc_mature(struct secasvar *sav)
+ 		    algo->name, sav->key_enc->sadb_key_bits));
+ 		return 1;
+ 	}
++	if (!esp_crypto_provider_ready(sav->alg_enc)) {
++		ipseclog((LOG_ERR,
++		    "esp_cbc_mature %s: crypto provider missing algorithm %d.\n",
++		    algo->name, sav->alg_enc));
++		return 1;
++	}
+ 	switch (sav->alg_enc) {
+ 	case SADB_EALG_3DESCBC:
+ 		/* weak key check */
+@@ -684,6 +770,12 @@ esp_gcm_mature(struct secasvar *sav)
+ 		    algo->name, sav->key_enc->sadb_key_bits));
+ 		return 1;
+ 	}
++	if (!esp_crypto_provider_ready(sav->alg_enc)) {
++		ipseclog((LOG_ERR,
++		    "esp_gcm_mature %s: crypto provider missing algorithm %d.\n",
++		    algo->name, sav->alg_enc));
++		return 1;
++	}
+ 	switch (sav->alg_enc) {
+ 	case SADB_X_EALG_AES_GCM:
+ 	case SADB_X_EALG_AES_GMAC:
+@@ -718,6 +810,10 @@ esp_3des_schedule(
+ {
+ 	LCK_MTX_ASSERT(sadb_mutex, LCK_MTX_ASSERT_OWNED);
+ 
++	if (!esp_crypto_provider_ready(SADB_EALG_3DESCBC)) {
++		return EINVAL;
++	}
++
+ 	if (des3_ecb_key_sched((des_cblock *)_KEYBUF(sav->key_enc),
+ 	    (des3_ecb_key_schedule *)sav->sched_enc)) {
+ 		return EINVAL;
 diff --git a/bsd/sys/disk_private.h b/bsd/sys/disk_private.h
 index 730d48c..2983417 100644
 --- a/bsd/sys/disk_private.h
@@ -1502,6 +2240,30 @@ index b897c9c..2d8e6ff 100644
  			panic("%s : Root of filesystem not a directory",
  			    __FUNCTION__);
  #else
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 942dc24..77283a4 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -11093,7 +11093,18 @@ unionread:
+ 	}
+ 
+ #if CONFIG_UNION_MOUNTS
+-	if ((user_ssize_t)bufsize == uio_resid(auio) &&
++	if (vp->v_mount != NULL && (vp->v_mount->mnt_flag & MNT_UNION) &&
++	    (user_ssize_t)bufsize > uio_resid(auio)) {
++		/*
++		 * Mirror getdirentriesattr(): clear eofflag after reading entries
++		 * from a union layer so getdirentries64() does not stamp
++		 * GETDIRENTRIES64_EOF before the next call traverses underneath.
++		 */
++		if (eofflag != NULL) {
++			*eofflag = 0;
++		}
++	} else if ((user_ssize_t)bufsize == uio_resid(auio) &&
++	    vp->v_mount != NULL &&
+ 	    (vp->v_mount->mnt_flag & MNT_UNION)) {
+ 		vnode_t uvp;
+ 
 diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
 index 64d187a..9fb5659 100644
 --- a/bsd/vm/vm_unix.c
@@ -1528,7 +2290,7 @@ index 64d187a..9fb5659 100644
  					("shared_region: %p [%d(%s)] map(%p:'%s'): "
  					"not on process' root volume nor preboot volume\n",
 diff --git a/config/MASTER b/config/MASTER
-index 1b97480..d68e8f5 100644
+index 1b97480..f3c415e 100644
 --- a/config/MASTER
 +++ b/config/MASTER
 @@ -112,6 +112,8 @@ options		CONFIG_WORKLOOP_DEBUG	# <config_workloop_debug>
@@ -1540,6 +2302,24 @@ index 1b97480..d68e8f5 100644
  options		FIFO		# fifo support			# <fifo>
  options		FDESC		# fdesc_fs support		# <fdesc>
  options		DEVFS		# devfs support			# <devfs>
+@@ -655,13 +657,13 @@ options         IOKIT		#				# <iokit>
+ #  configurable kernel related resources (CONFIG_THREAD_MAX needs to stay in
+ #  sync with bsd/conf/MASTER until we fix the config system... todo XXX
+ #
+-options   CONFIG_THREAD_MAX=2560		# <medium,large,xlarge>
+-options   CONFIG_THREAD_MAX=1536		# <small,xsmall>
++options   CONFIG_THREAD_MAX=2560		# <medium,large,xlarge,xsmall>
++options   CONFIG_THREAD_MAX=1536		# <small>
+ options   CONFIG_THREAD_MAX=1024		# <bsmall>
+ 
+-options   CONFIG_TASK_MAX=1024			# <medium,large,xlarge>
++options   CONFIG_TASK_MAX=1024			# <medium,large,xlarge,xsmall>
+ options   CONFIG_TASK_MAX=768			# <small,>
+-options   CONFIG_TASK_MAX=512			# <xsmall,bsmall>
++options   CONFIG_TASK_MAX=512			# <bsmall>
+ 
+ #
+ # Minimum zone map size: 115 MB
 diff --git a/config/newvers.pl b/config/newvers.pl
 index 443e76d..c9fa8ed 100755
 --- a/config/newvers.pl
@@ -1552,6 +2332,19 @@ index 443e76d..c9fa8ed 100755
  
  my $file;
  foreach $file (@ARGV) {
+diff --git a/iokit/IOKit/assert.h b/iokit/IOKit/assert.h
+index cb50d2f..959018c 100644
+--- a/iokit/IOKit/assert.h
++++ b/iokit/IOKit/assert.h
+@@ -35,7 +35,7 @@ extern "C" {
+ #endif
+ 
+ #ifdef KERNEL
+-#if IOASSERT
++#if IOASSERT && !defined(ARM64_BOARD_CONFIG_BCM2837)
+ #undef MACH_ASSERT
+ #define MACH_ASSERT     1
+ #endif
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
 index 4b42199..e730129 100644
 --- a/iokit/Kernel/IOPMrootDomain.cpp
@@ -1950,7 +2743,7 @@ index 1acd4fe..c96a891 100644
  ifeq ($(origin HOST_CODESIGN_ALLOCATE),undefined)
  	export HOST_CODESIGN_ALLOCATE	:= $(shell $(XCRUN) -sdk $(HOST_SDKROOT) -find codesign_allocate)
 diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
-index e37762b..3b8b8ec 100644
+index e37762b..28d435e 100644
 --- a/makedefs/MakeInc.def
 +++ b/makedefs/MakeInc.def
 @@ -29,7 +29,7 @@ SUPPORTED_ARM64_MACHINE_CONFIGS = NONE
@@ -1966,11 +2759,29 @@ index e37762b..3b8b8ec 100644
  MACHINE_FLAGS_ARM64_T8142 = -DARM64_BOARD_CONFIG_T8142 			-mcpu=apple-m4+memtag+predres2
  
  MACHINE_FLAGS_ARM64_VMAPPLE = -DARM64_BOARD_CONFIG_VMAPPLE              -march=armv8.5a+sme2
-+MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -Xclang -target-feature -Xclang +pan
++MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837 -Xclang -target-feature -Xclang +pan -Xclang -target-feature -Xclang +tlb-rmi
  
  
  #
-@@ -1148,10 +1149,14 @@ LDFILES_KERNEL_ONLY = $(TARGET)/all-kpi.exp $(TARGET)/all-alias.exp $(TARGET)/sy
+@@ -773,6 +774,9 @@ ifeq ($(PLATFORM),iPhoneOS)
+ # CFLAGS_DEVELOPMENT is folded into CFLAGS_KASAN. For the time being we leave this check here,
+ # as we work (independently) to both break the CFLAGS direct dependency and commonize the
+ # sanitizer runtimes.
++# Wave-51: disable minimal UBSan signed-integer-overflow instrumentation on BCM2837 DEVELOPMENT
++# (eliminates 8,173 __ubsan_handle_* hot-path checks while keeping all dev/JB/diag facilities intact).
++ifeq ($(filter BCM2837,$(CURRENT_MACHINE_CONFIG)),)
+ UBSAN_MINIMAL_RUNTIME := DEVELOPMENT DEBUG
+ ifneq ($(filter $(CURRENT_KERNEL_CONFIG), $(UBSAN_MINIMAL_RUNTIME)),)
+ 
+@@ -790,6 +794,7 @@ UBSAN_CHECKS_FATAL =
+ UBSAN_DISABLED =
+ endif
+ endif
++endif
+ 
+ endif
+ 
+@@ -1148,10 +1153,14 @@ LDFILES_KERNEL_ONLY = $(TARGET)/all-kpi.exp $(TARGET)/all-alias.exp $(TARGET)/sy
  # Default runtime libraries to be linked with the kernel
  #
  LD_KERNEL_LIBS	   = -lcc_kext
@@ -2013,7 +2824,7 @@ index 75abb07..eef2f06 100644
  		cpu_topology.h \
  		dbgwrap.h \
 diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
-index 6690846..c451e55 100644
+index 6690846..5071b8e 100644
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
 @@ -75,6 +75,9 @@
@@ -2173,11 +2984,67 @@ index 6690846..c451e55 100644
  
  #if APPLE_ARM64_ARCH_FAMILY
  	configure_late_apple_regs(false);
+@@ -854,7 +887,7 @@ arm_init_idle_cpu(
+ #if __arm64__
+ 	wfe_timeout_init();
+ 	pmap_clear_user_ttb();
+-	flush_mmu_tlb();
++	flush_core_tlb();
+ #endif
+ 
+ #ifdef  APPLETYPHOON
 diff --git a/osfmk/arm/cpuid.c b/osfmk/arm/cpuid.c
-index 2b838e7..4861816 100644
+index 2b838e7..ee2e9ea 100644
 --- a/osfmk/arm/cpuid.c
 +++ b/osfmk/arm/cpuid.c
-@@ -91,6 +91,12 @@ do_cpuid(void)
+@@ -73,6 +73,46 @@ typedef union {
+ 	uint32_t           value;
+ } arm_cache_ccsidr_info_t;
+ 
++/* W50_CCIDX_PURE_START */
++/*
++ * Wave-50: ARMv8.3+ FEAT_CCIDX 64-bit CCSIDR_EL1 geometry decoder (host-testable, FP_ARITH=0).
++ *   - Legacy 32-bit (ccidx==false): LineSize[2:0], Assoc[12:3], NumSets[27:13], c_type[31:28].
++ *   - FEAT_CCIDX 64-bit (ccidx==true): LineSize[2:0], Assoc[23:3], NumSets[55:32]; [31:28] RES0.
++ */
++static inline uint32_t
++hakios_decode_ccsidr_w50(uint64_t ccsidr, bool ccidx,
++    uint32_t *linesz_out, uint32_t *assoc_out, uint32_t *numsets_out, uint32_t *raw_ctype_out)
++{
++	uint32_t line_exp = (uint32_t)(ccsidr & 0x7ull);
++	uint32_t linesz = 4u * (1u << (line_exp + 2u));
++	uint32_t assoc, numsets, raw_ctype;
++
++	if (ccidx) {
++		assoc = (uint32_t)(((ccsidr >> 3) & 0x1fffffull) + 1ull);
++		numsets = (uint32_t)(((ccsidr >> 32) & 0xffffffull) + 1ull);
++		raw_ctype = 0x4u; /* CACHE_WRITE_BACK: [31:28] are RES0 under FEAT_CCIDX */
++	} else {
++		assoc = (uint32_t)(((ccsidr >> 3) & 0x3ffull) + 1ull);
++		numsets = (uint32_t)(((ccsidr >> 13) & 0x7fffull) + 1ull);
++		raw_ctype = (uint32_t)((ccsidr >> 28) & 0xfull);
++	}
++	if (linesz_out != NULL) {
++		*linesz_out = linesz;
++	}
++	if (assoc_out != NULL) {
++		*assoc_out = assoc;
++	}
++	if (numsets_out != NULL) {
++		*numsets_out = numsets;
++	}
++	if (raw_ctype_out != NULL) {
++		*raw_ctype_out = raw_ctype;
++	}
++	uint64_t total = (uint64_t)numsets * (uint64_t)linesz * (uint64_t)assoc;
++	return (total > 0xffffffffull) ? 0xffffffffu : (uint32_t)total;
++}
++/* W50_CCIDX_PURE_END */
++
+ /* Statics */
+ 
+ static SECURITY_READ_ONLY_LATE(arm_cpu_info_t) cpuid_cpu_info;
+@@ -91,6 +131,12 @@ do_cpuid(void)
  
  #if defined(HAS_APPLE_PAC)
  	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8E;
@@ -2190,6 +3057,126 @@ index 2b838e7..4861816 100644
  #else /* defined(HAS_APPLE_PAC) */
  	cpuid_cpu_info.arm_info.arm_arch = CPU_ARCH_ARMv8;
  #endif /* defined(HAS_APPLE_PAC) */
+@@ -415,7 +461,12 @@ void
+ do_cacheid(void)
+ {
+ 	arm_cache_clidr_info_t arm_cache_clidr_info;
+-	arm_cache_ccsidr_info_t arm_cache_ccsidr_info;
++	uint64_t ccsidr_raw;
++	uint32_t c_linesz = 0, c_assoc = 0, c_numsets = 0, raw_ctype = 0, c_size = 0;
++	bool has_ccidx = false;
++#if defined(__arm64__)
++	has_ccidx = ((__builtin_arm_rsr64("ID_AA64MMFR2_EL1") & ID_AA64MMFR2_EL1_CCIDX_MASK) != 0ull);
++#endif
+ 
+ 	/*
+ 	 * We only need to parse cache geometry parameters once per cluster type.
+@@ -444,11 +495,12 @@ do_cacheid(void)
+ 	/* Select L1 data/unified cache */
+ 
+ 	machine_write_csselr(CSSELR_L1, CSSELR_DATA_UNIFIED);
+-	arm_cache_ccsidr_info.value = machine_read_ccsidr();
++	ccsidr_raw = has_ccidx ? machine_read_ccsidr64() : (uint64_t)machine_read_ccsidr();
++	c_size = hakios_decode_ccsidr_w50(ccsidr_raw, has_ccidx, &c_linesz, &c_assoc, &c_numsets, &raw_ctype);
+ 
+ 	cpuid_cache_info_p->c_unified = (arm_cache_clidr_info.bits.Ctype1 == 0x4) ? 1 : 0;
+ 
+-	switch (arm_cache_ccsidr_info.bits.c_type) {
++	switch (raw_ctype) {
+ 	case 0x1:
+ 		cpuid_cache_info_p->c_type = CACHE_WRITE_ALLOCATION;
+ 		break;
+@@ -465,14 +517,14 @@ do_cacheid(void)
+ 		cpuid_cache_info_p->c_type = CACHE_UNKNOWN;
+ 	}
+ 
+-	cpuid_cache_info_p->c_linesz = 4 * (1 << (arm_cache_ccsidr_info.bits.LineSize + 2));
+-	cpuid_cache_info_p->c_assoc = (arm_cache_ccsidr_info.bits.Assoc + 1);
++	cpuid_cache_info_p->c_linesz = c_linesz;
++	cpuid_cache_info_p->c_assoc = c_assoc;
+ 
+ 	/* I cache size */
+-	cpuid_cache_info_p->c_isize = (arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
++	cpuid_cache_info_p->c_isize = c_size;
+ 
+ 	/* D cache size */
+-	cpuid_cache_info_p->c_dsize = (arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
++	cpuid_cache_info_p->c_dsize = c_size;
+ 
+ 
+ 	if ((arm_cache_clidr_info.bits.Ctype3 == 0x4) ||
+@@ -485,11 +537,12 @@ do_cacheid(void)
+ 			/* Select L2 data cache */
+ 			machine_write_csselr(CSSELR_L2, CSSELR_DATA_UNIFIED);
+ 		}
+-		arm_cache_ccsidr_info.value = machine_read_ccsidr();
++		ccsidr_raw = has_ccidx ? machine_read_ccsidr64() : (uint64_t)machine_read_ccsidr();
++		c_size = hakios_decode_ccsidr_w50(ccsidr_raw, has_ccidx, &c_linesz, &c_assoc, &c_numsets, NULL);
+ 
+-		cpuid_cache_info_p->c_linesz = 4 * (1 << (arm_cache_ccsidr_info.bits.LineSize + 2));
+-		cpuid_cache_info_p->c_assoc = (arm_cache_ccsidr_info.bits.Assoc + 1);
+-		cpuid_cache_info_p->c_l2size = (arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz * cpuid_cache_info_p->c_assoc;
++		cpuid_cache_info_p->c_linesz = c_linesz;
++		cpuid_cache_info_p->c_assoc = c_assoc;
++		cpuid_cache_info_p->c_l2size = c_size;
+ 		cpuid_cache_info_p->c_inner_cache_size = cpuid_cache_info_p->c_dsize;
+ 		cpuid_cache_info_p->c_bulksize_op = cpuid_cache_info_p->c_l2size;
+ 
+@@ -507,7 +560,7 @@ do_cacheid(void)
+ 		 * TODO: Are there any special considerations for our unusual
+ 		 * cache geometries (3MB)?
+ 		 */
+-		vm_cache_geometry_colors = ((arm_cache_ccsidr_info.bits.NumSets + 1) * cpuid_cache_info_p->c_linesz) / PAGE_SIZE;
++		vm_cache_geometry_colors = (uint32_t)(((uint64_t)c_numsets * (uint64_t)cpuid_cache_info_p->c_linesz) / PAGE_SIZE);
+ 		kprintf(" vm_cache_geometry_colors: %d\n", vm_cache_geometry_colors);
+ 	} else {
+ 		cpuid_cache_info_p->c_l2size = 0;
+@@ -518,11 +571,9 @@ do_cacheid(void)
+ 
+ 	if (cpuid_cache_info_p->c_unified == 0) {
+ 		machine_write_csselr(CSSELR_L1, CSSELR_INSTR);
+-		arm_cache_ccsidr_info.value = machine_read_ccsidr();
+-		uint32_t c_linesz = 4 * (1 << (arm_cache_ccsidr_info.bits.LineSize + 2));
+-		uint32_t c_assoc = (arm_cache_ccsidr_info.bits.Assoc + 1);
++		ccsidr_raw = has_ccidx ? machine_read_ccsidr64() : (uint64_t)machine_read_ccsidr();
+ 		/* I cache size */
+-		cpuid_cache_info_p->c_isize = (arm_cache_ccsidr_info.bits.NumSets + 1) * c_linesz * c_assoc;
++		cpuid_cache_info_p->c_isize = hakios_decode_ccsidr_w50(ccsidr_raw, has_ccidx, NULL, NULL, NULL, NULL);
+ 	}
+ 
+ 	if (cpuid_cache_info_p == cpuid_cache_info_boot_cpu) {
+diff --git a/osfmk/arm/cpuid_internal.h b/osfmk/arm/cpuid_internal.h
+index 741a738..171e5a9 100644
+--- a/osfmk/arm/cpuid_internal.h
++++ b/osfmk/arm/cpuid_internal.h
+@@ -41,6 +41,7 @@ arm_mvfp_info_t *machine_arm_mvfp_info(void);
+ uint32_t machine_read_midr(void);
+ uint32_t machine_read_clidr(void);
+ uint32_t machine_read_ccsidr(void);
++uint64_t machine_read_ccsidr64(void);
+ 
+ // CSSELR_EL1.Level bits position 0b1110.
+ typedef enum {
+diff --git a/osfmk/arm/machine_cpuid.c b/osfmk/arm/machine_cpuid.c
+index 128d5f6..7e0a43b 100644
+--- a/osfmk/arm/machine_cpuid.c
++++ b/osfmk/arm/machine_cpuid.c
+@@ -61,6 +61,15 @@ machine_read_ccsidr(void)
+ 	return (uint32_t)ccsidr;
+ }
+ 
++uint64_t
++machine_read_ccsidr64(void)
++{
++	uint64_t ccsidr;
++	__asm__ volatile ("mrs	%0, CCSIDR_EL1"  : "=r" (ccsidr));
++
++	return ccsidr;
++}
++
+ void
+ machine_write_csselr(csselr_cache_level level, csselr_cache_type type)
+ {
 diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
 index be2252c..53ac1b5 100644
 --- a/osfmk/arm/model_dep.c
@@ -2318,7 +3305,7 @@ index be2252c..53ac1b5 100644
  	}
  	os_atomic_clear_exclusive();
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index 19e7e67..3f610a5 100644
+index 19e7e67..5898375 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
 @@ -93,6 +93,8 @@
@@ -2330,7 +3317,52 @@ index 19e7e67..3f610a5 100644
  #include <san/kasan.h>
  #include <sys/cdefs.h>
  
-@@ -1943,7 +1945,12 @@ pmap_map_bd_with_options(
+@@ -495,6 +497,25 @@ SIMPLE_LOCK_DECLARE(phys_backup_lock, 0);
+ 
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_first_phys = (pmap_paddr_t) 0;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)   vm_last_phys = (pmap_paddr_t) 0;
++SECURITY_READ_ONLY_LATE(struct pmap_extra_ram_range) pmap_extra_ram[PMAP_EXTRA_RAM_MAX];
++SECURITY_READ_ONLY_LATE(unsigned int)   pmap_extra_ram_count = 0;
++SECURITY_READ_ONLY_LATE(unsigned int)   pmap_extra_ram_pages = 0;
++SECURITY_READ_ONLY_LATE(vm_size_t)      pmap_extra_ram_bytes = 0;
++
++int
++arm_is_physmem(unsigned long pa)
++{
++	if (__probable((pa - gPhysBase) < gPhysSize)) {
++		return 1;
++	}
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		if (pa >= pmap_extra_ram[i].base &&
++		    pa < pmap_extra_ram[i].base + pmap_extra_ram[i].size) {
++			return 1;
++		}
++	}
++	return 0;
++}
+ 
+ SECURITY_READ_ONLY_LATE(boolean_t)      pmap_initialized = FALSE;       /* Has pmap_init completed? */
+ 
+@@ -533,6 +554,9 @@ MARK_AS_PMAP_DATA SIMPLE_LOCK_DECLARE(asid_lock, 0);
+ SECURITY_READ_ONLY_LATE(uint32_t) pmap_max_asids = 0;
+ SECURITY_READ_ONLY_LATE(uint16_t) asid_chunk_size = 0;
+ SECURITY_READ_ONLY_LATE(__static_testable bitmap_t*) asid_bitmap;
++#if __ARM_RANGE_TLBI__
++SECURITY_READ_ONLY_LATE(bool) gARM_FEAT_TLBIRANGE = false;
++#endif /* __ARM_RANGE_TLBI__ */
+ #if !HAS_16BIT_ASID
+ SECURITY_READ_ONLY_LATE(int) pmap_asid_plru = 1;
+ static bitmap_t asid_plru_bitmap[BITMAP_LEN(MAX_HW_ASIDS)] MARK_AS_PMAP_DATA;
+@@ -1544,7 +1568,7 @@ pmap_set_xprr_perm(
+ {
+ 	pvh_assert_locked(pai);
+ 
+-	const vm_offset_t kva = phystokv(vm_first_phys + (pmap_paddr_t)ptoa(pai));
++	const vm_offset_t kva = phystokv(pai_to_pa(pai));
+ 	pt_entry_t * const ptep = pmap_pte(kernel_pmap, kva);
+ 
+ 	pmap_set_pte_xprr_perm(ptep, expected_perm, new_perm);
+@@ -1943,7 +1967,12 @@ pmap_map_bd_with_options(
  
  	switch (options & PMAP_MAP_BD_MASK) {
  	case PMAP_MAP_BD_WCOMB:
@@ -2343,7 +3375,53 @@ index 19e7e67..3f610a5 100644
  			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS
-@@ -4952,8 +4959,8 @@ pmap_page_protect_options_with_flush_range(
+@@ -2365,6 +2394,9 @@ pmap_bootstrap(
+ 	virtual_space_end = VM_MAX_KERNEL_ADDRESS;
+ 
+ 	bitmap_full(&asid_bitmap[0], pmap_max_asids);
++#if __ARM_RANGE_TLBI__
++	gARM_FEAT_TLBIRANGE = (((__builtin_arm_rsr64("ID_AA64ISAR0_EL1") >> 56) & 0xfull) >= 2ull);
++#endif /* __ARM_RANGE_TLBI__ */
+ #if !HAS_16BIT_ASID
+ 	bitmap_full(&asid_plru_bitmap[0], MAX_HW_ASIDS);
+ 	// Clear the highest-order bit, which corresponds to MAX_HW_ASIDS + 1
+@@ -2819,7 +2851,7 @@ pmap_init(
+ 	 *	structures for pages we allocate to be page tables in
+ 	 *	pmap_expand().
+ 	 */
+-	_vm_object_allocate(mem_size, pmap_object, VM_MAP_SERIAL_SPECIAL);
++	_vm_object_allocate(mem_size + pmap_extra_ram_bytes, pmap_object, VM_MAP_SERIAL_SPECIAL);
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
+@@ -4120,7 +4152,7 @@ pmap_set_ptov_ap(unsigned int pai __unused, unsigned int ap __unused, boolean_t
+ {
+ #if __ARM_PTE_PHYSMAP__
+ 	pvh_assert_locked(pai);
+-	vm_offset_t kva = phystokv(vm_first_phys + (pmap_paddr_t)ptoa(pai));
++	vm_offset_t kva = phystokv(pai_to_pa(pai));
+ 	pt_entry_t *pte_p = pmap_pte(kernel_pmap, kva);
+ 
+ 	pt_entry_t tmplate = *pte_p;
+@@ -4510,7 +4542,7 @@ pmap_remove_options(
+ 	while (va < end) {
+ 		vm_map_address_t l;
+ 
+-#if XNU_TARGET_OS_XR
++#if XNU_TARGET_OS_XR || defined(__arm64__)
+ 		/* rdar://84856940 */
+ 		unsigned int const BATCH_SIZE = 128 * pt_attr_leaf_size(pt_attr);
+ 
+@@ -4743,7 +4775,7 @@ pmap_switch_internal(
+ 		 * with the incoming pmap's nested region.  However, the ARMv8 ARM is not crystal clear
+ 		 * on whether such a global/inactive-nonglobal overlap is acceptable, so we may need
+ 		 * to consider additional invalidation here in the future. */
+-		if ((npages_prev >= ARM64_TLB_RANGE_MIN_PAGES) && (npages_prev <= ARM64_TLB_RANGE_MAX_PAGES)) {
++		if (gARM_FEAT_TLBIRANGE && (npages_prev >= ARM64_TLB_RANGE_MIN_PAGES) && (npages_prev <= ARM64_TLB_RANGE_MAX_PAGES)) {
+ 			flush_core_tlb_allrange_async(generate_rtlbi_param((ppnum_t)npages_prev, 0, last_nested_region_addr, page_shift_prev));
+ 		} else {
+ 			/*
+@@ -4952,8 +4984,8 @@ pmap_page_protect_options_with_flush_range(
  			}
  #endif
  			if (remove && (options & PMAP_OPTIONS_COMPRESSOR)) {
@@ -2354,7 +3432,7 @@ index 19e7e67..3f610a5 100644
  			}
  			goto protect_skip_pve_pass1;
  		}
-@@ -6028,7 +6035,16 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
+@@ -6028,7 +6060,16 @@ wimg_to_pte(unsigned int wimg, pmap_paddr_t pa)
  		pte |= ARM_PTE_NX | ARM_PTE_PNX;
  		break;
  	case VM_WIMG_WCOMB:
@@ -2371,7 +3449,7 @@ index 19e7e67..3f610a5 100644
  			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
  		} else {
  #if HAS_FEAT_XS
-@@ -7235,7 +7251,8 @@ void
+@@ -7235,7 +7276,8 @@ void
  pmap_sync_page_attributes_phys(
  	ppnum_t pp)
  {
@@ -2381,7 +3459,83 @@ index 19e7e67..3f610a5 100644
  }
  
  #if CONFIG_COREDUMP
-@@ -12243,7 +12260,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -7721,6 +7763,9 @@ pmap_clear_refmod_range_options(
+ 	unsigned int options __unused)
+ {
+ #if __ARM_RANGE_TLBI__
++	if (!gARM_FEAT_TLBIRANGE) {
++		return false;
++	}
+ 	unsigned int    bits;
+ 	bits = pmap_clear_refmod_mask_to_modified_bits(mask);
+ 	phys_attribute_clear_range(pmap, start, end, bits, options);
+@@ -7804,14 +7849,19 @@ pmap_disconnect(
+ boolean_t
+ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ {
+-	if (ptoa(first) >= vm_last_phys) {
+-		return FALSE;
++	pmap_paddr_t first_pa = ptoa(first);
++	pmap_paddr_t last_pa = ptoa(last);
++	if (first_pa < vm_last_phys && last_pa >= vm_first_phys) {
++		return TRUE;
+ 	}
+-	if (ptoa(last) < vm_first_phys) {
+-		return FALSE;
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		pmap_paddr_t rlo = pmap_extra_ram[i].base;
++		pmap_paddr_t rhi = rlo + pmap_extra_ram[i].size;
++		if (first_pa < rhi && last_pa >= rlo) {
++			return TRUE;
++		}
+ 	}
+-
+-	return TRUE;
++	return FALSE;
+ }
+ 
+ /*
+@@ -9032,7 +9082,7 @@ pmap_set_ppl_hashed_flag(const pmap_paddr_t addr)
+ MARK_AS_PMAP_TEXT void
+ pmap_clear_ppl_hashed_flag_all(void)
+ {
+-	const unsigned int last_index = pa_index(vm_last_phys);
++	const unsigned int last_index = pa_index(vm_last_phys) + pmap_extra_ram_pages;
+ 	pv_entry_t **pv_h = NULL;
+ 
+ 	for (int pai = 0; pai < last_index; ++pai) {
+@@ -9056,7 +9106,7 @@ pmap_clear_ppl_hashed_flag_all(void)
+ MARK_AS_PMAP_TEXT void
+ pmap_check_ppl_hashed_flag_all(void)
+ {
+-	const unsigned int last_index = pa_index(vm_last_phys);
++	const unsigned int last_index = pa_index(vm_last_phys) + pmap_extra_ram_pages;
+ 	pv_entry_t **pv_h = NULL;
+ 
+ 	for (int pai = 0; pai < last_index; ++pai) {
+@@ -10537,7 +10587,12 @@ flush_mmu_tlb_region_asid_async(
+ 
+ 	asid = pmap->hw_asid;
+ 
++#if __ARM_RANGE_TLBI__
++	const size_t full_flush_thresh = gARM_FEAT_TLBIRANGE ? ARM64_FULL_TLB_FLUSH_THRESHOLD : 256;
++	if (npages > full_flush_thresh) {
++#else
+ 	if (npages > ARM64_FULL_TLB_FLUSH_THRESHOLD) {
++#endif
+ 		boolean_t       flush_all = FALSE;
+ 
+ 		if ((asid == 0) || (pmap->type == PMAP_TYPE_NESTED)) {
+@@ -10551,7 +10606,7 @@ flush_mmu_tlb_region_asid_async(
+ 		return;
+ 	}
+ #if __ARM_RANGE_TLBI__
+-	if (npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
++	if (gARM_FEAT_TLBIRANGE && npages > ARM64_RANGE_TLB_FLUSH_THRESHOLD) {
+ 		/**
+ 		 * Note that casting npages to 32 bits here is always safe thanks to
+ 		 * the ARM64_FULL_TLB_FLUSH_THRESHOLD check above.
+@@ -12243,7 +12298,8 @@ pmap_cs_lockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_lockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -2391,7 +3545,7 @@ index 19e7e67..3f610a5 100644
  #endif
  }
  
-@@ -12253,7 +12271,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
+@@ -12253,7 +12309,8 @@ pmap_cs_unlockdown_pages(vm_address_t kva, vm_size_t size, bool ppl_writable)
  #if XNU_MONITOR
  	pmap_ppl_unlockdown_pages(kva, size, PVH_FLAG_LOCKDOWN_CS, ppl_writable);
  #else
@@ -2420,6 +3574,148 @@ index f9e841f..8a7eb33 100644
  #endif /* defined(ARM_LARGE_MEMORY) */
  
  typedef uint64_t tt_entry_t; /* translation table entry type */
+diff --git a/osfmk/arm/pmap/pmap_data.c b/osfmk/arm/pmap/pmap_data.c
+index 9c758b0..2845b6a 100644
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -619,8 +619,9 @@ pmap_data_bootstrap(void)
+ 	 * To do this, start by calculating the number of leaf page tables that are
+ 	 * needed to cover all of kernel-managed physical memory.
+ 	 */
++	const uint64_t total_managed_mem = mem_size + pmap_extra_ram_bytes;
+ 	const uint32_t num_leaf_page_tables =
+-	    (uint32_t)(mem_size / ((PAGE_SIZE / sizeof(pt_entry_t)) * ARM_PGBYTES));
++	    (uint32_t)(total_managed_mem / ((PAGE_SIZE / sizeof(pt_entry_t)) * ARM_PGBYTES));
+ 
+ 	/**
+ 	 * There should be one PTD per page table (times 2 since we want twice the
+@@ -635,7 +636,7 @@ pmap_data_bootstrap(void)
+ 	vm_size_t ptd_root_table_size = num_ptd_pages * PAGE_SIZE;
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory. */
+-	unsigned int npages = (unsigned int)atop(mem_size);
++	unsigned int npages = (unsigned int)atop(mem_size) + pmap_extra_ram_pages;
+ 
+ 	/* The pv_head_table and pp_attr_table both have one entry per VM page. */
+ 	const vm_size_t pp_attr_table_size = npages * sizeof(pp_attr_t);
+@@ -1235,7 +1236,7 @@ pmap_enqueue_pages(vm_page_t list)
+ 
+ 	_vm_page_list_foreach_consume(mem, &list) {
+ 		const vm_object_offset_t offset =
+-		    (vm_object_offset_t) ((ptoa(VM_PAGE_GET_PHYS_PAGE(mem))) - gPhysBase);
++		    (vm_object_offset_t) ptoa(pa_index(ptoa(VM_PAGE_GET_PHYS_PAGE(mem))));
+ 
+ 		vm_page_insert_internal(mem, pmap_object, offset,
+ 		    VM_KERN_MEMORY_PTE, VMPI_NONE, &delayed_acct);
+@@ -1553,7 +1554,7 @@ pmap_pages_free(pmap_paddr_t pa, __assert_only unsigned size)
+ 		 * Remove the page from the pmap's VM object and return it back to the
+ 		 * VM's global free list of pages.
+ 		 */
+-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
++		mem = vm_page_lookup(pmap_object, (vm_object_offset_t)ptoa(pa_index(pa)));
+ 		assert(mem != VM_PAGE_NULL);
+ 		assert(VM_PAGE_WIRED(mem));
+ 		vm_page_lock_queues();
+@@ -2626,7 +2627,7 @@ pmap_remove_pv(
+ 	}
+ #endif /* PVH_FLAG_EXEC */
+ 	if (__improbable((pvh_flags & PVH_FLAG_FLUSH_NEEDED) && pvh_test_type(pvh, PVH_TYPE_NULL))) {
+-		pmap_flush_noncoherent_page((pmap_paddr_t)ptoa(pai) + vm_first_phys);
++		pmap_flush_noncoherent_page(pai_to_pa(pai));
+ 	}
+ 
+ 	*is_internal_p = is_internal;
+diff --git a/osfmk/arm/pmap/pmap_data.h b/osfmk/arm/pmap/pmap_data.h
+index f66dfba..9af04b7 100644
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -62,6 +62,17 @@
+  */
+ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+ 
++#define PMAP_EXTRA_RAM_MAX 16
++struct pmap_extra_ram_range {
++	pmap_paddr_t base;
++	vm_size_t size;
++	unsigned int base_pai;
++};
++extern struct pmap_extra_ram_range pmap_extra_ram[PMAP_EXTRA_RAM_MAX];
++extern unsigned int pmap_extra_ram_count;
++extern unsigned int pmap_extra_ram_pages;
++extern vm_size_t pmap_extra_ram_bytes;
++
+ /**
+  * Return whether the given address represents a kernel-managed physical page.
+  *
+@@ -74,7 +85,16 @@ extern pmap_paddr_t vm_first_phys, vm_last_phys;
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
+-	return (pa >= vm_first_phys) && (pa < vm_last_phys);
++	if (__probable((pa >= vm_first_phys) && (pa < vm_last_phys))) {
++		return true;
++	}
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		if (pa >= pmap_extra_ram[i].base &&
++		    pa < pmap_extra_ram[i].base + pmap_extra_ram[i].size) {
++			return true;
++		}
++	}
++	return false;
+ }
+ 
+ /**
+@@ -98,9 +118,37 @@ pa_valid(pmap_paddr_t pa)
+ static inline unsigned int
+ pa_index(pmap_paddr_t pa)
+ {
++	if (__probable((pa >= vm_first_phys) && (pa <= vm_last_phys))) {
++		return (unsigned int)atop(pa - vm_first_phys);
++	}
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		if (pa >= pmap_extra_ram[i].base &&
++		    pa < pmap_extra_ram[i].base + pmap_extra_ram[i].size) {
++			return pmap_extra_ram[i].base_pai +
++			    (unsigned int)atop(pa - pmap_extra_ram[i].base);
++		}
++	}
+ 	return (unsigned int)atop(pa - vm_first_phys);
+ }
+ 
++static inline pmap_paddr_t
++pai_to_pa(unsigned int pai)
++{
++	const unsigned int prim = (unsigned int)atop(vm_last_phys - vm_first_phys);
++	if (__probable(pai < prim)) {
++		return vm_first_phys + (pmap_paddr_t)ptoa(pai);
++	}
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		const unsigned int cnt = (unsigned int)atop(pmap_extra_ram[i].size);
++		if (pai >= pmap_extra_ram[i].base_pai &&
++		    pai < pmap_extra_ram[i].base_pai + cnt) {
++			return pmap_extra_ram[i].base +
++			    (pmap_paddr_t)ptoa(pai - pmap_extra_ram[i].base_pai);
++		}
++	}
++	return vm_first_phys + (pmap_paddr_t)ptoa(pai);
++}
++
+ /* See the definition of pv_head_table for more information. */
+ extern pv_entry_t **pv_head_table;
+ 
+diff --git a/osfmk/arm/pmap/pmap_ppl_interface.c b/osfmk/arm/pmap/pmap_ppl_interface.c
+index ad24fbf..4a86adc 100644
+--- a/osfmk/arm/pmap/pmap_ppl_interface.c
++++ b/osfmk/arm/pmap/pmap_ppl_interface.c
+@@ -139,7 +139,7 @@ pmap_release_ppl_pages_to_kernel(void)
+ 		 */
+ 		vm_object_lock(pmap_object);
+ 
+-		mem = vm_page_lookup(pmap_object, (pa - gPhysBase));
++		mem = vm_page_lookup(pmap_object, (vm_object_offset_t)ptoa(pa_index(pa)));
+ 		assert(mem != VM_PAGE_NULL);
+ 		assert(VM_PAGE_WIRED(mem));
+ 
 diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
 index 58ad17e..898cc71 100644
 --- a/osfmk/arm/rtclock.c
@@ -2460,6 +3756,282 @@ index 58ad17e..898cc71 100644
  }
  
  void
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 756af52..a01aeec 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -369,7 +369,20 @@ typedef struct {
+ #if HAS_MTE
+ #define PTOV_TABLE_SIZE 9
+ #else /* HAS_MTE */
+-#define PTOV_TABLE_SIZE 8
++#define PTOV_TABLE_SIZE 24
++#define PMAP_EXTRA_RAM_MAX 16
++struct pmap_extra_ram_range {
++	pmap_paddr_t base;
++	vm_size_t size;
++	unsigned int base_pai;
++};
++extern struct pmap_extra_ram_range pmap_extra_ram[PMAP_EXTRA_RAM_MAX];
++extern unsigned int pmap_extra_ram_count;
++extern unsigned int pmap_extra_ram_pages;
++extern vm_size_t pmap_extra_ram_bytes;
++extern void vm_page_create_canonical(ppnum_t phys_page);
++extern ppnum_t vm_pages_first_pnum;
++extern ppnum_t pmap_first_pnum;
+ #endif /* HAS_MTE */
+ 
+ SECURITY_READ_ONLY_LATE(static ptov_table_entry)        ptov_table[PTOV_TABLE_SIZE];
+@@ -1513,6 +1526,114 @@ SECURITY_READ_ONLY_LATE(static unsigned int) ptov_index = 0;
+ #define ROUND_L1(addr) (((addr) + ARM_TT_L1_OFFMASK) & ~(ARM_TT_L1_OFFMASK))
+ #define ROUND_TWIG(addr) (((addr) + ARM_TT_TWIG_OFFMASK) & ~(ARM_TT_TWIG_OFFMASK))
+ 
++static void
++arm_vm_parse_extra_ram(pmap_paddr_t prim_base, vm_size_t prim_size, vm_size_t prim_real_size)
++{
++	int enable = 1, allow_low = 1;
++	DTEntry chosen;
++	uint64_t const *ranges = NULL;
++	unsigned int prop_size = 0;
++
++	(void)PE_parse_boot_argn("extra_ram", &enable, sizeof(enable));
++	(void)PE_parse_boot_argn("extra_ram_low", &allow_low, sizeof(allow_low));
++	if (!enable) {
++		kprintf("extra-ram: disabled by boot-arg\n");
++		return;
++	}
++	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess) {
++		return;
++	}
++	if (SecureDTGetProperty(chosen, "extra-ram-ranges", (void const **)&ranges, &prop_size) != kSuccess ||
++	    ranges == NULL || prop_size < 16 || (prop_size % 16) != 0) {
++		return;
++	}
++	unsigned int n = prop_size / 16;
++	if (n > PMAP_EXTRA_RAM_MAX) {
++		n = PMAP_EXTRA_RAM_MAX;
++	}
++	unsigned int next_pai = (unsigned int)atop(prim_size);
++	pmap_paddr_t prim_hi = prim_base + prim_real_size;
++	for (unsigned int i = 0; i < n; i++) {
++		pmap_paddr_t base = (pmap_paddr_t)ranges[i * 2];
++		vm_size_t len = (vm_size_t)ranges[i * 2 + 1];
++		if (len == 0 || (base & PAGE_MASK) != 0 || (len & PAGE_MASK) != 0) {
++			continue;
++		}
++		if (base + len < base) {
++			continue;
++		}
++		if (base < prim_hi && base + len > prim_base) {
++			continue;
++		}
++		if (!allow_low && base < 0x100000000ULL) {
++			kprintf("extra-ram: skip low %#llx len %#lx (extra_ram_low=0)\n",
++			    (unsigned long long)base, (unsigned long)len);
++			continue;
++		}
++		if (base < gDramBase || (base + len) > (gDramBase + gDramSize)) {
++			kprintf("extra-ram: skip out-of-dram %#llx len %#lx\n",
++			    (unsigned long long)base, (unsigned long)len);
++			continue;
++		}
++		pmap_extra_ram[pmap_extra_ram_count].base = base;
++		pmap_extra_ram[pmap_extra_ram_count].size = len;
++		pmap_extra_ram[pmap_extra_ram_count].base_pai = next_pai;
++		pmap_extra_ram_count++;
++		next_pai += (unsigned int)atop(len);
++		pmap_extra_ram_pages += (unsigned int)atop(len);
++		pmap_extra_ram_bytes += len;
++	}
++	kprintf("extra-ram: accepted %u range(s), %u pages (%llu MiB)\n",
++	    pmap_extra_ram_count, pmap_extra_ram_pages,
++	    (unsigned long long)(pmap_extra_ram_bytes >> 20));
++}
++
++static void
++arm_vm_map_extra_physmap_range(ptov_table_entry *temp_ptov_table, pmap_paddr_t pa, vm_size_t len)
++{
++	if (__improbable(ptov_index >= PTOV_TABLE_SIZE)) {
++		panic("%s: PTOV table limit exceeded; pa = 0x%llx, len = 0x%lx",
++		    __func__, (unsigned long long)pa, (unsigned long)len);
++	}
++	vm_map_address_t va = temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len;
++	va = round_page(va);
++	assert((va & ARM_PGMASK) == 0 && (pa & ARM_PGMASK) == 0 && (len & ARM_PGMASK) == 0);
++	assert(va + len <= physmap_end);
++	temp_ptov_table[ptov_index].pa = pa;
++	temp_ptov_table[ptov_index].va = va;
++	temp_ptov_table[ptov_index].len = len;
++	++ptov_index;
++
++	for (vm_size_t off = 0; off < len; off += ARM_PGBYTES) {
++		vm_offset_t cur_va = va + off;
++		pmap_paddr_t cur_pa = pa + off;
++		tt_entry_t *l1_ttep = cpu_tte + L1_TABLE_T1_INDEX(cur_va, TCR_EL1_BOOT);
++		tt_entry_t l1_tte = *l1_ttep;
++		if (l1_tte == ARM_TTE_EMPTY) {
++			vm_offset_t ptpage = alloc_ptpage(TRUE);
++			bzero((void *)ptpage, ARM_PGBYTES);
++			l1_tte = (kvtophys(ptpage) & ARM_TTE_TABLE_MASK) |
++			    ARM_TTE_VALID | ARM_TTE_TYPE_TABLE | ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA);
++			*l1_ttep = l1_tte;
++		}
++		tt_entry_t *l2_table = (tt_entry_t *)phystokv(l1_tte & ARM_TTE_TABLE_MASK);
++		tt_entry_t *l2_ttep = l2_table + ((cur_va & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT);
++		tt_entry_t l2_tte = *l2_ttep;
++		if (l2_tte == ARM_TTE_EMPTY) {
++			vm_offset_t ptpage = alloc_ptpage(TRUE);
++			bzero((void *)ptpage, ARM_PGBYTES);
++			l2_tte = (kvtophys(ptpage) & ARM_TTE_TABLE_MASK) |
++			    ARM_TTE_VALID | ARM_TTE_TYPE_TABLE;
++			*l2_ttep = l2_tte;
++		}
++		pt_entry_t *l3_table = (pt_entry_t *)phystokv(l2_tte & ARM_TTE_TABLE_MASK);
++		pt_entry_t *ptep = l3_table + ((cur_va & ARM_TT_L3_INDEX_MASK) >> ARM_TT_L3_SHIFT);
++		*ptep = cur_pa | ARM_PTE_AF | ARM_PTE_SH(SH_OUTER_MEMORY) | ARM_PTE_TYPE_VALID |
++		    ARM_PTE_ATTRINDX(CACHE_ATTRINDX_DEFAULT) | ARM_PTE_AP(AP_RWNA) |
++		    ARM_PTE_NX | ARM_PTE_PNX;
++	}
++}
++
+ static void
+ arm_vm_physmap_slide(ptov_table_entry *temp_ptov_table, vm_map_address_t orig_va, vm_size_t len, int pte_prot_APX, unsigned granule)
+ {
+@@ -1639,6 +1760,10 @@ arm_vm_physmap_init(boot_args *args)
+ 	arm_vm_physmap_slide(temp_ptov_table, (args->topOfKernelData - gPhysBase + gVirtBase),
+ 	    real_avail_end - args->topOfKernelData, AP_RWNA, ARM64_GRANULE_ALLOW_BLOCK | ARM64_GRANULE_ALLOW_HINT); // rest of physmem
+ 
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		arm_vm_map_extra_physmap_range(temp_ptov_table, pmap_extra_ram[i].base, pmap_extra_ram[i].size);
++	}
++
+ 	assert((temp_ptov_table[ptov_index - 1].va + temp_ptov_table[ptov_index - 1].len) <= physmap_end);
+ 
+ 	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
+@@ -1756,6 +1881,23 @@ arm_vm_prot_finalize(boot_args * args __unused)
+ 
+ 	__builtin_arm_dsb(DSB_ISH);
+ 	flush_mmu_tlb();
++
++	unsigned int extra_released = 0;
++	for (unsigned int i = 0; i < pmap_extra_ram_count; i++) {
++		pmap_paddr_t base = pmap_extra_ram[i].base;
++		pmap_paddr_t end = base + pmap_extra_ram[i].size;
++		for (pmap_paddr_t pa = base; pa < end; pa += PAGE_SIZE) {
++			ppnum_t pnum = (ppnum_t)atop(pa);
++			if (pnum >= pmap_first_pnum && pnum < vm_pages_first_pnum) {
++				vm_page_create_canonical(pnum);
++				extra_released++;
++			}
++		}
++	}
++	if (pmap_extra_ram_count > 0) {
++		printf("extra-ram: released %u pages (%llu MiB) to VM\n",
++		    extra_released, (unsigned long long)((uint64_t)extra_released * PAGE_SIZE) >> 20);
++	}
+ }
+ 
+ /*
+@@ -1840,7 +1982,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 * in units of the hardware page size and should not need similar treatment.
+ 	 */
+ 	gPhysSize = mem_size = ((gPhysBase + args->memSize) & ~PAGE_MASK) - gPhysBase;
+-	mem_actual = args->memSizeActual ? args->memSizeActual : mem_size;
++	arm_vm_parse_extra_ram(gPhysBase, mem_size, real_phys_size);
++	mem_actual = args->memSizeActual ? args->memSizeActual : (mem_size + pmap_extra_ram_bytes);
+ 
+ 	if ((memory_size != 0) && (mem_size > memory_size)) {
+ 		mem_size = memory_size;
+@@ -1855,7 +1998,7 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ #endif
+ 
+ #if defined(ARM_LARGE_MEMORY)
+-	unsigned long physmap_l1_entries = ((real_phys_size + ARM64_PHYSMAP_SLIDE_RANGE) >> ARM_TT_L1_SHIFT) + 1;
++	unsigned long physmap_l1_entries = ((real_phys_size + pmap_extra_ram_bytes + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE) + ARM64_PHYSMAP_SLIDE_RANGE) >> ARM_TT_L1_SHIFT) + 1;
+ 	physmap_base = VM_MIN_KERNEL_ADDRESS - (physmap_l1_entries << ARM_TT_L1_SHIFT);
+ #else
+ 	physmap_base = phystokv(args->topOfKernelData);
+@@ -1884,10 +2027,10 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ #if defined(ARM_LARGE_MEMORY)
+ 	/* For large memory systems with no PPL such as virtual machines */
+ 	static_memory_end = phystokv(args->topOfKernelData);
+-	physmap_end = physmap_base + real_phys_size;
++	physmap_end = physmap_base + real_phys_size + pmap_extra_ram_bytes + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
+ #else
+-	static_memory_end = physmap_base + mem_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
+-	physmap_end = physmap_base + real_phys_size + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
++	static_memory_end = physmap_base + mem_size + pmap_extra_ram_bytes + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE); // worst possible case for block alignment
++	physmap_end = physmap_base + real_phys_size + pmap_extra_ram_bytes + (PTOV_TABLE_SIZE * ARM_TT_TWIG_SIZE);
+ #endif // ARM_LARGE_MEMORY
+ #endif
+ 
+@@ -2221,8 +2364,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		flush_mmu_tlb();
+ 	}
+ 
+-	sane_size = mem_size - (avail_start - gPhysBase);
+-	max_mem = mem_size;
++	sane_size = mem_size - (avail_start - gPhysBase) + pmap_extra_ram_bytes;
++	max_mem = mem_size + pmap_extra_ram_bytes;
+ 	vm_kernel_slid_base = segLOWESTTEXT;
+ 	// vm_kernel_slide is set by arm_init()->arm_slide_rebase_and_sign_image()
+ 	vm_kernel_stext = segTEXTB;
+diff --git a/osfmk/arm64/caches_asm.s b/osfmk/arm64/caches_asm.s
+index 1588830..35f12e1 100644
+--- a/osfmk/arm64/caches_asm.s
++++ b/osfmk/arm64/caches_asm.s
+@@ -77,7 +77,33 @@ L_ipui_loop:
+ 	dsb		sy
+ 	isb		sy
+ #else
++	// Wave-51: runtime CTR_EL0 DIC / PIPT check eliminates cross-core ic ialluis broadcasts
++	cbz		x1, L_ipui_done_rt
++	mrs		x9, CTR_EL0
++	tbnz	x9, #29, L_ipui_dic_rt				// CTR_EL0.DIC=1: I-cache coherent with PoU
++	ubfx	x10, x9, #14, #2					// CTR_EL0.L1Ip [15:14]
++	cmp		x10, #3								// 0b11 = PIPT (non-aliasing)
++	b.ne	L_ipui_fallback_rt
++	and		x9, x9, #0xf						// CTR_EL0.IminLine [3:0]
++	mov		x10, #4
++	lsl		x10, x10, x9						// x10 = line_bytes (4 << IminLine)
++	sub		x11, x10, #1						// x11 = line_mask
++	add		x1, x0, x1
++	sub		x1, x1, #1
++	bic		x1, x1, x11							// x1 = aligned last line
++	bic		x0, x0, x11							// x0 = aligned first line
++L_ipui_pipt_loop:
++	ic		ivau, x0
++	add		x0, x0, x10
++	cmp		x0, x1
++	b.ls	L_ipui_pipt_loop
++	dsb		ish
++L_ipui_dic_rt:
++	isb		sy
++	b		L_ipui_done_rt
++L_ipui_fallback_rt:
+ 	bl		EXT(InvalidatePoU_Icache)
++L_ipui_done_rt:
+ #endif
+ 	POP_FRAME
+ 	ARM64_STACK_EPILOG EXT(InvalidatePoU_IcacheRegion)
+@@ -257,6 +283,9 @@ LEXT(CleanPoU_DcacheRegion)
+ #if defined(APPLE_ARM64_ARCH_FAMILY)
+ 	/* "Fully Coherent." */
+ #else /* !defined(APPLE_ARM64_ARCH_FAMILY) */
++	cbz		x1, L_cpudr_done
++	mrs		x9, CTR_EL0
++	tbnz	x9, #28, L_cpudr_done				// Wave-51: CTR_EL0.IDC=1 (D-cache coherent to PoU)
+ 	mov		x9, #((1<<MMU_CLINE)-1)
+ 	and		x2, x0, x9
+ 	bic		x3, x0, x9							// Cached aligned
+@@ -269,6 +298,7 @@ L_cpudr_loop:
+ 	add		x3, x3, #(1<<MMU_CLINE)				// Get next cache aligned addr
+ 	subs	x4, x4, #1							// Decrementer cache line counter
+ 	b.pl	L_cpudr_loop						// Loop in counter not null
++L_cpudr_done:
+ #endif /* defined(APPLE_ARM64_ARCH_FAMILY) */
+ 	dsb		sy
+ 	ret
 diff --git a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h b/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
 index 8800687..cfc311d 100644
 --- a/osfmk/arm64/corecrypto/arm64_isa_compatibility.h
@@ -2474,7 +4046,7 @@ index 8800687..cfc311d 100644
  #else
  #define __USES_V_CRYPTO_INTRINSICS 0
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
-index 53f9ce5..5e01b0c 100644
+index 53f9ce5..1c39640 100644
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
 @@ -75,6 +75,9 @@
@@ -2510,6 +4082,59 @@ index 53f9ce5..5e01b0c 100644
  #else
  		__builtin_arm_wfi();
  #endif
+@@ -843,7 +853,9 @@ cpu_data_init(cpu_data_t *cpu_data_ptr)
+ 	pmap_cpu_data_ptr->pv_free_spill_marker = NULL;
+ #if !CONFIG_SPTM
+ 	pmap_cpu_data_ptr->cpu_nested_pmap = (struct pmap *) NULL;
++#if !HAS_16BIT_ASID
+ 	bzero(&(pmap_cpu_data_ptr->cpu_sw_asids[0]), sizeof(pmap_cpu_data_ptr->cpu_sw_asids));
++#endif /* !HAS_16BIT_ASID */
+ #endif
+ #endif /* !XNU_MONITOR */
+ 	cpu_data_ptr->halt_status = CPU_NOT_HALTED;
+diff --git a/osfmk/arm64/cswitch.s b/osfmk/arm64/cswitch.s
+index a191eb3..209b2eb 100644
+--- a/osfmk/arm64/cswitch.s
++++ b/osfmk/arm64/cswitch.s
+@@ -59,12 +59,16 @@
+ 	mov		x$1, sp
+ 	str		x$1, [$0, SS64_KERNEL_SP]
+ #if HAS_ARM_FEAT_SSBS2
+-#if APPLEVIRTUALPLATFORM
++#if APPLEVIRTUALPLATFORM || defined(ARM64_BOARD_CONFIG_BCM2837)
+ 	adrp	x$1, EXT(gARM_FEAT_SSBS)@page
+ 	ldrh	w$1, [x$1, EXT(gARM_FEAT_SSBS)@pageoff]
+ 	cbz		x$1, 1f
+ #endif
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	mrs		x$1, S3_3_C4_C2_6
++#else
+ 	mrs		x$1, SSBS
++#endif
+ 	lsr     x$1, x$1, #0 + PSR64_SSBS_SHIFT_64
+ 	strb	w$1, [$0, SS64_KERNEL_SSBS]
+ 1:
+@@ -126,14 +130,18 @@
+ 	ldr		x$1, [$0, SS64_KERNEL_SP]
+ 	mov		sp, x$1
+ #if HAS_ARM_FEAT_SSBS2
+-#if APPLEVIRTUALPLATFORM
++#if APPLEVIRTUALPLATFORM || defined(ARM64_BOARD_CONFIG_BCM2837)
+ 	adrp	x$1, EXT(gARM_FEAT_SSBS)@page
+ 	ldrh	w$1, [x$1, EXT(gARM_FEAT_SSBS)@pageoff]
+ 	cbz		x$1, 1f
+-#endif // APPLEVIRTUALPLATFORM
++#endif // APPLEVIRTUALPLATFORM || ARM64_BOARD_CONFIG_BCM2837
+ 	ldrb	w$1, [$0, SS64_KERNEL_SSBS]
+ 	lsl     x$1, x$1, #0 + PSR64_SSBS_SHIFT_64
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	msr		S3_3_C4_C2_6, x$1
++#else
+ 	msr		SSBS, x$1
++#endif
+ 1:
+ #endif // HAS_ARM_FEAT_SSBS2
+ #if HAS_MTE
 diff --git a/osfmk/arm64/genassym.c b/osfmk/arm64/genassym.c
 index 43b73c0..b8b5ad9 100644
 --- a/osfmk/arm64/genassym.c
@@ -2822,8 +4447,22 @@ index 07143d5..9d46663 100644
  }
  STARTUP(TUNABLES, STARTUP_RANK_FIRST, ml_unsafe_kernel_text_init);
  
+diff --git a/osfmk/arm64/pcb.c b/osfmk/arm64/pcb.c
+index 4538d50..0ccf76a 100644
+--- a/osfmk/arm64/pcb.c
++++ b/osfmk/arm64/pcb.c
+@@ -1012,6 +1012,9 @@ machine_stack_attach(thread_t thread,
+ 	savestate->fp = 0;
+ 	savestate->sp = (uint64_t)kstackptr;
+ 	savestate->pc_was_in_userspace = false;
++#if HAS_ARM_FEAT_SSBS2
++	savestate->ssbs = 1;
++#endif
+ #if defined(HAS_APPLE_PAC)
+ 	/* Sign the initial kernel stack saved state */
+ 	uint64_t intr = ml_pac_safe_interrupts_disable();
 diff --git a/osfmk/arm64/proc_reg.h b/osfmk/arm64/proc_reg.h
-index f4d148b..d3bb7ea 100644
+index f4d148b..2d6d596 100644
 --- a/osfmk/arm64/proc_reg.h
 +++ b/osfmk/arm64/proc_reg.h
 @@ -243,6 +243,14 @@
@@ -2841,6 +4480,30 @@ index f4d148b..d3bb7ea 100644
  #elif defined (VMAPPLE)
  
  /* I-Cache. */
+@@ -718,9 +726,13 @@
+ 
+ #if __ARM_ARCH_8_5__
+ #define SCTLR_EIS_DEFAULT         (0)
+-#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
+ #else
+ #define SCTLR_EIS_DEFAULT         (SCTLR_EIS)
++#endif
++
++#if __ARM_ARCH_8_5__ || HAS_ARM_FEAT_SSBS2
++#define SCTLR_DSSBS_DEFAULT       SCTLR_DSSBS
++#else
+ #define SCTLR_DSSBS_DEFAULT       (0)
+ #endif
+ 
+@@ -3221,6 +3233,8 @@ typedef enum {
+ #define ID_AA64MMFR2_EL1_AT_OFFSET      32
+ #define ID_AA64MMFR2_EL1_AT_MASK        (0xfull << ID_AA64MMFR2_EL1_AT_OFFSET)
+ #define ID_AA64MMFR2_EL1_AT_LSE2_EN     (1ull << ID_AA64MMFR2_EL1_AT_OFFSET)
++#define ID_AA64MMFR2_EL1_CCIDX_OFFSET   20
++#define ID_AA64MMFR2_EL1_CCIDX_MASK     (0xfull << ID_AA64MMFR2_EL1_CCIDX_OFFSET)
+ #define ID_AA64MMFR2_EL1_VARANGE_OFFSET 16
+ #define ID_AA64MMFR2_EL1_VARANGE_MASK   (0xfull << ID_AA64MMFR2_EL1_VARANGE_OFFSET)
+ 
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 index 0554aa8..c5f2639 100644
 --- a/osfmk/arm64/sleh.c
@@ -2951,7 +4614,7 @@ index 0554aa8..c5f2639 100644
  			return;
  		}
 diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
-index 6aa6fe4..1a1cfbe 100644
+index 6aa6fe4..3975123 100644
 --- a/osfmk/arm64/start.s
 +++ b/osfmk/arm64/start.s
 @@ -126,6 +126,27 @@ LEXT(LowResetVectorBase)
@@ -3277,6 +4940,25 @@ index 6aa6fe4..1a1cfbe 100644
  
  #if !VMAPPLE
  	MOV64	x1, SCTLR_EL1_DEFAULT
+@@ -758,6 +955,18 @@ common_start:
+ 	bne		.
+ #endif /* !VMAPPLE */
+ 
++#if HAS_ARM_FEAT_SSBS2
++	// Wave-50: enable PSTATE.SSBS=1 immediately on cold boot & PSCI wake when FEAT_SSBS2 is present
++	mrs		x0, ID_AA64PFR1_EL1
++	ubfx	x0, x0, #ID_AA64PFR1_EL1_SSBS_OFFSET, #4
++	cmp		x0, #2
++	b.lo	1f
++	mov		x0, #PSR64_SSBS_64
++	msr		S3_3_C4_C2_6, x0
++	isb		sy
++1:
++#endif /* HAS_ARM_FEAT_SSBS2 */
++
+ #if (!CONFIG_KERNEL_INTEGRITY || (CONFIG_KERNEL_INTEGRITY && !defined(KERNEL_INTEGRITY_WT)))
+ 	/* Watchtower
+ 	 *
 diff --git a/osfmk/conf/Makefile.arm64 b/osfmk/conf/Makefile.arm64
 index 034eaaa..8a4ba02 100644
 --- a/osfmk/conf/Makefile.arm64
@@ -3331,10 +5013,18 @@ index 878b515..20da6c5 100644
 +osfmk/arm64/gic_v3_irq.c	optional nos_arm_asm
 +osfmk/arm64/psci_smp.c	optional nos_arm_asm
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
-index 7784e72..3c29e98 100644
+index 7784e72..5d652f4 100644
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -520,15 +520,20 @@ console_resume()
+@@ -46,6 +46,7 @@
+ #include <kern/cpu_data.h>
+ #include <kern/sched_prim.h>
+ #include <libkern/section_keywords.h>
++#include <pexpert/qcom_usb_debug.h>
+ 
+ #if __arm64__
+ #include <machine/machine_routines.h>
+@@ -520,15 +521,32 @@ console_resume()
   * @param str The string of characters to print.
   * @param size The number of characters in `str` to print.
   */
@@ -3345,6 +5035,18 @@ index 7784e72..3c29e98 100644
  console_write(char *str, int size)
  {
 +	assert(str != NULL);
++#if XNU_QCOM_USB_DEBUG
++	if (size > 0) {
++		for (int offset = 0; offset < size;) {
++			int bytes = size - offset;
++			if (bytes > 16384) {
++				bytes = 16384;
++			}
++			(void)qcom_usb_debug_write(str + offset, (size_t)bytes);
++			offset += bytes;
++		}
++	}
++#endif
 +	for (int n = 0; n < size; n++) {
 +		loader_log_putc(str[n]);
 +	}
@@ -3357,10 +5059,13 @@ index 7784e72..3c29e98 100644
  	char *write_ptr = NULL;
  	int chunk_size = CPU_CONS_BUF_SIZE;
  	int i = 0;
-@@ -608,6 +613,7 @@ console_write(char *str, int size)
+@@ -608,6 +626,10 @@ console_write(char *str, int size)
  void
  console_write_unbuffered(char c)
  {
++#if XNU_QCOM_USB_DEBUG
++	qcom_usb_debug_putc(c);
++#endif
 +	loader_log_putc(c);
  	if (disableConsoleOutput) {
  		return;
@@ -3439,6 +5144,25 @@ index 439787d..b0b720a 100644
 +	size_t bytes = (char *)start - (char *)end;
 +	bcopy(end, (char *)dest - bytes, bytes);
  }
+diff --git a/osfmk/ipc/ipc_port.h b/osfmk/ipc/ipc_port.h
+index b4293ab..6aef0aa 100644
+--- a/osfmk/ipc/ipc_port.h
++++ b/osfmk/ipc/ipc_port.h
+@@ -200,11 +200,11 @@ struct ipc_port {
+ 	uint32_t                        ip_made_pid;    /* for debugging */
+ #endif  /* MACH_ASSERT */
+ };
+-#if DEVELOPMENT || DEBUG
++#if MACH_ASSERT
+ xnu_static_assert_struct_size(struct ipc_port, 160);
+-#else /* DEVELOPMENT || DEBUG */
++#else /* MACH_ASSERT */
+ xnu_static_assert_struct_size(struct ipc_port, 144);
+-#endif /* DEVELOPMENT || DEBUG */
++#endif /* MACH_ASSERT */
+ 
+ 
+ static inline bool
 diff --git a/osfmk/ipc/mach_port.c b/osfmk/ipc/mach_port.c
 index 7ef6a22..c75bc1d 100644
 --- a/osfmk/ipc/mach_port.c
@@ -3480,10 +5204,18 @@ index 3e2f8ad..14972de 100644
  #include <machine/cpu_number.h>
  
 diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
-index 48f9405..02070fa 100644
+index 48f9405..74ed094 100644
 --- a/osfmk/kern/debug.c
 +++ b/osfmk/kern/debug.c
-@@ -1244,7 +1244,10 @@ panic_with_thread_context(unsigned int reason, void *ctx, uint64_t debugger_opti
+@@ -55,6 +55,7 @@
+  */
+ 
+ #include <mach_assert.h>
++#include <pexpert/qcom_usb_debug.h>
+ #include <mach_kdp.h>
+ #include <kdp/kdp.h>
+ #include <kdp/kdp_core.h>
+@@ -1244,7 +1245,10 @@ panic_with_thread_context(unsigned int reason, void *ctx, uint64_t debugger_opti
  	va_end(panic_str_args);
  }
  #endif /* defined (__x86_64__) */
@@ -3495,7 +5227,7 @@ index 48f9405..02070fa 100644
  #pragma clang diagnostic push
  #pragma clang diagnostic ignored "-Wmissing-noreturn"
  __mockable void
-@@ -1252,7 +1255,7 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+@@ -1252,7 +1256,7 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
      uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
  {
  #pragma clang diagnostic pop
@@ -3504,7 +5236,7 @@ index 48f9405..02070fa 100644
  #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
  	read_lbr();
  #endif
-@@ -1327,7 +1330,12 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+@@ -1327,7 +1331,12 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
  		 * as quiesced and dead loop here.
  		 */
  		os_atomic_add(&panic_stop_count, 1, release);
@@ -3517,7 +5249,7 @@ index 48f9405..02070fa 100644
  	}
  #endif /* __arm64__ */
  
-@@ -1366,10 +1374,13 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+@@ -1366,10 +1375,23 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
  	__builtin_unreachable();
  }
  
@@ -3527,11 +5259,21 @@ index 48f9405..02070fa 100644
  void __attribute__((noinline, optnone))
  panic_spin_forever(void)
  {
++#if XNU_QCOM_USB_DEBUG
++	{
++		extern char *debug_buf_base, *debug_buf_ptr;
++		if (debug_buf_base != NULL && debug_buf_ptr > debug_buf_base) {
++			(void)qcom_usb_debug_write(debug_buf_base, (size_t)(debug_buf_ptr - debug_buf_base));
++			qcom_usb_debug_putc('\n');
++		}
++	}
++	qcom_usb_debug_panic_drain();
++#endif
 +	loader_return();
  	for (;;) {
  #if defined(__arm__) || defined(__arm64__)
  		/* On arm32, which doesn't have a WFE timeout, this may not return.  But that should be OK on this path. */
-@@ -1390,6 +1401,7 @@ panic_stackshot_release_lock(void)
+@@ -1390,6 +1412,7 @@ panic_stackshot_release_lock(void)
  static void
  kdp_machine_reboot_type(unsigned int type, uint64_t debugger_flags)
  {
@@ -3539,7 +5281,7 @@ index 48f9405..02070fa 100644
  	if ((type == kPEPanicRestartCPU) && (debugger_flags & DEBUGGER_OPTION_SKIP_PANICEND_CALLOUTS)) {
  		PEHaltRestart(kPEPanicRestartCPUNoCallouts);
  	} else {
-@@ -1815,7 +1827,12 @@ handle_debugger_trap(unsigned int exception, unsigned int code, unsigned int sub
+@@ -1815,7 +1838,12 @@ handle_debugger_trap(unsigned int exception, unsigned int code, unsigned int sub
  			 * as quiesced and dead loop here.
  			 */
  			os_atomic_add(&panic_stop_count, 1, release);
@@ -3637,6 +5379,125 @@ index dee4503..24b516f 100644
          \
  	    __base_ ## it = __PERCPU_CAST(name, (vm_address_t)__base_ ## it + percpu_section_size()))
  
+diff --git a/osfmk/kern/printf.c b/osfmk/kern/printf.c
+index 2fc6931..065dedc 100644
+--- a/osfmk/kern/printf.c
++++ b/osfmk/kern/printf.c
+@@ -922,9 +922,22 @@ vprintf(const char *fmt, va_list ap)
+ #define sptm_serial_putc(c)
+ #endif
+ 
++#include <pexpert/qcom_usb_debug.h>
++#if XNU_QCOM_USB_DEBUG
++extern int disableConsoleOutput;
++#endif
++
+ void
+ consdebug_putc(char c)
+ {
++#if XNU_QCOM_USB_DEBUG
++	const bool usb_via_pe_console = !console_is_serial() && !disable_serial_output &&
++	    PE_kputc == console_write_unbuffered;
++	if (disableConsoleOutput && !usb_via_pe_console) {
++		qcom_usb_debug_putc(c);
++	}
++	if (!usb_via_pe_console)
++#endif
+ 	console_write_char(c);
+ 
+ 	debug_putc(c);
+@@ -941,6 +954,14 @@ consdebug_putc(char c)
+ void
+ consdebug_putc_unbuffered(char c)
+ {
++#if XNU_QCOM_USB_DEBUG
++	const bool usb_via_pe_console = !console_is_serial() && !disable_serial_output &&
++	    PE_kputc == console_write_unbuffered;
++	if (disableConsoleOutput && !usb_via_pe_console) {
++		qcom_usb_debug_putc(c);
++	}
++	if (!usb_via_pe_console)
++#endif
+ 	console_write_unbuffered(c);
+ 
+ 	debug_putc(c);
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index b2aae03..506b352 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -2585,6 +2585,20 @@ thread_select(thread_t          thread,
+ 		bool bound_elsewhere     = thread->bound_processor != PROCESSOR_NULL && thread->bound_processor != processor;
+ 
+ 		bool avoid_processor     = !is_yielding && SCHED(avoid_processor_enabled) && SCHED(thread_avoid_processor)(processor, thread, *reason);
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		if (!avoid_processor && !is_yielding &&
++		    (*reason & AST_QUANTUM) != 0 &&
++		    thread->bound_processor == PROCESSOR_NULL &&
++		    thread->sched_pri < BASEPRI_RTQUEUES) {
++			extern bool annibale_should_migrate_perf_to_prime(int cur_cpu, uint64_t idle_map, int pri, bool count_mig);
++			int ann_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
++			if (annibale_should_migrate_perf_to_prime(processor->cpu_id,
++			    pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask,
++			    ann_pri, true)) {
++				avoid_processor = true;
++			}
++		}
++#endif
+ 
+ 		bool ok_to_run_realtime_thread = sched_ok_to_run_realtime_thread(pset, processor, true);
+ 
+@@ -5144,7 +5158,17 @@ choose_processor(
+ 					 * that needn't be avoided, don't continue running on the same core.
+ 					 */
+ 					if (!(bit_test(processor->processor_set->perfcontrol_cpu_migration_bitmask, processor->cpu_id) && non_avoided_idle_map != 0)) {
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++						extern bool annibale_should_override_idle_hint(int hint_cpu, uint64_t idle_map, int pri);
++						int ann_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
++						if (!(thread->sched_pri < BASEPRI_RTQUEUES &&
++						    annibale_should_override_idle_hint(processor->cpu_id,
++						    non_avoided_idle_map != 0 ? non_avoided_idle_map : idle_map, ann_pri))) {
++							return processor;
++						}
++#else
+ 						return processor;
++#endif
+ 					}
+ 				}
+ 				processor = PROCESSOR_NULL;
+@@ -5248,7 +5272,13 @@ choose_processor(
+ 		/*
+ 		 * Fall back to any remaining idle cores if none of the preferred ones and non-avoided ones are available.
+ 		 */
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++		extern int annibale_pick_idle_cpu(uint64_t idle_map, int pri, int *rr_cursor);
++		int ann_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
++		cpuid = annibale_pick_idle_cpu(idle_map, ann_pri, &pset->cpu_preferred_last_chosen);
++#else
+ 		cpuid = lsb_first(idle_map);
++#endif
+ 		if (cpuid >= 0) {
+ 			processor = processor_array[cpuid];
+ 			return processor;
+@@ -5801,6 +5831,19 @@ csw_check_locked(
+ 	if (SCHED(avoid_processor_enabled) && SCHED(thread_avoid_processor)(processor, thread, check_reason)) {
+ 		return check_reason | AST_PREEMPT;
+ 	}
++#if defined(ARM64_BOARD_CONFIG_BCM2837)
++	if ((check_reason & AST_QUANTUM) != 0 &&
++	    thread->bound_processor == PROCESSOR_NULL &&
++	    thread->sched_pri < BASEPRI_RTQUEUES) {
++		extern bool annibale_should_migrate_perf_to_prime(int cur_cpu, uint64_t idle_map, int pri, bool count_mig);
++		int ann_pri = (thread->base_pri > thread->sched_pri) ? thread->base_pri : thread->sched_pri;
++		if (annibale_should_migrate_perf_to_prime(processor->cpu_id,
++		    pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask,
++		    ann_pri, false)) {
++			return check_reason | AST_PREEMPT;
++		}
++	}
++#endif
+ 
+ #if CONFIG_SCHED_SMT
+ 	/*
 diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
 index c977c98..6204a55 100644
 --- a/osfmk/kern/startup.c
@@ -3692,7 +5553,7 @@ index c977c98..6204a55 100644
  
  	if (scale != 0) {
 diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
-index 25245be..fd95447 100644
+index 25245be..344b7b3 100644
 --- a/osfmk/kern/thread.c
 +++ b/osfmk/kern/thread.c
 @@ -3088,6 +3088,26 @@ thread_get_tag(thread_t th)
@@ -3721,6 +5582,23 @@ index 25245be..fd95447 100644
 +
  uint64_t
  thread_last_run_time(thread_t th)
+ {
+@@ -4295,6 +4315,8 @@ dtrace_get_thread_inprobe(thread_t thread)
+ 	}
+ }
+ 
++#endif /* CONFIG_DTRACE */
++
+ vm_offset_t
+ thread_get_kernel_stack(thread_t thread)
+ {
+@@ -4370,6 +4392,7 @@ kcov_stksz_set_thread_stack(thread_t thread, vm_offset_t stack)
+ }
+ #endif /* CONFIG_STKSZ */
+ 
++#if CONFIG_DTRACE
+ int64_t
+ dtrace_calc_thread_recent_vtime(thread_t thread)
  {
 diff --git a/osfmk/kern/work_interval.c b/osfmk/kern/work_interval.c
 index 3829f5f..4f85924 100644
@@ -3777,7 +5655,7 @@ index 21adaca..57f0f1d 100644
  kern_work_interval_set_workload_id(mach_port_name_t port_name,
      struct kern_work_interval_workload_id_args *workload_id_args);
 diff --git a/osfmk/kern/zalloc.c b/osfmk/kern/zalloc.c
-index 9edf8c5..6a876dd 100644
+index 9edf8c5..ec434fb 100644
 --- a/osfmk/kern/zalloc.c
 +++ b/osfmk/kern/zalloc.c
 @@ -170,6 +170,14 @@ ZONE_DEFINE_TYPE(percpu_u64_zone, "percpu.64", uint64_t,
@@ -3795,6 +5673,45 @@ index 9edf8c5..6a876dd 100644
  #else
  #define ZONE_MAP_MAX            (8ULL << 30)
  #define ZONE_MAP_VA_SIZE        (24ULL << 30)
+@@ -10394,7 +10402,11 @@ zone_leaks(const char * zoneName, uint32_t nameLen, leak_site_proc proc)
+ 
+ 	zone_unlock(zone);
+ 
++#if IOTRACKING
+ 	zone_leaks_scan(array, count, (uint32_t)zone_elem_outer_size(zone), &found);
++#else
++	found = 0;
++#endif /* IOTRACKING */
+ 	assert(found <= count);
+ 
+ 	for (idx = 0; idx < count; idx++) {
+diff --git a/osfmk/kern/zalloc_internal.h b/osfmk/kern/zalloc_internal.h
+index 3f37b4b..2dceaec 100644
+--- a/osfmk/kern/zalloc_internal.h
++++ b/osfmk/kern/zalloc_internal.h
+@@ -85,7 +85,7 @@
+ 
+ #if KASAN
+ #define ZALLOC_ENABLE_LOGGING           0
+-#elif DEBUG || DEVELOPMENT
++#elif (DEBUG || DEVELOPMENT) && CONFIG_ZLEAKS
+ #define ZALLOC_ENABLE_LOGGING           1
+ #else
+ #define ZALLOC_ENABLE_LOGGING           0
+diff --git a/osfmk/mach/arm/vm_param.h b/osfmk/mach/arm/vm_param.h
+index 8d11b54..3458f2f 100644
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -347,7 +347,8 @@ __END_DECLS
+  */
+ extern unsigned long            gVirtBase, gPhysBase, gPhysSize;
+ 
+-#define isphysmem(a)            (((vm_address_t)(a) - gPhysBase) < gPhysSize)
++extern int                      arm_is_physmem(unsigned long pa);
++#define isphysmem(a)            (arm_is_physmem((unsigned long)(a)))
+ #define physmap_enclosed(a)     isphysmem(a)
+ 
+ /*
 diff --git a/osfmk/prng/prng_random.c b/osfmk/prng/prng_random.c
 index 504b3fa..4e14d7c 100644
 --- a/osfmk/prng/prng_random.c
@@ -4043,6 +5960,22 @@ index a92c3c0..e7588d9 100644
  		return mach_make_memory_entry_cleanup(kr, target_map,
  		           size_u, offset_u, permission, user_entry, object_handle);
  	}
+diff --git a/osfmk/vm/vm_object.c b/osfmk/vm/vm_object.c
+index da261ba..17be548 100644
+--- a/osfmk/vm/vm_object.c
++++ b/osfmk/vm/vm_object.c
+@@ -6928,7 +6928,11 @@ unsigned int preheat_max_bytes = (1024 * 512);
+ #else /* !XNU_TARGET_OS_OSX */
+ unsigned int preheat_max_bytes = MAX_UPL_TRANSFER_BYTES;
+ #endif /* !XNU_TARGET_OS_OSX */
++#if !XNU_TARGET_OS_OSX && defined(ARM64_BOARD_CONFIG_BCM2837)
++unsigned int preheat_min_bytes = (1024 * 64);
++#else
+ unsigned int preheat_min_bytes = (1024 * 32);
++#endif
+ 
+ 
+ __private_extern__ void
 diff --git a/osfmk/vm/vm_pageout.c b/osfmk/vm/vm_pageout.c
 index c082d1a..a67a08a 100644
 --- a/osfmk/vm/vm_pageout.c
@@ -4135,10 +6068,39 @@ index 937ce42..b3dcdc0 100644
  		/* Find the bus frequency next. */
  		if (SecureDTGetProperty(cpu, "bus-frequency", &value, &size) == kSuccess) {
 diff --git a/pexpert/arm/pe_kprintf.c b/pexpert/arm/pe_kprintf.c
-index 7a4bbd3..f581c57 100644
+index 7a4bbd3..1bef3a3 100644
 --- a/pexpert/arm/pe_kprintf.c
 +++ b/pexpert/arm/pe_kprintf.c
-@@ -32,6 +32,7 @@ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+@@ -12,6 +12,7 @@
+ #include <kern/simple_lock.h>
+ #include <os/log_private.h>
+ #include <libkern/section_keywords.h>
++#include <pexpert/qcom_usb_debug.h>
+ 
+ /* Globals */
+ typedef void (*PE_kputc_t)(char);
+@@ -29,9 +30,28 @@ SECURITY_READ_ONLY_LATE(bool) disable_kprintf_output = true;
+ SECURITY_READ_ONLY_LATE(bool) disable_iolog_serial_output = false;
+ SECURITY_READ_ONLY_LATE(bool) enable_dklog_serial_output = false;
+ 
++#if XNU_QCOM_USB_DEBUG
++static void
++qcom_usb_tee(char c)
++{
++	if (PE_kputc == console_write_unbuffered) {
++		PE_kputc(c);
++		return;
++	}
++	qcom_usb_debug_putc(c);
++	if (PE_kputc && PE_kputc != qcom_usb_debug_putc) {
++		PE_kputc(c);
++	}
++}
++#define QCOM_USB_DEBUG_KPRINTF_PUTC qcom_usb_tee
++#else
++#define QCOM_USB_DEBUG_KPRINTF_PUTC PE_kputc
++#endif
++
  static SIMPLE_LOCK_DECLARE(kprintf_lock, 0);
  
  static void serial_putc_crlf(char c);
@@ -4146,7 +6108,7 @@ index 7a4bbd3..f581c57 100644
  
  __startup_func
  static void
-@@ -64,12 +65,8 @@ PE_init_kprintf(void)
+@@ -64,13 +84,12 @@ PE_init_kprintf(void)
  	if (serial_init()) {
  		PE_kputc = serial_putc_crlf;
  	} else {
@@ -4159,9 +6121,31 @@ index 7a4bbd3..f581c57 100644
 +		/* Fault diagnostics must remain usable while the video console holds its lock. */
 +		PE_kputc = loader_log_putc;
  	}
++#if XNU_QCOM_USB_DEBUG
++	(void)qcom_usb_debug_init();
++#endif
  }
  STARTUP(KPRINTF, STARTUP_RANK_FIRST, PE_init_kprintf);
-@@ -163,6 +160,7 @@ serial_putc_crlf(char c)
+ 
+@@ -81,7 +100,7 @@ _kprintf(const char *format, ...)
+ 	va_list         listp;
+ 
+ 	va_start(listp, format);
+-	_doprnt_log(format, &listp, PE_kputc, 16);
++	_doprnt_log(format, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 	va_end(listp);
+ }
+ #define MP_DEBUG_KPRINTF(x...)  _kprintf(x)
+@@ -124,7 +143,7 @@ kprintf(const char *fmt, ...)
+ 			cpu_last_locked = cpu_number();
+ 		}
+ 
+-		_doprnt_log(fmt, &listp, PE_kputc, 16);
++		_doprnt_log(fmt, &listp, QCOM_USB_DEBUG_KPRINTF_PUTC, 16);
+ 
+ 		simple_unlock(&kprintf_lock);
+ 
+@@ -163,6 +182,7 @@ serial_putc_crlf(char c)
  	if (c == '\n') {
  		uart_putc('\r');
  	}
@@ -4238,6 +6222,20 @@ index 8483f8c..6a3e6c7 100644
  			return kSuccess;
  		}
  	}
+diff --git a/pexpert/pexpert/Makefile b/pexpert/pexpert/Makefile
+index c22479f..ba92538 100644
+--- a/pexpert/pexpert/Makefile
++++ b/pexpert/pexpert/Makefile
+@@ -24,7 +24,8 @@ EXPINC_SUBDIRS_ARM64 = ${INSTINC_SUBDIRS_ARM64}
+ DATAFILES = \
+         boot.h \
+ 	protos.h \
+-	pexpert.h
++	pexpert.h \
++	qcom_usb_debug.h
+ 
+ PRIVATE_DATAFILES = \
+ 	pexpert.h
 diff --git a/pexpert/pexpert/arm64/Makefile b/pexpert/pexpert/arm64/Makefile
 index 75938b5..9d094bf 100644
 --- a/pexpert/pexpert/arm64/Makefile

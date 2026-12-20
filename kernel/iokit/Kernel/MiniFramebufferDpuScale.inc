@@ -53,7 +53,7 @@ static TUNABLE(uint32_t, gDpuScale, "fb_dpu_scale", 0);
 #define FLIP_QSEED3_OP_ALPHA_BIL        (1u << 29)
 #define FLIP_QSEED3_OP_BLEND_CFG        (1u << 31)
 #define FLIP_QSEED3_PRELOAD_QSEED4      ((4u << 0) | (2u << 8) | (4u << 16) | (2u << 24))
-#define FLIP_DPU_SCALE_SLOT_BYTES       0x1000000u      /* 16 MiB per A/B slot inside 43 MiB splash_region */
+#define FLIP_DPU_SCALE_SLOT_BYTES       0x00e00000u     /* 14 MiB per slot inside 43 MiB splash_region (3x14 + 1 MiB tail) */
 #define FLIP_FOURCC_BGRA                0x42475241u     /* 'BGRA' */
 #define FLIP_FOURCC_L10R                0x6c313072u     /* 'l10r' (BGR10A2Unorm) */
 
@@ -450,7 +450,7 @@ flip_dpu_scale_draw(uint8_t * dst_buf, const uint8_t * pixels, uint32_t surf_w, 
 }
 
 static bool
-flip_dpu_scale_quiesce(bool poweroff)
+flip_dpu_scale_restore(bool poweroff)
 {
 	if (!dpuScale.active) {
 		return false;
@@ -459,15 +459,21 @@ flip_dpu_scale_quiesce(bool poweroff)
 		flip_restore_boot_scale();
 		bzero(flip.va[0], flip.bytes);
 		bzero(flip.va[1], flip.bytes);
-		flip_point(0);
-		flip_taken(40000, false);
 		return true;
 	}
 	uint32_t panel_w = dpuScale.dst_w[0] + dpuScale.dst_w[1];
 	uint32_t panel_h = dpuScale.dst_h;
 	uint32_t dst_stride = dpuScale.boot[0].ystride0;
-	const uint8_t * src_buf = flip.va[flip.shown];
-	uint8_t * tmp_buf = flip.va[flip.shown ^ 1];
+	int cur_zc = flip_zc_cur_slot();
+	const uint8_t * src_buf = (cur_zc >= 0 && cur_zc < 3) ? flip_zc_slot_va(cur_zc) : flip.va[flip.shown];
+	uint8_t * tmp_buf = (cur_zc == 0) ? flip.va[0] : flip.va[1];
+	if (cur_zc >= 0) {
+		/* Pick a scratch buffer distinct from both src_buf and boot_fb (slot 2 / flip.va[0]) when possible */
+		uint8_t * s0 = flip_zc_slot_va(0);
+		uint8_t * s1 = flip_zc_slot_va(1);
+		if (s0 != NULL && s0 != src_buf) tmp_buf = s0;
+		else if (s1 != NULL && s1 != src_buf) tmp_buf = s1;
+	}
 	bool is_l10r = false; /* already converted to BGRA8888 during dpu_scale_copy_rows */
 
 	if (src_buf != NULL && tmp_buf != NULL && dst_stride >= panel_w * 4u &&
@@ -482,16 +488,10 @@ flip_dpu_scale_quiesce(bool poweroff)
 				drow[x] = is_l10r ? dpu_scale_l10r_to_bgra(srow[sx]) : srow[sx];
 			}
 		}
-		if (flip.shown == 0) {
+		if (tmp_buf != flip.va[0]) {
 			memcpy(flip.va[0], tmp_buf, flip.bytes);
 		}
 	}
 	flip_restore_boot_scale();
-	flip_point(0);
-	if (!flip_taken(40000, false)) {
-#ifndef FB_DPU_SCALE_HOST_TEST
-		IOLog("MiniIOMobileFramebuffer: boot framebuffer flush still pending at handoff\n");
-#endif
-	}
 	return true;
 }

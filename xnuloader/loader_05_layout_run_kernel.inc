@@ -21,6 +21,17 @@ static uint64_t win_base, win_size; /* XNU's physical memory window, claimed onc
 #define LOW_DMA_SIZE        0x8000000ULL
 #define LOW_DMA_AT          0xA8000000ULL
 static uint64_t low_dma;
+#define EXTRA_RAM_MAX       16
+#define EXTRA_RAM_ALIGN     0x200000ULL
+#define EXTRA_RAM_MIN_SIZE  0x400000ULL
+struct extra_ram_range {
+	uint64_t base;
+	uint64_t size;
+};
+static struct extra_ram_range extra_ram[EXTRA_RAM_MAX];
+static uint32_t extra_ram_count;
+static uint64_t extra_ram_total;
+static int extra_ram_claimed;
 static uint64_t resident_rd_size;   /* root image kept at win_base + RESIDENT_RD_OFFSET, 0 if none */
 static char last_result[64] = "idle";
 static int usb_run_requested;
@@ -133,6 +144,117 @@ choose_window(const struct payload_info *pi)
 	win_base = best_base;
 	win_size = best_size;
 	return 1;
+}
+
+static void
+exclude_range(struct extra_ram_range *segs, uint32_t *nseg, uint32_t max_seg, uint64_t ex_lo, uint64_t ex_hi)
+{
+	if (ex_hi <= ex_lo) {
+		return;
+	}
+	uint32_t out = 0;
+	struct extra_ram_range tmp[8];
+	for (uint32_t i = 0; i < *nseg && out < 8; i++) {
+		uint64_t lo = segs[i].base;
+		uint64_t hi = lo + segs[i].size;
+		if (hi <= ex_lo || lo >= ex_hi) {
+			tmp[out++] = segs[i];
+			continue;
+		}
+		if (lo < ex_lo && out < 8) {
+			tmp[out].base = lo;
+			tmp[out].size = ex_lo - lo;
+			out++;
+		}
+		if (hi > ex_hi && out < 8) {
+			tmp[out].base = ex_hi;
+			tmp[out].size = hi - ex_hi;
+			out++;
+		}
+	}
+	if (out > max_seg) out = max_seg;
+	for (uint32_t i = 0; i < out; i++) segs[i] = tmp[i];
+	*nseg = out;
+}
+
+static void
+collect_extra_ram(void)
+{
+	static uint8_t map_buf[65536];
+	uint64_t map_size = sizeof(map_buf), map_key, desc_size;
+	uint32_t desc_ver;
+	uint64_t pay_lo = PAYLOAD_BASE, pay_hi = PAYLOAD_BASE + PAYLOAD_RESERVE_SIZE;
+	uint64_t win_lo = win_base, win_hi = win_base + win_size;
+	int kept_reserve = 0;
+
+	if (extra_ram_claimed || win_size == 0) {
+		return;
+	}
+	extra_ram_claimed = 1;
+	extra_ram_count = 0;
+	extra_ram_total = 0;
+	if (EFI_ERROR(BS->get_memory_map(&map_size, map_buf, &map_key, &desc_size, &desc_ver))) {
+		print("extra RAM: GetMemoryMap failed\n");
+		return;
+	}
+	for (uint64_t off = 0; off < map_size && extra_ram_count < EXTRA_RAM_MAX; off += desc_size) {
+		efi_memory_descriptor *d = (efi_memory_descriptor *)(map_buf + off);
+		if (d->type != EfiConventionalMemory || d->pages == 0) {
+			continue;
+		}
+		struct extra_ram_range segs[8];
+		uint32_t nseg = 1;
+		segs[0].base = d->phys_start;
+		segs[0].size = d->pages << 12;
+		exclude_range(segs, &nseg, 8, pay_lo, pay_hi);
+		exclude_range(segs, &nseg, 8, win_lo, win_hi);
+		if (low_dma != 0) {
+			exclude_range(segs, &nseg, 8, low_dma, low_dma + LOW_DMA_SIZE);
+		}
+		/* Exclude pkr110.dts no-map secure regions and UNCACHED DBI_Dump/Ramdump */
+		exclude_range(segs, &nseg, 8, 0x00000000ULL, 0x0a6200000ULL);
+		exclude_range(segs, &nseg, 8, 0x0a7000000ULL, 0x0be400000ULL);
+		exclude_range(segs, &nseg, 8, 0x0d4e00000ULL, 0x0d5200000ULL);
+		exclude_range(segs, &nseg, 8, 0x0f0000000ULL, 0x100000000ULL);
+		for (uint32_t j = 0; j < nseg && extra_ram_count < EXTRA_RAM_MAX; j++) {
+			uint64_t lo = (segs[j].base + EXTRA_RAM_ALIGN - 1) & ~(EXTRA_RAM_ALIGN - 1);
+			uint64_t hi = (segs[j].base + segs[j].size) & ~(EXTRA_RAM_ALIGN - 1);
+			if (hi <= lo) continue;
+			if (!kept_reserve && lo < 0x100000000ULL && hi - lo >= 0x4000000ULL) {
+				hi -= 0x1000000ULL; /* keep 16 MiB below 4 GiB for UEFI */
+				kept_reserve = 1;
+			}
+			if (hi <= lo || hi - lo < EXTRA_RAM_MIN_SIZE) {
+				continue;
+			}
+			uint64_t claim = lo;
+			uint64_t sz = hi - lo;
+			efi_status s = BS->allocate_pages(AllocateAddress, EfiLoaderData, sz >> 12, &claim);
+			if (EFI_ERROR(s)) {
+				print("extra RAM skip %x size %x status %x\n", lo, sz, s);
+				continue;
+			}
+			extra_ram[extra_ram_count].base = lo;
+			extra_ram[extra_ram_count].size = sz;
+			extra_ram_count++;
+			extra_ram_total += sz;
+		}
+	}
+	for (uint32_t i = 0; i < extra_ram_count; i++) {
+		for (uint32_t j = i + 1; j < extra_ram_count; j++) {
+			if (extra_ram[j].base < extra_ram[i].base) {
+				struct extra_ram_range t = extra_ram[i];
+				extra_ram[i] = extra_ram[j];
+				extra_ram[j] = t;
+			}
+		}
+	}
+	for (uint32_t i = 0; i < extra_ram_count; i++) {
+		print("extra RAM[%d]: %x size %x (%d MB)\n", (uint64_t)i,
+		    extra_ram[i].base, extra_ram[i].size, extra_ram[i].size >> 20);
+	}
+	print("extra RAM total: %d ranges, %d MB (window %d MB, sum %d MB)\n",
+	    (uint64_t)extra_ram_count, extra_ram_total >> 20, win_size >> 20, (win_size + extra_ram_total) >> 20);
 }
 
 /* F10-PLAN-BEGIN -- host-extracted verbatim by /tmp/task19/plan_harness.c */
@@ -356,6 +478,8 @@ static int usb_start(void);
 static void ui_stage(const char *word);
 static void ui_boot_progress(int pct, const char *stage, const char *klog, uint32_t klog_len);
 
+static int spmi_reboot_lk_prepare(void);
+
 static int
 run_kernel(int have_checkpoint, uint64_t checkpoint)
 {
@@ -410,7 +534,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		print("unexpected kernel layout\n");
 		return 0;
 	}
-	if (checkpoint != CHECKPOINT_SELFTEST) ui_boot_progress(8, "Allocating 12 GB physical memory window...", log_buf, log_len);
+	if (checkpoint != CHECKPOINT_SELFTEST) ui_boot_progress(8, "Allocating physical memory window...", log_buf, log_len);
 	if (!choose_window(&pi)) {
 		return 0;
 	}
@@ -486,6 +610,8 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	/* (the loader stays for run after run: what the last run's arguments said must not hold for this one) */
 	gamut_p3 = 0;
 	front_cam_rotation_isp = 0;     /* K90's measured mounting angle; frontcamrot= overrides */
+	usb_released_to_xnu = 0;
+	core0_release_to_xnu = 0;
 	for (const char *c = pi.cmdline; *c; c++) {
 		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
 			kernel_mpidr = PLAT->core_mpidr[c[8] - '0'];
@@ -521,6 +647,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		block_probe_requested |= starts_with(c, "ufs_probe=1") && (c == pi.cmdline || c[-1] == ' ');
 		hc_requested |= starts_with(c, "ufs_native=") && (c == pi.cmdline || c[-1] == ' ') && c[11] >= '1' &&
 		    c[11] <= '9';
+		usb_released_to_xnu |= starts_with(c, "qcom-usb-debug=1") && (c == pi.cmdline || c[-1] == ' ') &&
+		    (c[16] == 0 || c[16] == ' ');
+		core0_release_to_xnu |= starts_with(c, "c0off=1") && (c == pi.cmdline || c[-1] == ' ') &&
+		    (c[7] == 0 || c[7] == ' ');
 	}
 	if (battery_requested) {
 		charger_start();
@@ -546,6 +676,15 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	if (ufs_requested >= 2) {
 		block_start();
+	}
+	int extra_ram_disabled = 0;
+	for (const char *c = pi.cmdline; *c; c++) {
+		if (starts_with(c, "extra_ram=0") && (c == pi.cmdline || c[-1] == ' ') && (c[11] == 0 || c[11] == ' ')) {
+			extra_ram_disabled = 1;
+		}
+	}
+	if (!extra_ram_disabled) {
+		collect_extra_ram();
 	}
 	if (checkpoint == CHECKPOINT_SELFTEST) {
 		kernel_mpidr = this_mpidr;
@@ -589,7 +728,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->virtBase = KERNEL_VIRT_BASE;
 	ba->physBase = phys_base;
 	ba->memSize = win_size;
-	ba->memSizeActual = win_size;
+	ba->memSizeActual = win_size + extra_ram_total;
 	ba->topOfKernelData = top;
 	/* any display the firmware has set up: the phone's panel, or QEMU's ramfb */
 	if (SCREEN.base != 0) {
@@ -754,8 +893,23 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 	dt_begin(&w, "chosen");
 	dt_prop(&w, "random-seed", seed, sizeof(seed));
-	dt_prop_u64(&w, "dram-base", phys_base);
-	dt_prop_u64(&w, "dram-size", win_size);
+	uint64_t dram_lo = phys_base, dram_hi = phys_base + win_size;
+	for (uint32_t i = 0; i < extra_ram_count; i++) {
+		uint64_t rlo = extra_ram[i].base;
+		uint64_t rhi = rlo + extra_ram[i].size;
+		if (rlo < dram_lo) dram_lo = rlo;
+		if (rhi > dram_hi) dram_hi = rhi;
+	}
+	dt_prop_u64(&w, "dram-base", dram_lo);
+	dt_prop_u64(&w, "dram-size", dram_hi - dram_lo);
+	if (extra_ram_count > 0) {
+		uint64_t pairs[EXTRA_RAM_MAX * 2];
+		for (uint32_t i = 0; i < extra_ram_count; i++) {
+			pairs[i * 2] = extra_ram[i].base;
+			pairs[i * 2 + 1] = extra_ram[i].size;
+		}
+		dt_prop(&w, "extra-ram-ranges", pairs, extra_ram_count * 2 * sizeof(uint64_t));
+	}
 	dt_prop_u32(&w, "debug-enabled", 1);
 	/* what MobileGestalt answers "main screen scale" from: 3 device pixels per point */
 	dt_prop_u32(&w, "display-scale", 3);
@@ -923,6 +1077,9 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 					print("core %x is not off (the firmware says %d): not the kernel's to take\n", mpidr, (uint64_t)state);
 				}
 			}
+		}
+		if (core0_release_to_xnu && kernel_mpidr != this_mpidr && cpu_count < 8) {
+			cpu_mpidr[cpu_count++] = this_mpidr;
 		}
 		print("cores for the kernel, in the order it takes them:");
 		for (int i = 0; i < cpu_count; i++) {
@@ -1120,13 +1277,17 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			if ((reason == 0 || reason == LOADER_RETURN_DEVICE_HELD) &&
 			    (loader_ctx[CTX_ELR] & ~0xffULL) == LOADER_INTENT_MAGIC) {
 				kernel_return_intent = loader_ctx[CTX_ELR] & 0xff;
-				print("iOS asked to %s\n", kernel_return_intent == LOADER_INTENT_POWEROFF ? "power off" : "restart");
+				print("iOS asked to %s\n", kernel_return_intent == LOADER_INTENT_POWEROFF ? "power off" : kernel_return_intent == LOADER_INTENT_BOOTLOADER ? "reboot to bootloader" : kernel_return_intent == LOADER_INTENT_FASTBOOT ? "reboot to fastboot" : "restart");
 			}
 			set_result(kernel_resources_held ? "returned-held" : "returned", klog_len, 0);
 		}
 	}
 	/* LC-RESULT-END */
 	write_logs(klog, klog_len);
+	if (usb_released_to_xnu && kernel_return_intent != LOADER_INTENT_POWEROFF) {
+		print("usb: released to XNU; resetting via PSCI SYSTEM_RESET\n");
+		(void)psci_reset_attempt();
+	}
 	return 1;
 }
 

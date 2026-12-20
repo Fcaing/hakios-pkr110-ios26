@@ -43,6 +43,7 @@ uint32_t adreno8_context_retired_for(uint32_t timestamp);
 uint32_t adreno8_context_depth(void);
 void adreno8_context_describe_inflight(void);
 bool adreno8_context_close(void);
+const char *adreno8_context_last_fail(void);
 void adreno8_context_reset_for_recovery(void);
 bool adreno8_context_rebind_for_recovery(void);
 bool adreno8_context_test(void);

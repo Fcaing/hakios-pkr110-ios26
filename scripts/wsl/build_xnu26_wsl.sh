@@ -12,7 +12,7 @@ export XNU_PLATFORM_PATH=$XNUDEPS/sdk/Platforms/iPhoneOS.platform
 export XNU_CLANG_DIR=$(cat "$SRC_DEPS/host/clang-dir" 2>/dev/null || echo /usr/lib/llvm-19/bin)
 [ -x "$XNU_CLANG_DIR/clang" ] || XNU_CLANG_DIR=/usr/bin
 export XNU_ARCH=arm64
-JOBS=$(nproc)
+JOBS=8
 
 echo "=== Setting up $XNUDEPS (using real cctools ld64-957.1 + clang from $XNU_CLANG_DIR) ==="
 mkdir -p "$XNUDEPS/host/bin" "$XNUDEPS/build/firehose" "$XNUDEPS/build/pthread" "$XNUDEPS/sdk/Platforms/iPhoneOS.platform"
@@ -80,13 +80,13 @@ xnumake() {
         KERNEL_CONFIGS=DEVELOPMENT \
         ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64 \
         RC_DARWIN_KERNEL_VERSION="$RC_DARWIN_KERNEL_VERSION" \
-        RC_NONARCH_CFLAGS="-ffile-prefix-map=$XNU_SRC/= -Wno-reserved-identifier -Wno-reserved-macro-identifier" \
+        RC_NONARCH_CFLAGS="-ffile-prefix-map=$XNU_SRC/= -Wno-reserved-identifier -Wno-reserved-macro-identifier -DXNU_QCOM_USB_DEBUG=1" \
         BUILD_WERROR=0 BUILD_LTO=0 DO_CTFMERGE=0 BUILD_DSYM=0 \
         PLUTIL=plutil \
         KEXT_CREATE_SYMBOL_SET=/usr/bin/true \
         HOST_CC="$HOST_CC" \
         HOST_FLEX=flex HOST_BISON=bison HOST_GM4=m4 \
-        ANNIBALE_OBJECTS="${ANNIBALE_OBJECTS:-/root/k90-port/hackios-xnu-kernel/xnu-deps/build/ath12k/out/ath12k.o}" \
+        ANNIBALE_OBJECTS="${ANNIBALE_OBJECTS:-/root/k90-port/hackios-xnu-kernel/xnu-deps/build/ath12k/out/ath12k.o /root/k90-port/xnu26-deps/build/usbcdc/libPkr110UsbCdc.a}" \
         CC=xnu-clang CXX=xnu-clang++ LOGCOLORS=n \
         "$@")
 }

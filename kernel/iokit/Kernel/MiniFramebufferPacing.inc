@@ -168,7 +168,9 @@ IOMobileFramebuffer::presenter(void)
 		} else {
 			drop_surfaces(surfaces);
 		}
-		MiniIOSurfaceClearKept();               /* (the next frame is some milliseconds away) */
+		if (gClearOnPresent) {
+			MiniIOSurfaceClearKept();
+		}
 	}
 }
 

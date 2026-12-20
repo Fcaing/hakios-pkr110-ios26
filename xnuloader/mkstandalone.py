@@ -14,17 +14,9 @@ import sys
 
 MAX_RESIDENT_BOOT_BYTES = 64 * 1024 * 1024
 DEFAULT_IDENTITY = "v57"
-DEFAULT_MEMSIZE = "300000000"
+DEFAULT_MEMSIZE = "340000000"
 DEFAULT_CMDLINE = (
-    "debug=0x10e rootdev=md0 root_apfs=ufs_darwin launchd_unsecure_cache=1 cpus=4 bootcpu=7 "
-    "small_cores_after=0 adreno8=23 adreno8_pause=0 adreno8_fine=0 adreno8_watch=0 "
-    "adreno8_keep=1 adreno8_return=0 adreno8_speed=14 adreno8_secure_preflight=4 "
-    "touchscreen=2 buttons=1 battery=1 gpu_log=0 metal=1 cpufreq=1 fb_threads=2 "
-    "touch_lat=0 gpu_coherent=1 fb_flip=2 fb_beat=0 fb_hz=120 fb_ca_hz=120 dl_max=1 "
-    "touch_poll_us=4000 pcie=10 pcie_power=1 pcie_sleep_clock=board pcie_bdf=bd_p11.elf "
-    "pcie_smps_hpm=1 pcie_bt_en=1 pcie_aop_pdc=1 pcie_rddm=1 wifi_mlo=1 "
-    "wifi_station=1 ufs=2 ufs_native=1 ufs_write=1 "
-    "bt=4 cam=5 torch=1 fbwidth=1206 fbheight=2622 fbpitch=460"
+    "rootdev=md0 root_apfs=ufs_darwin ufs=2 ufs_native=1 ufs_write=1 launchd_unsecure_cache=1 cpus=8 bootcpu=2 small_cores_after=0 adreno8=23 adreno8_pause=0 adreno8_watch=0 adreno8_keep=1 adreno8_speed=14 adreno8_secure_preflight=4 metal=1 metal_gpu2=1 cpufreq=1 fb_threads=4 fb_pri=92 fb_dpu_scale=1 dadascan_zc=1 gpu_coherent=1 autounlock=1 fb_flip=2 fb_beat=0 fb_hz=120 fb_ca_hz=120 dl_max=1 fbwidth=1206 fbheight=2622 fbpitch=460 touchscreen=3 buttons=2 battery=2 cam=5 bt=4 pcie_bt_en=1 pcie=10 pcie_power=1 pcie_peach=1 pcie_sleep_clock=board pcie_smps_hpm=1 pcie_aop_pdc=1 pcie_rddm=1 wifi_hostcap=1 wifi_mlo=1 wifi_station=1 wifi_max_mhz=2500 wifi_ba=1 wifi_quiet=1 frontcamrot=270 modem=3 bb=1 qcom-usb-debug=1 qcom-usb-ctl=1 m2v-dyn-fb=1 tu-autotune=0 tu-rt-h=0 caenv=CA_DISABLE_INLINE_SDFS=1 psci_idle=1 caenv=CA_DISABLE_FILTER_MERGING=1 fb_idle_probe=3 ufs_native_auto_hibern8=1 psci_cl5=1 gpu-prime-delay=600"
 )
 
 
@@ -123,6 +115,9 @@ def build_standalone_payload(
     # skips the boot tasks that allocate personas and clean /private/var/tmp.
     if any(arg.split("=", 1)[0] == "rd" for arg in cmdline.split()):
         raise ValueError("cmdline names the RAM disk root with rootdev=md0 alone; rd= makes launchd boot as a restore environment")
+
+    if any(arg.split("=", 1)[0] == "modem_enroll" for arg in cmdline.split()):
+        raise ValueError("standalone cmdline must not contain modem_enroll")
 
     output.parent.mkdir(parents=True, exist_ok=True)
     if lz4_output is None:

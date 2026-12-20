@@ -74,8 +74,7 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 	    !annibale_gpu_context_healthy((int32_t)stallSlot)) {
 		*st = {};
 	} else if (wasReady && !gGPUReported && !annibale_gpu_ready()) {
-		annibale_gpu_report("faulted");
-		gGPUReported = !annibale_gpu_recover();
+		(void) gpuTryRecoverLocked("faulted");
 		*st = {};
 	} else if (milliseconds >= 1000 && !gGPUReported && annibale_gpu_ready() &&
 	    (stallSlot == 0 || annibale_gpu_context_healthy((int32_t)stallSlot))) {
@@ -84,8 +83,7 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
 		    &st->stalledArmed, &st->cpValid);
 		absolutetime_to_nanoseconds(now - st->stalledSince, &stalled);
 		if (stalled >= (uint64_t) GPU_STALL_MS * NSEC_PER_MSEC) {
-			annibale_gpu_report("no answer");
-			gGPUReported = !annibale_gpu_recover();
+			(void) gpuTryRecoverLocked("no answer");
 			*st = {};
 		}
 	}

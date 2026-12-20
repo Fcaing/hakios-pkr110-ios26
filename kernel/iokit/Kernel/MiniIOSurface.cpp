@@ -29,6 +29,30 @@
 #include <sys/proc.h>
 
 #include "MiniIOSurface.h"
+#ifndef FOURCC
+#define FOURCC(a, b, c, d) ((uint32_t)(a) << 24 | (uint32_t)(b) << 16 | (uint32_t)(c) << 8 | (uint32_t)(d))
+#endif
+
+extern "C" bool annibale_scanout_zc_eligible(uint32_t width, uint32_t height, uint32_t mapped_bytes);
+extern "C" int  annibale_scanout_claim_slot(uint32_t mapped_bytes, uint64_t * pa_out, uint8_t ** kva_out, uint32_t * cap_out);
+extern "C" void annibale_scanout_release_slot(int slot);
+
+static inline void
+surfaceZeroAligned64(void * dst, size_t bytes)
+{
+	uint64_t * p = (uint64_t *) dst;
+	size_t words = bytes / 8u;
+	size_t tail = bytes & 7u;
+	for (size_t i = 0; i < words; i++) {
+		p[i] = 0;
+	}
+	if (tail != 0) {
+		uint8_t * pb = (uint8_t *) (p + words);
+		for (size_t i = 0; i < tail; i++) {
+			pb[i] = 0;
+		}
+	}
+}
 
 static_assert(sizeof(struct minisurf_plane) == 0x80, "plane layout");
 static_assert(sizeof(struct minisurf_result) == 0x68, "result layout");
@@ -146,8 +170,8 @@ OSDefineMetaClassAndStructors(MiniIOSurface, OSObject);
  * out, or by whoever asks for the memory if that comes first.
  */
 #define SURFACE_KEEP_FROM       (4u << 20)      /* bytes: smaller ones are not worth it */
-#define SURFACE_KEPT            6
-#define SURFACE_CLEAR_MS        40              /* kept memory is cleared this long after, if the display's driver has not done it */
+#define SURFACE_KEPT            12
+#define SURFACE_CLEAR_MS        12              /* kept memory is cleared this long after, if the display's driver has not done it */
 
 static struct {
 	IOBufferMemoryDescriptor *      memory;
@@ -178,8 +202,13 @@ MiniIOSurfaceClearKept(void)
 		}
 		gSurfaceKept[i].busy = true;
 		IOLockUnlock(gSurfaceKeptLock);
-		bzero(memory->getBytesNoCopy(), memory->getCapacity());
-		FlushPoC_DcacheRegion((vm_offset_t) memory->getBytesNoCopy(), memory->getCapacity());
+		uint8_t * base = (uint8_t *) memory->getBytesNoCopy();
+		size_t cap = memory->getCapacity();
+		for (size_t off = 0; off < cap; off += (1u << 20)) {
+			size_t chunk = cap - off < (1u << 20) ? cap - off : (1u << 20);
+			bzero(base + off, chunk);
+			FlushPoC_DcacheRegion((vm_offset_t)(base + off), chunk);
+		}
 		IOLockLock(gSurfaceKeptLock);
 		gSurfaceKept[i].busy = false;
 		gSurfaceKept[i].clear = true;
@@ -311,6 +340,11 @@ MiniIOSurface::free(void)
 		memory = NULL;
 	}
 	OSSafeReleaseNULL(backing);
+	OSSafeReleaseNULL(splashMem);
+	if (splashSlot >= 0) {
+		annibale_scanout_release_slot(splashSlot);
+		splashSlot = -1;
+	}
 	OSObject::free();
 	OSAddAtomic64((SInt64) (mach_absolute_time() - began), (SInt64 *) &gSurfaceFreeing);
 	OSIncrementAtomic(&gSurfacesFreed);
@@ -333,6 +367,28 @@ MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t * freed, uint64_t
 	gSurfaceMaking = gSurfaceFreeing = 0;
 }
 
+#define MINISURF_BULK_ONLY_VALUES_SIZE  64u
+
+static inline bool
+minisurf_has_bulk_attachments_abi(const struct minisurf_shared * sh, minisurf_abi abi)
+{
+	minisurf_abi eff = (abi == MINISURF_UNCLAIMED) ? MINISURF_ABI26 : abi;
+	size_t len = (eff == MINISURF_ABI26) ? 0x84u : 0x70u;
+	const uint8_t * att = minisurfAttachments((void *)(uintptr_t)sh, eff);
+	if (att == NULL) return false;
+	for (size_t i = 0; i < len; i++) {
+		if (att[i] != 0u) return true;
+	}
+	return false;
+}
+
+static inline uint32_t
+minisurf_effective_values_size(uint32_t non_bulk_size, const struct minisurf_shared * sh, minisurf_abi abi)
+{
+	if (non_bulk_size != 0u) return non_bulk_size;
+	return minisurf_has_bulk_attachments_abi(sh, abi) ? MINISURF_BULK_ONLY_VALUES_SIZE : 0u;
+}
+
 /* The values changed: a new seed, and how much room a client needs to fetch them. */
 void
 MiniIOSurface::updateValuesState(void)
@@ -344,13 +400,22 @@ MiniIOSurface::updateValuesState(void)
 		OSSerialize * s = OSSerialize::binaryWithCapacity(4096);
 		if (s != NULL) {
 			if (values->serialize(s)) {
-				size = s->getLength() + 8;
+				size = s->getLength() + 12;
 			}
 			s->release();
 		}
 	}
+	valuesSerializedSize = size;
 	sh->valuesSeed = (sh->valuesSeed + 2) | 1;
-	sh->valuesSize = size;
+	sh->valuesSize = minisurf_effective_values_size(size, sh, sharedABI);
+}
+
+void
+MiniIOSurface::syncBulkValuesSize(void)
+{
+	struct minisurf_shared * sh = shared();
+
+	sh->valuesSize = minisurf_effective_values_size(valuesSerializedSize, sh, sharedABI);
 }
 
 static uint32_t
@@ -394,6 +459,7 @@ defaultBytesPerElement(uint32_t format)
 	case FOURCC('y', 'u', 'v', 'f'):
 	case FOURCC('L', '0', '1', '6'):
 	case FOURCC('L', '0', '0', 'h'):
+	case FOURCC('L', 'A', '0', '8'):
 		return 2;
 	case FOURCC('R', 'G', 'h', 'A'):
 		return 8;
@@ -465,7 +531,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 	struct minisurf_result * info;
 	uint32_t width, height, format, bpe, ew, eh, bpr, alloc, offset, planeCount = 0;
 	uint32_t hsub, vsub;
-	bool wide, onePlane = false, bprAligned = false;
+	bool wide, onePlane = false;
 	OSArray * planeInfo;
 	OSNumber * wrapped;
 	uint64_t needed;
@@ -567,30 +633,26 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 					return NULL;
 				}
 				p->bytesPerRow = (uint32_t) row;
-			} else if (wrapped == NULL && parent == NULL && (p->bytesPerRow & (MINISURF_ROW_ALIGN - 1)) != 0) {
-				uint64_t row = ((uint64_t) p->bytesPerRow + MINISURF_ROW_ALIGN - 1) /
-				    MINISURF_ROW_ALIGN * MINISURF_ROW_ALIGN;
-
-				if (row > MINISURF_MAX_ALLOC) {
-					s->release();
-					return NULL;
-				}
-				p->bytesPerRow = (uint32_t) row;
-				bprAligned = true;
 			}
 			p->size = dictNumber(pd, "IOSurfacePlaneSize", 0);
-			uint64_t minPlaneSize = (uint64_t) p->bytesPerRow * (((uint64_t) p->height + peh - 1) / peh);
-			if (p->size == 0 || (wrapped == NULL && parent == NULL && bprAligned && p->size < minPlaneSize)) {
-				if (minPlaneSize > MINISURF_MAX_ALLOC) {
+			if (p->size == 0) {
+				uint64_t size = (uint64_t) p->bytesPerRow * (((uint64_t) p->height + peh - 1) / peh);
+
+				if (size > MINISURF_MAX_ALLOC) {
 					s->release();
 					return NULL;
 				}
-				p->size = (uint32_t) minPlaneSize;
+				p->size = (uint32_t) size;
+			}
+			if (planeCount == 1 && parent == NULL && wrapped == NULL && peh == 1 && p->width != 0 && p->height != 0 &&
+			    (p->height & 3u) != 0) {
+				uint64_t padded_size = (uint64_t) p->bytesPerRow * (((uint64_t) p->height + 3ULL) & ~3ULL);
+
+				if (padded_size <= MINISURF_MAX_ALLOC && p->size < padded_size) {
+					p->size = (uint32_t) padded_size;
+				}
 			}
 			p->offset = dictNumber(pd, "IOSurfacePlaneOffset", dictNumber(pd, "IOSurfacePlaneBase", (uint32_t) needed));
-			if (wrapped == NULL && parent == NULL && i > 0 && p->offset < needed) {
-				p->offset = (uint32_t) alignUp(needed, MINISURF_ROW_ALIGN);
-			}
 			p->extendedPixels[0] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnLeft", 0);
 			p->extendedPixels[1] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnRight", 0);
 			p->extendedPixels[2] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnTop", 0);
@@ -651,19 +713,15 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 			}
 			bpr = (uint32_t) row;
 		}
-	} else if (wrapped == NULL && parent == NULL && planeCount == 0 && width != 0 && height != 0 && (bpr & (MINISURF_ROW_ALIGN - 1)) != 0) {
-		uint64_t row = ((uint64_t) bpr + MINISURF_ROW_ALIGN - 1) /
-		    MINISURF_ROW_ALIGN * MINISURF_ROW_ALIGN;
-
-		if (row > MINISURF_MAX_ALLOC) {
-			s->release();
-			return NULL;
-		}
-		bpr = (uint32_t) row;
-		bprAligned = true;
 	}
+	uint64_t raw_needed = 0;
 	if (planeCount == 0) {
-		needed = (uint64_t) bpr * (((uint64_t) height + eh - 1) / eh);
+		uint64_t alloc_h = ((uint64_t) height + eh - 1) / eh;
+		raw_needed = (uint64_t) bpr * alloc_h;
+		if (parent == NULL && wrapped == NULL && eh == 1 && width != 0 && height != 0 && (height & 3u) != 0) {
+			alloc_h = (alloc_h + 3ULL) & ~3ULL;
+		}
+		needed = (uint64_t) bpr * alloc_h;
 		/* the one implicit plane, for the per-plane getters */
 		s->planes[0].width = width;
 		s->planes[0].height = height;
@@ -698,7 +756,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		}
 	} else {
 		if (alloc < needed) {
-			if (alloc != 0 && !bprAligned) {
+			if (alloc != 0 && (raw_needed == 0 || alloc < raw_needed)) {
 				IOLog("MiniIOSurface: alloc size %u too small for %ux%u '%.4s', using %llu\n", alloc, width, height,
 				    (const char *) &format, needed);
 			}
@@ -727,10 +785,44 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		s->backingLength = wrapped ? alloc : alignUp(alloc, (uint32_t) PAGE_SIZE);
 	}
 
+	bool useSplashZc = false;
+	uint64_t splashPa = 0;
+	uint8_t * splashKva = NULL;
+	uint32_t splashCap = 0;
+	int splashSlot = -1;
+	if (parent == NULL && wrapped == NULL && planeCount == 0 && bpe == 4 &&
+	    format == FOURCC('B', 'G', 'R', 'A') && offset == 0) {
+		char zcProc[32] = "";
+		uint64_t gpuMapped64 = round_page_64((uint64_t) alignUp(alloc, (uint32_t) PAGE_SIZE) + 4ull * (uint64_t) bpr) + PAGE_SIZE;
+
+		proc_selfname(zcProc, sizeof(zcProc));
+		if (strcmp(zcProc, "backboardd") == 0 && gpuMapped64 <= 0xffffffffull &&
+		    annibale_scanout_zc_eligible(width, height, (uint32_t) gpuMapped64)) {
+			splashSlot = annibale_scanout_claim_slot((uint32_t) gpuMapped64, &splashPa, &splashKva, &splashCap);
+			if (splashSlot >= 0) {
+				s->splashMem = IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress) splashPa,
+				    alignUp(alloc, (uint32_t) PAGE_SIZE), kIODirectionInOut);
+				if (s->splashMem != NULL) {
+					useSplashZc = true;
+				} else {
+					annibale_scanout_release_slot(splashSlot);
+					splashSlot = -1;
+				}
+			}
+		}
+	}
+
 	/* IOSurfaceGetAllocSize reports the buffer size; its owned backing remains page-aligned. */
-	s->memory = surfaceMemory(parent != NULL ? PAGE_SIZE :
-	    (vm_size_t) PAGE_SIZE + (wrapped ? 0 : alignUp(alloc, (uint32_t) PAGE_SIZE)));
+	s->memory = surfaceMemory((parent != NULL || wrapped != NULL || useSplashZc) ? PAGE_SIZE :
+	    (vm_size_t) PAGE_SIZE + alignUp(alloc, (uint32_t) PAGE_SIZE));
 	if (s->memory == NULL) {
+		if (s->splashMem != NULL) {
+			s->splashMem->release();
+			s->splashMem = NULL;
+		}
+		if (splashSlot >= 0) {
+			annibale_scanout_release_slot(splashSlot);
+		}
 		IOLog("MiniIOSurface: no memory for %u bytes (%u surfaces, %llu MB in use)\n", alloc, gSurfaceCount,
 		    gSurfaceBytes >> 20);
 		s->release();
@@ -739,7 +831,20 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 	}
 	s->kbase = (uint8_t *) s->memory->getBytesNoCopy();
 	s->values = OSDictionary::withCapacity(4);
-	s->kpixels = s->kbase + PAGE_SIZE;
+	if (useSplashZc) {
+		s->splashPa = splashPa;
+		s->splashBytes = splashCap;
+		s->splashSlot = splashSlot;
+		s->backing = s->splashMem;
+		s->backing->retain();
+		s->backingOffset = 0;
+		s->backingLength = alignUp(alloc, (uint32_t) PAGE_SIZE);
+		s->kpixels = splashKva;
+		surfaceZeroAligned64(splashKva, alloc);
+		__asm__ volatile ("dsb sy" ::: "memory");
+	} else {
+		s->kpixels = s->kbase + PAGE_SIZE;
+	}
 	if (wrapped != NULL) {
 		s->clientTask = current_task();
 		s->clientAddress = wrapped->unsigned64BitValue();
@@ -826,8 +931,23 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 	sh->pixelSizeCasting = (uint8_t) dictNumber(props, "IOSurfacePixelSizeCastingAllowed", 1);
 	sh->displayable = 1;
 	sh->sysMemOnly = (uint8_t) dictNumber(props, "IOSurfaceSysMemOnly", 0);
+	if (OSData * ba = OSDynamicCast(OSData, props->getObject("IOSurfaceBulkAttachments"))) {
+		unsigned int blen = ba->getLength();
+		if (blen > 0 && blen <= 0x84u) {
+			memcpy(minisurfAttachments(sh, MINISURF_ABI26), ba->getBytesNoCopy(), blen);
+		}
+		s->syncBulkValuesSize();
+	}
 	IOLockUnlock(gSurfaceLock);
 
+	if (useSplashZc) {
+		static uint32_t splashLogged;
+		uint32_t nlog = __atomic_fetch_add(&splashLogged, 1u, __ATOMIC_RELAXED);
+		if (nlog < 8u) {
+			IOLog("MiniIOSurface: surface %u backed by DPU splash slot %d (pa=%#llx, %u B, zero-copy)\n",
+			    sid, splashSlot, splashPa, alloc);
+		}
+	}
 	*error = kIOReturnSuccess;
 	return s;
 }
@@ -850,6 +970,24 @@ surfaceUnhold(MiniIOSurface * s)
 	gSurfaceCount--;
 	gSurfaceBytes -= s->backing == NULL ? s->info.allocSize : 0;
 	s->release();
+}
+
+void
+MiniIOSurfaceSetKernelUse(MiniIOSurface * s, int delta)
+{
+	if (s == NULL || gSurfaceLock == NULL) {
+		return;
+	}
+	IOLockLock(gSurfaceLock);
+	if (delta > 0 || s->useCount[0] != 0) {
+		s->useCount[0] += (uint32_t) delta;
+		if (s->kbase != NULL) {
+			__atomic_store_n(&s->shared()->useCount,
+			    ((uint64_t) s->useCount[1] << 32) | s->useCount[0],
+			    __ATOMIC_RELEASE);
+		}
+	}
+	IOLockUnlock(gSurfaceLock);
 }
 
 MiniIOSurface *
@@ -1195,7 +1333,8 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface, IOReturn * error)
 		return NULL;
 	}
 	if (surface->backing != NULL) {
-		pixelMap = surface->backing->createMappingInTask(fTask, 0, kIOMapAnywhere,
+		IOOptionBits mapOpts = kIOMapAnywhere | (surface->splashMem != NULL ? kIOMapWriteCombineCache : 0);
+		pixelMap = surface->backing->createMappingInTask(fTask, 0, mapOpts,
 		    surface->backingOffset, surface->backingLength);
 		if (pixelMap == NULL) {
 			map->release();

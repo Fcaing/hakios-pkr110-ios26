@@ -403,6 +403,13 @@ static const struct cdevsw touch_cdevsw = {
 };
 
 void
+annibale_touch_display_power(bool on)
+{
+	annibale_goodix_display_power(on);
+	annibale_s3910_display_power(on);
+}
+
+void
 annibale_input_init(void)
 {
 	int major = cdevsw_add(-1, &touch_cdevsw);

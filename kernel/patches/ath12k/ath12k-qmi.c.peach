@@ -2283,23 +2283,35 @@ int ath12k_qmi_host_cap_send(struct ath12k_base *ab)
 		req.feature_list_valid = 1;
 		req.feature_list = ab->hw_params->qmi_cnss_feature_bitmap;
 	}
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned qdss = lx_os_option("wifi_qdss");
+		if (ab->hw_rev == ATH12K_HW_QCC2072_HW10 && qdss == 4) {
+			req.feature_list_valid = 1;
+			req.feature_list |= BIT(CNSS_QDSS_CFG_MISS_V01);
+		}
+		ath12k_info(ab, "qmi host_cap: feature_list=0x%llx (wifi_qdss=%u)\n",
+			    (unsigned long long)req.feature_list, qdss);
+	}
 
 	/* BRINGUP: here we are piggybacking a lot of stuff using
 	 * internal_sleep_clock, should it be split?
 	 */
-	if (ab->hw_params->internal_sleep_clock) {
-		req.nm_modem_valid = 1;
-
-		/* Notify firmware that this is non-qualcomm platform. */
-		req.nm_modem |= HOST_CSTATE_BIT;
-
-		/* Notify firmware about the sleep clock selection,
-		 * nm_modem_bit[1] is used for this purpose. Host driver on
-		 * non-qualcomm platforms should select internal sleep
-		 * clock.
-		 */
-		req.nm_modem |= SLEEP_CLOCK_SELECT_INTERNAL_BIT;
-		req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned nm = lx_os_option("wifi_nm");
+		if (nm == 99) {
+			ath12k_info(ab, "qmi host_cap: nm_modem skipped (99)\n");
+		} else if (nm != 0) {
+			req.nm_modem_valid = 1;
+			req.nm_modem = nm;
+			ath12k_info(ab, "qmi host_cap: nm_modem=0x%x\n", nm);
+		} else if (ab->hw_params->internal_sleep_clock) {
+			req.nm_modem_valid = 1;
+			req.nm_modem |= HOST_CSTATE_BIT;
+			req.nm_modem |= SLEEP_CLOCK_SELECT_INTERNAL_BIT;
+			req.nm_modem |= PLATFORM_CAP_PCIE_GLOBAL_RESET;
+		}
 	}
 
 	ret = ath12k_host_cap_parse_mlo(ab, &req);
@@ -3575,7 +3587,7 @@ struct ath12k_qdss_end_req {
 	u32 seg_id;
 	u8 data_valid;
 	u32 data_len;
-	u8 data[64];
+	u8 data[128];
 	u8 end_valid;
 	u8 end;
 };
@@ -3597,7 +3609,7 @@ static const struct qmi_elem_info ath12k_qdss_end_req_ei[] = {
 	  .offset = offsetof(struct ath12k_qdss_end_req, data_valid) },
 	{ .data_type = QMI_DATA_LEN, .elem_len = 1, .elem_size = sizeof(u16), .array_type = NO_ARRAY, .tlv_type = 0x12,
 	  .offset = offsetof(struct ath12k_qdss_end_req, data_len) },
-	{ .data_type = QMI_UNSIGNED_1_BYTE, .elem_len = 64, .elem_size = sizeof(u8), .array_type = VAR_LEN_ARRAY, .tlv_type = 0x12,
+	{ .data_type = QMI_UNSIGNED_1_BYTE, .elem_len = 128, .elem_size = sizeof(u8), .array_type = VAR_LEN_ARRAY, .tlv_type = 0x12,
 	  .offset = offsetof(struct ath12k_qdss_end_req, data) },
 	{ .data_type = QMI_OPT_FLAG, .elem_len = 1, .elem_size = sizeof(u8), .array_type = NO_ARRAY, .tlv_type = 0x13,
 	  .offset = offsetof(struct ath12k_qdss_end_req, end_valid) },
@@ -3620,8 +3632,24 @@ int ath12k_qmi_wlanfw_qdss_end_send(struct ath12k_base *ab)
 	struct qmi_txn txn;
 	int ret;
 
-	static const char qdss_noop[] = "seq_start;\nseq_type:mem_req;\nsink:etb_np;\nseq_end;\n";
-	const u32 qdss_len = sizeof(qdss_noop);
+	extern unsigned lx_os_option(const char *name);
+	unsigned qdss = lx_os_option("wifi_qdss");
+	static const char qdss_etb_lp[] = "seq_start;\nseq_type:mem_req;\nsink:etb_lp,0x1,0x1000;\nsw_pwr_mask:0x35;\nseq_end;\n";
+	static const char qdss_etb_wcss[] = "seq_start;\nseq_type:mem_req;\nsink:etb_wcss;\nseq_end;\n";
+	static const char qdss_etb_np[] = "seq_start;\nseq_type:mem_req;\nsink:etb_np;\nseq_end;\n";
+	const char *qdss_cfg;
+	u32 qdss_len;
+
+	if (qdss == 2) {
+		qdss_cfg = qdss_etb_wcss;
+		qdss_len = sizeof(qdss_etb_wcss);
+	} else if (qdss == 3) {
+		qdss_cfg = qdss_etb_np;
+		qdss_len = sizeof(qdss_etb_np);
+	} else {
+		qdss_cfg = qdss_etb_lp;
+		qdss_len = sizeof(qdss_etb_lp);
+	}
 
 	req.total_size_valid = 1;
 	req.total_size = qdss_len;
@@ -3629,14 +3657,14 @@ int ath12k_qmi_wlanfw_qdss_end_send(struct ath12k_base *ab)
 	req.seg_id = 0;
 	req.data_valid = 1;
 	req.data_len = qdss_len;
-	memcpy(req.data, qdss_noop, qdss_len);
+	memcpy(req.data, qdss_cfg, qdss_len);
 	req.end_valid = 1;
 	req.end = 1;
 
 	ret = qmi_txn_init(&ab->qmi.handle, &txn, ath12k_qdss_end_resp_ei, &resp);
 	if (ret < 0)
 		return ret;
-	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn, 0x0044, 128, ath12k_qdss_end_req_ei, &req);
+	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn, 0x0044, 160, ath12k_qdss_end_req_ei, &req);
 	if (ret < 0) {
 		qmi_txn_cancel(&txn);
 		return ret;
@@ -3644,12 +3672,13 @@ int ath12k_qmi_wlanfw_qdss_end_send(struct ath12k_base *ab)
 	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH12K_QMI_WLANFW_TIMEOUT_MS));
 	if (ret < 0)
 		return ret;
+	ath12k_info(ab, "qmi qdss_end_send (mode=%u len=%u): result=%d err=%d\n",
+		    qdss, qdss_len, resp.resp.result, resp.resp.error);
 	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
 		ath12k_warn(ab, "qmi QDSS end req failed, result: %d, err: %d\n",
 			    resp.resp.result, resp.resp.error);
 		return -EINVAL;
 	}
-	ath12k_dbg(ab, ATH12K_DBG_QMI, "qmi QDSS end req succeeded\n");
 	return 0;
 }
 
@@ -3838,6 +3867,52 @@ static int ath12k_qmi_wlanfw_wlan_ini_send(struct ath12k_base *ab)
 
 out:
 	return ret;
+}
+
+#define LX_QMI_MAC_ADDR_REQ		0x0033
+#define LX_QMI_MAC_ADDR_REQ_MAX_LEN	9
+
+struct lx_mac_addr_req {
+	u8 mac_addr_valid;
+	u8 mac_addr[ETH_ALEN];
+};
+
+static const struct qmi_elem_info lx_mac_addr_req_ei[] = {
+	{ .data_type = QMI_OPT_FLAG, .elem_len = 1, .elem_size = sizeof(u8), .array_type = NO_ARRAY,
+	  .tlv_type = 0x10, .offset = offsetof(struct lx_mac_addr_req, mac_addr_valid) },
+	{ .data_type = QMI_UNSIGNED_1_BYTE, .elem_len = ETH_ALEN, .elem_size = sizeof(u8), .array_type = STATIC_ARRAY,
+	  .tlv_type = 0x10, .offset = offsetof(struct lx_mac_addr_req, mac_addr) },
+	{ .data_type = QMI_EOTI, .array_type = NO_ARRAY, .tlv_type = QMI_COMMON_TLV_TYPE },
+};
+
+static void lx_qmi_mac_send(struct ath12k_base *ab)
+{
+	extern int lx_os_radio_address(unsigned char *address);
+	struct lx_mac_addr_req req = {};
+	struct qmi_wlanfw_wlan_ini_resp_msg_v01 resp = {};
+	struct qmi_txn txn;
+	int ret;
+
+	if (!lx_os_radio_address(req.mac_addr)) {
+		ath12k_info(ab, "qmi mac: no wifi_mac, none sent\n");
+		return;
+	}
+	req.mac_addr_valid = 1;
+	ret = qmi_txn_init(&ab->qmi.handle, &txn, qmi_wlanfw_wlan_ini_resp_msg_v01_ei, &resp);
+	if (ret < 0)
+		return;
+	ret = qmi_send_request(&ab->qmi.handle, NULL, &txn, LX_QMI_MAC_ADDR_REQ, LX_QMI_MAC_ADDR_REQ_MAX_LEN,
+			       lx_mac_addr_req_ei, &req);
+	if (ret < 0) {
+		qmi_txn_cancel(&txn);
+		ath12k_warn(ab, "qmi mac: send failed: %d\n", ret);
+		return;
+	}
+	ret = qmi_txn_wait(&txn, msecs_to_jiffies(ATH12K_QMI_WLANFW_TIMEOUT_MS));
+	ath12k_info(ab, "qmi mac: sent %02x:%02x:%02x:%02x:%02x:%02x wait=%d res=%d err=%d\n",
+		    req.mac_addr[0], req.mac_addr[1], req.mac_addr[2],
+		    req.mac_addr[3], req.mac_addr[4], req.mac_addr[5],
+		    ret, resp.resp.result, resp.resp.error);
 }
 
 void ath12k_qmi_firmware_stop(struct ath12k_base *ab)
@@ -4037,13 +4112,19 @@ int ath12k_qmi_firmware_start(struct ath12k_base *ab,
 	if (mode == ATH12K_FIRMWARE_MODE_NORMAL && ab->qmi.cal_done) {
 		ath12k_info(ab, "qmi CBC SUMMARY before mission: elapsed=%u ms caldb_nz_words=%u first=%#x m4=%d reboot=%d\n",
 			    lx_cbc_elapsed_ms, lx_cbc_nz_words, lx_cbc_first_nz, lx_cbc_m4_ret, lx_cbc_reboot_ret);
-	} else if (mode == ATH12K_FIRMWARE_MODE_NORMAL &&
-	    lx_os_option("wifi_cbc") && lx_os_option("wifi_cbc") != 3 && !ab->qmi.cal_done) {
-		ret = ath12k_qmi_cold_boot_cal(ab, lx_os_option("wifi_cbc"));
+	} else if (mode == ATH12K_FIRMWARE_MODE_NORMAL && !ab->qmi.cal_done) {
+		unsigned cbc = lx_os_option("wifi_cbc");
+		if (cbc == 0 && ab->hw_rev == ATH12K_HW_QCC2072_HW10) cbc = 3;
+		if (cbc != 0 && cbc != 3 && cbc != 99)
+			ret = ath12k_qmi_cold_boot_cal(ab, cbc);
+		else
+			ret = 0;
 		if (ret < 0)
 			ath12k_warn(ab, "qmi CBC failed (%d), continuing to mission mode\n", ret);
 	}
 
+	if (mode == ATH12K_FIRMWARE_MODE_NORMAL && (lx_os_option("wifi_peach5g") & 0x08))
+		lx_qmi_mac_send(ab);
 	ret = ath12k_qmi_wlanfw_wlan_ini_send(ab);
 	if (ret < 0) {
 		ath12k_warn(ab, "qmi failed to send wlan fw ini: %d\n", ret);
@@ -4212,8 +4293,7 @@ int ath12k_qmi_event_load_bdf(struct ath12k_qmi *qmi)
 		return ret;
 	}
 
-	if (ab->hw_rev == ATH12K_HW_QCC2072_HW10)
-		ath12k_qmi_wlanfw_tme_patch_send(ab);
+	/* tme_patch_send disabled (err=83 on PKR110) */
 
 	ret = ath12k_qmi_load_bdf_qmi(ab, ATH12K_QMI_BDF_TYPE_REGDB);
 	if (ret < 0) {
@@ -4247,12 +4327,15 @@ int ath12k_qmi_event_load_bdf(struct ath12k_qmi *qmi)
 		}
 	}
 
-	if (!(hw_params->qmi_cnss_feature_bitmap & BIT(CNSS_QDSS_CFG_MISS_V01))) {
+	if (!(hw_params->qmi_cnss_feature_bitmap & BIT(CNSS_QDSS_CFG_MISS_V01)) &&
+	    !(ab->hw_rev == ATH12K_HW_QCC2072_HW10 && lx_os_option("wifi_qdss") == 4)) {
 		ret = ath12k_qmi_wlanfw_qdss_end_send(ab);
 		if (ret < 0) {
 			ath12k_warn(ab, "qmi failed to send qdss end req: %d\n", ret);
 			return ret;
 		}
+	} else if (ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
+		ath12k_info(ab, "qmi qdss_end_send skipped (wifi_qdss=0, CNSS_QDSS_CFG_MISS)\n");
 	}
 
 	return ret;
@@ -4479,7 +4562,9 @@ static void ath12k_qmi_driver_event_work(struct work_struct *work)
 
 			clear_bit(ATH12K_FLAG_CRASH_FLUSH,
 				  &ab->dev_flags);
-			if (lx_os_option("wifi_cbc") == 3 && !ab->qmi.cal_done) {
+			unsigned cbc = lx_os_option("wifi_cbc");
+			if (cbc == 0 && ab->hw_rev == ATH12K_HW_QCC2072_HW10) cbc = 3;
+			if (cbc == 3 && !ab->qmi.cal_done) {
 				ret = ath12k_qmi_cold_boot_cal(ab, 3);
 				ab->qmi.cal_done = 1;
 				lx_cbc_reboot_ret = lx_pci_rproc_reboot();

@@ -11,8 +11,132 @@ index 7bfbb1a..9a086cf 100755
  	-DKBUILD_MODNAME=\"ath12k\"
  	-DLX_ANNIBALE_LX_H=\"$K/annibale_lx.h\" -DLX_ANNIBALE_QMI_H=\"$K/annibale_qmi.h\""
  # Timestamp-based incremental skip: if out/ath12k.o exists and is newer than all inputs, return early
+diff --git a/tools/tests/test-framebuffer-yuv-composite.py b/tools/tests/test-framebuffer-yuv-composite.py
+index a792c01..ec732bd 100644
+--- a/tools/tests/test-framebuffer-yuv-composite.py
++++ b/tools/tests/test-framebuffer-yuv-composite.py
+@@ -7,7 +7,8 @@ import sys
+ import tempfile
+ 
+ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+-YUV_INC = os.path.join(ROOT, "xnu", "files", "iokit", "Kernel", "MiniFramebufferYuv.inc")
++PKR_YUV_INC = "/root/k90-port/xnu26-pkr110/iokit/Kernel/MiniFramebufferYuv.inc"
++YUV_INC = os.environ.get("FB_YUV_INC", PKR_YUV_INC if os.path.exists(PKR_YUV_INC) else os.path.join(ROOT, "xnu", "files", "iokit", "Kernel", "MiniFramebufferYuv.inc"))
+ 
+ HARNESS = r'''
+ #include <assert.h>
+@@ -180,12 +181,90 @@ static void test_multilayer_safari_composite(void) {
+     /* 4. Opaque white play icon over video center must stay white */
+     check_rgb(out[12 * pW + 16], 255, 255, 255, 255, 0, "safari-play-icon");
+ 
++    /* 5. Single-pass fbCompositeYuvUnderUi must match Safari multi-layer output */
++    uint8_t *panel_sp = (uint8_t *)calloc(pH, pBPR);
++    assert(fbCompositeYuvUnderUi(panel_sp, pW, pH, pBPR,
++        &v, 0, 0, (int32_t)yW, (int32_t)yH, 4, 4, 28, 20,
++        (const uint8_t *)ui, pW, pH, pBPR, FOURCC('B','G','R','A'),
++        0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH, NULL));
++    const uint32_t *out_sp = (const uint32_t *)panel_sp;
++    check_rgb(out_sp[1 * pW + 1], 20, 20, 20, 255, 0, "safari-sp-chrome");
++    check_rgb(out_sp[10 * pW + 10], 0, 255, 0, 255, 3, "safari-sp-video");
++    check_rgb(out_sp[6 * pW + 10], 64, 127, 0, 255, 2, "safari-sp-overlay");
++    check_rgb(out_sp[12 * pW + 16], 255, 255, 255, 255, 0, "safari-sp-play");
++    free(panel_sp);
++
+     free(ui);
+     free(panel);
+     free(yBuf);
+     free(uvBuf);
+ }
+ 
++static uint32_t px_l10r(uint16_t r10, uint16_t g10, uint16_t b10, uint8_t a2) {
++    return ((uint32_t)(a2 & 3u) << 30) | ((uint32_t)(r10 & 0x3ffu) << 20) |
++           ((uint32_t)(g10 & 0x3ffu) << 10) | (uint32_t)(b10 & 0x3ffu);
++}
++
++static void test_douyin_bgra_and_l10r_under_ui(void) {
++    const uint32_t pW = 32, pH = 24, pBPR = pW * 4;
++    uint8_t *panel = (uint8_t *)calloc(pH, pBPR);
++    uint32_t *bg = (uint32_t *)malloc(pH * pBPR);
++    uint32_t *ui = (uint32_t *)malloc(pH * pBPR);
++
++    /* Layer 0: solid blue video in BGRA (B=200, G=40, R=10, A=255) */
++    for (uint32_t i = 0; i < pW * pH; i++) {
++        bg[i] = px_bgra(10, 40, 200, 255);
++    }
++    /* Layer 1: UI with transparent cutout everywhere except chrome + translucent danmaku + opaque text */
++    for (uint32_t y = 0; y < pH; y++) {
++        for (uint32_t x = 0; x < pW; x++) {
++            ui[y * pW + x] = (x < 2 || x >= pW - 2) ? px_bgra(15, 15, 15, 255) : 0u;
++        }
++    }
++    /* Translucent premultiplied white danmaku at (8, 5): alpha=128, rgb=(128,128,128) */
++    ui[5 * pW + 8] = px_bgra(128, 128, 128, 128);
++    /* Opaque white danmaku glyph at (10, 5) */
++    ui[5 * pW + 10] = px_bgra(255, 255, 255, 255);
++
++    /* Dynamic Island cover over (14..17, 1..2) */
++    uint8_t isl_cov[8];
++    memset(isl_cov, 255, sizeof(isl_cov));
++    struct fb_island_mask island = { 0, 0, 14, 1, 4, 2, isl_cov, NULL };
++
++#if defined(MUTATE_REVERSE_ORDER)
++    assert(fbCompositeBgraUnderUi(panel, pW, pH, pBPR,
++        (const uint8_t *)ui, pW, pH, pBPR, FOURCC('B','G','R','A'), 0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH,
++        (const uint8_t *)bg, pW, pH, pBPR, FOURCC('B','G','R','A'), 0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH,
++        &island));
++#else
++    assert(fbCompositeBgraUnderUi(panel, pW, pH, pBPR,
++        (const uint8_t *)bg, pW, pH, pBPR, FOURCC('B','G','R','A'), 0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH,
++        (const uint8_t *)ui, pW, pH, pBPR, FOURCC('B','G','R','A'), 0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH,
++        &island));
++#endif
++    const uint32_t *out = (const uint32_t *)panel;
++    check_rgb(out[10 * pW + 0], 15, 15, 15, 255, 0, "douyin-chrome");
++    check_rgb(out[10 * pW + 10], 10, 40, 200, 255, 0, "douyin-video-cutout");
++    check_rgb(out[5 * pW + 8], 133, 148, 228, 255, 2, "douyin-danmaku-blend");
++    check_rgb(out[5 * pW + 10], 255, 255, 255, 255, 0, "douyin-danmaku-opaque");
++    check_rgb(out[1 * pW + 15], 0, 0, 0, 255, 0, "douyin-island");
++
++    /* Also test l10r video surface under l10r/BGRA UI */
++    for (uint32_t i = 0; i < pW * pH; i++) {
++        bg[i] = px_l10r(1023, 0, 0, 3); /* pure red l10r */
++    }
++    assert(fbCompositeBgraUnderUi(panel, pW, pH, pBPR,
++        (const uint8_t *)bg, pW, pH, pBPR, FOURCC('l','1','0','r'), 0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH,
++        (const uint8_t *)ui, pW, pH, pBPR, FOURCC('B','G','R','A'), 0, 0, (int32_t)pW, (int32_t)pH, 0, 0, (int32_t)pW, (int32_t)pH,
++        NULL));
++    check_rgb(out[10 * pW + 10], 255, 0, 0, 255, 1, "douyin-l10r-video");
++    check_rgb(out[5 * pW + 10], 255, 255, 255, 255, 0, "douyin-l10r-danmaku-over");
++
++    free(ui);
++    free(bg);
++    free(panel);
++}
++
+ int main(void) {
+     assert(fbIsBiplanarYuv8(FOURCC('4','2','0','v'), 2));
+     assert(fbIsBiplanarYuv8(FOURCC('4','2','0','f'), 2));
+@@ -194,7 +273,8 @@ int main(void) {
+     test_yuv_color_accuracy();
+     test_scaling_and_bounds();
+     test_multilayer_safari_composite();
+-    puts("MiniFramebufferYuv host test: 420v (BT.601/BT.709), 420f, bounds/scaling, and Safari multi-layer srcOver passed");
++    test_douyin_bgra_and_l10r_under_ui();
++    puts("MiniFramebufferYuv host test: 420v (BT.601/BT.709), 420f, bounds/scaling, Safari YUV, and Douyin BGRA/l10r multi-layer srcOver passed");
+     return 0;
+ }
+ '''
+@@ -206,7 +286,7 @@ def build_and_run(tmpdir, name, extra_defines=()):
+     with open(src, "w", encoding="utf-8") as f:
+         f.write(HARNESS)
+     cmd = [
+-        "clang++", "-std=c++17", "-O1", "-g",
++        os.environ.get("CXX", "clang++-19" if os.system("which clang++-19 >/dev/null 2>&1") == 0 else "clang++"), "-std=c++17", "-O1", "-g",
+         "-Wall", "-Wextra", "-Werror",
+         "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+         f"-I{os.path.dirname(YUV_INC)}",
 diff --git a/wifi/lx/ath12k/lx_pci.c b/wifi/lx/ath12k/lx_pci.c
-index bb35d9f..cbb1b37 100644
+index bb35d9f..f495ff9 100644
 --- a/wifi/lx/ath12k/lx_pci.c
 +++ b/wifi/lx/ath12k/lx_pci.c
 @@ -41,16 +41,19 @@
@@ -28,7 +152,7 @@ index bb35d9f..cbb1b37 100644
  #define WCN7850_DEVICE		0x1107
 -#define DATA_BUDGET		64
 +#define QCC2072_DEVICE		0x110e
-+#define DATA_BUDGET		256
++#define DATA_BUDGET		512
  
  static struct {
  	u8 __iomem *mem;			/* BAR0 */
@@ -69,7 +193,21 @@ index bb35d9f..cbb1b37 100644
  			    READ_ONCE(*tcl->u.src_ring.tp_addr) / tcl->entry_size, tcl->u.src_ring.hp / tcl->entry_size);
  			watch.said++;
  		}
-@@ -368,7 +378,7 @@ static void
+@@ -358,9 +368,13 @@ ce_irq_handler(__unused void *context)
+ 	lx_pci_wake_rings();
+ }
+ 
++struct lx_rx_rate_snap { uint8_t enc, rate_idx, nss, bw, gi; int8_t sig; uint32_t pkts; };
++extern struct lx_rx_rate_snap lx_last_rx;
++static unsigned dp_irq_cnt;
+ static void
+ dp_irq_handler(__unused void *context)
+ {
++	dp_irq_cnt++;
+ 	lx_pci_wake_rings();
+ }
+ 
+@@ -368,7 +382,7 @@ static void
  bus_looks(void *argument)
  {
  	struct ath12k_base *ab = argument;
@@ -78,7 +216,7 @@ index bb35d9f..cbb1b37 100644
  	unsigned active_loops = 0;
  
  	bus.looks = true;
-@@ -381,6 +391,52 @@ bus_looks(void *argument)
+@@ -381,6 +395,53 @@ bus_looks(void *argument)
  			lx_station_say();
  			lx_memory_say();
  		}
@@ -111,7 +249,7 @@ index bb35d9f..cbb1b37 100644
 +				u32 last_c_idx = (c0->u.dst_ring.tp + c0->ring_size - c0->entry_size) % c0->ring_size;
 +				const struct hal_wbm_completion_ring_tx *lc = (const void *)(c0->ring_base_vaddr + last_c_idx);
 +				u32 rinfo0 = le32_to_cpu(lc->rate_stats.info0);
-+				printf("lx: rings: tcl0=%u/%u comp0=%u/%u reo=[%u/%u %u/%u %u/%u %u/%u] last_tx=[src=%u rsn=%u try=%u rssi=%u rv=%u pkt=%u mcs=%u bw=%u]\n",
++				printf("lx: rings: tcl0=%u/%u comp0=%u/%u reo=[%u/%u %u/%u %u/%u %u/%u] last_tx=[src=%u rsn=%u try=%u rssi=%u rv=%u pkt=%u mcs=%u bw=%u] dp_irqs=%u last_rx=[enc=%u mcs=%u nss=%u bw=%u gi=%u sig=%d n=%u]\n",
 +				    t0->u.src_ring.hp / t0->entry_size, READ_ONCE(*t0->u.src_ring.tp_addr) / t0->entry_size,
 +				    READ_ONCE(*c0->u.dst_ring.hp_addr) / c0->entry_size, c0->u.dst_ring.tp / c0->entry_size,
 +				    READ_ONCE(*r0->u.dst_ring.hp_addr) / r0->entry_size, r0->u.dst_ring.tp / r0->entry_size,
@@ -125,27 +263,40 @@ index bb35d9f..cbb1b37 100644
 +				    !!(rinfo0 & HAL_TX_RATE_STATS_INFO0_VALID),
 +				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_PKT_TYPE),
 +				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_MCS),
-+				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_BW));
++				    (unsigned)u32_get_bits(rinfo0, HAL_TX_RATE_STATS_INFO0_BW),
++				    dp_irq_cnt, lx_last_rx.enc, lx_last_rx.rate_idx, lx_last_rx.nss, lx_last_rx.bw, lx_last_rx.gi, (int)lx_last_rx.sig, lx_last_rx.pkts);
 +			}
 +		}
  		bus.in_pass = true;
  		wmi_rx_wrap(ab);
  		for (unsigned i = 0; i < ab->hw_params->ce_count && i < nitems(ce_locks); i++) {
-@@ -407,7 +463,7 @@ bus_looks(void *argument)
+@@ -400,6 +461,9 @@ bus_looks(void *argument)
+ 			more |= (serviced >= DATA_BUDGET);
+ 			spin_unlock_bh(&srng_locks[i]);
+ 		}
++		if (bus.data) {
++			lx_os_net_input_flush();
++		}
+ 		bus.in_pass = false;
+ 
+ 		lx_os_lock();
+@@ -407,7 +471,7 @@ bus_looks(void *argument)
  			had_traffic = true;
  		}
  		if (had_traffic) {
 -			active_loops = 100;
-+			active_loops = 500;
++			active_loops = 1000;
  		}
  
  		if (!more) {
-@@ -415,10 +471,10 @@ bus_looks(void *argument)
+@@ -415,10 +479,12 @@ bus_looks(void *argument)
  				unsigned long long sleep_ns;
  				if (bus.data) {
  					if (active_loops > 0) {
 -						sleep_ns = 1000000ull; /* 1 ms */
-+						sleep_ns = 100000ull; /* 100 us */
++						static int poll_us_opt = -1;
++						if (poll_us_opt < 0) poll_us_opt = lx_os_option("wifi_poll_us") ? (int)lx_os_option("wifi_poll_us") : 10;
++						sleep_ns = (unsigned long long)poll_us_opt * 1000ull;
  						active_loops--;
  					} else {
 -						sleep_ns = 5000000ull; /* 5 ms */
@@ -153,7 +304,7 @@ index bb35d9f..cbb1b37 100644
  					}
  				} else {
  					sleep_ns = 20000000ull; /* 20 ms */
-@@ -463,6 +519,10 @@ int
+@@ -463,6 +529,10 @@ int
  lx_qmi_send_request(struct qmi_handle *qmi, struct sockaddr_qrtr *sq, struct qmi_txn *txn, int msg_id, size_t largest,
      const struct qmi_elem_info *ei, const void *structure)
  {
@@ -164,7 +315,7 @@ index bb35d9f..cbb1b37 100644
  	if (msg_id == QMI_WLANFW_WLAN_MODE_REQ_V01) {
  		lx_tell("lx: the firmware is asked for mode %u (0: mission, 4: off, 7: calibration)\n",
  		    ((const struct qmi_wlanfw_wlan_mode_req_msg_v01 *)structure)->mode);
-@@ -541,6 +601,19 @@ bus_power_up(struct ath12k_base *ab)
+@@ -541,6 +611,19 @@ bus_power_up(struct ath12k_base *ab)
  	return (-error);
  }
  
@@ -184,7 +335,7 @@ index bb35d9f..cbb1b37 100644
  static void
  bus_power_down(struct ath12k_base *ab, bool is_suspend)
  {
-@@ -611,7 +684,17 @@ si_meminfo(struct sysinfo *info)
+@@ -611,7 +694,17 @@ si_meminfo(struct sysinfo *info)
  
  /* ---- the entries ---------------------------------------------------------------------------------- */
  
@@ -203,7 +354,7 @@ index bb35d9f..cbb1b37 100644
  
  /* After the driver is registered: what the firmware said of the radio. */
  static void
-@@ -640,7 +723,9 @@ probe(struct ath12k_base **out)
+@@ -640,7 +733,9 @@ probe(struct ath12k_base **out)
  		lx_tell("lx: the kernel has no card on PCIe for the driver (%d): pcie=10 brings it up\n", ret);
  		return (ret);
  	}
@@ -213,7 +364,7 @@ index bb35d9f..cbb1b37 100644
  	bus.window = ~0u;
  	bus.mem = lx_os_map_registers(physical, size);
  	device.kobj.name = "wifi";
-@@ -654,36 +739,47 @@ probe(struct ath12k_base **out)
+@@ -654,36 +749,47 @@ probe(struct ath12k_base **out)
  	ab->hif.ops = &bus_ops;
  	ab->fw_mode = ATH12K_FIRMWARE_MODE_NORMAL;
  	ab->id.vendor = WCN7850_VENDOR;
@@ -282,7 +433,7 @@ index bb35d9f..cbb1b37 100644
  	}
  	if (lx_os_option("wifi_mlo") == 1) {
  		/*
-@@ -742,6 +838,8 @@ lx_start(void)
+@@ -742,6 +848,8 @@ lx_start(void)
  		lx_pause_ms(10);
  	}
  	up = test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) && bus.looks;
@@ -292,10 +443,41 @@ index bb35d9f..cbb1b37 100644
  	    up ? "IS UP: the radio is registered" : test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ?
  	    "HAS GIVEN UP on the way and wound itself down" : "HAS NOT GOT THROUGH its exchange with the firmware", ab->dev_flags);
 diff --git a/wifi/lx/src/lx_80211.c b/wifi/lx/src/lx_80211.c
-index a76f5cf..5f46849 100644
+index a76f5cf..52a1225 100644
 --- a/wifi/lx/src/lx_80211.c
 +++ b/wifi/lx/src/lx_80211.c
-@@ -683,6 +683,40 @@ lx_management(struct lx_radio *radio, uint8_t *frame, unsigned kind)
+@@ -70,6 +70,11 @@ linuxkpi_ieee80211_alloc_hw(size_t private, const struct ieee80211_ops *ops)
+ 	radio->hw.priv = (uint8_t *)radio + ours;
+ 	radio->work = alloc_ordered_workqueue("wifi-80211", 0);
+ 	mutex_init(&wiphy->mtx);
++	wiphy->rts_threshold = (u32)-1;
++	wiphy->frag_threshold = (u32)-1;
++	wiphy->retry_short = 7;
++	wiphy->retry_long = 4;
++	radio->hw.conf.listen_interval = 1;
+ 	return (&radio->hw);
+ }
+ 
+@@ -474,6 +479,18 @@ lx_element(const uint8_t *elements, unsigned length, unsigned number)
+ 	return (NULL);
+ }
+ 
++/* Extension element (255) with the given extension ID (e.g. 35 = HE Cap, 36 = HE Op), or NULL. */
++const uint8_t *
++lx_element_ext(const uint8_t *elements, unsigned length, unsigned ext_id)
++{
++	for (unsigned at = 0; at + 2 <= length && at + 2 + elements[at + 1] <= length; at += 2 + elements[at + 1]) {
++		if (elements[at] == 255 && elements[at + 1] >= 1 && elements[at + 2] == ext_id) {
++			return (elements + at);
++		}
++	}
++	return (NULL);
++}
++
+ /* A vendor's element (221) that begins with these four bytes. */
+ const uint8_t *
+ lx_vendor_element(const uint8_t *elements, unsigned length, const uint8_t *begins)
+@@ -683,6 +700,40 @@ lx_management(struct lx_radio *radio, uint8_t *frame, unsigned kind)
   * Wi-Fi 7 descriptors take the frame's kind from the interface and not from the frame, and the WCN7850's firmware on
   * this phone offers no Ethernet mode.
   */
@@ -336,11 +518,11 @@ index a76f5cf..5f46849 100644
  bool
  lx_ethernet_send(struct lx_radio *radio, const uint8_t *frame, unsigned length)
  {
-@@ -693,6 +727,11 @@ lx_ethernet_send(struct lx_radio *radio, const uint8_t *frame, unsigned length)
+@@ -693,6 +744,11 @@ lx_ethernet_send(struct lx_radio *radio, const uint8_t *frame, unsigned length)
  	struct sk_buff *skb;
  	uint8_t *bytes;
  
-+	if (lx_pool_free_slots() < 1024 || lx_pci_tx_inflight() >= 64) {
++	if (lx_pool_free_slots() < 256 || lx_pci_tx_inflight() >= 512) {
 +		lx_pci_wake_rings();
 +		radio->sent_lost++;
 +		return (false);
@@ -348,16 +530,101 @@ index a76f5cf..5f46849 100644
  	if (radio->vif == NULL || radio->sta == NULL || length < 14 ||
  	    (skb = lx_frame_new(radio, ethernet ? length : header + 8 + length - 12, &bytes)) == NULL) {
  		radio->sent_lost++;
-@@ -811,7 +850,7 @@ ethernet_received(struct lx_radio *radio, struct sk_buff *skb)
- 		lx_handshake_message(radio, skb->data, skb->len);
- 	} else if (radio->joined && skb->len >= 14) {
- 		*(skb->data[0] & 1 ? &radio->received_group : &radio->received) += 1;
--		lx_os_net_input(skb->data, skb->len);
-+			lx_os_net_input(skb->data, skb->len);
+@@ -793,9 +849,11 @@ lx_handshake_message(struct lx_radio *radio, const uint8_t *frame, unsigned leng
  	}
  }
  
-@@ -1002,7 +1041,14 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
++struct lx_rx_rate_snap lx_last_rx;
++
+ /* An Ethernet frame the radio has received. */
+ static void
+-ethernet_received(struct lx_radio *radio, struct sk_buff *skb)
++ethernet_received(struct lx_radio *radio, struct sk_buff *skb, const struct ieee80211_rx_status *status)
+ {
+ 	if (skb->len >= 14 && skb->data[12] == 0x88 && skb->data[13] == 0x8e) {
+ 		if (radio->reached < IEEE80211_STA_ASSOC && skb->len <= sizeof(radio->pending_eapol)) {
+@@ -810,6 +868,15 @@ ethernet_received(struct lx_radio *radio, struct sk_buff *skb)
+ 		}
+ 		lx_handshake_message(radio, skb->data, skb->len);
+ 	} else if (radio->joined && skb->len >= 14) {
++		if (status != NULL) {
++			lx_last_rx.enc = (uint8_t)status->encoding;
++			lx_last_rx.rate_idx = (uint8_t)status->rate_idx;
++			lx_last_rx.nss = (uint8_t)status->nss;
++			lx_last_rx.bw = (uint8_t)status->bw;
++			lx_last_rx.gi = (uint8_t)((status->encoding == RX_ENC_HE || status->encoding == RX_ENC_EHT) ? status->he_gi : !!(status->enc_flags & RX_ENC_FLAG_SHORT_GI));
++			lx_last_rx.sig = (int8_t)status->signal;
++			lx_last_rx.pkts++;
++		}
+ 		*(skb->data[0] & 1 ? &radio->received_group : &radio->received) += 1;
+ 		lx_os_net_input(skb->data, skb->len);
+ 	}
+@@ -822,7 +889,7 @@ ethernet_received(struct lx_radio *radio, struct sk_buff *skb)
+  * access point's other frames.
+  */
+ static void
+-management_received(struct lx_radio *radio, const uint8_t *f, unsigned length, int signal)
++management_received(struct lx_radio *radio, const uint8_t *f, unsigned length, int signal, bool iv_stripped)
+ {
+ 	int answer = ANSWER_NONE;
+ 	unsigned status = 0;
+@@ -844,24 +911,28 @@ management_received(struct lx_radio *radio, const uint8_t *f, unsigned length, i
+ 		radio->answer_length = length - 30 < ELEMENTS_MOST ? length - 30 : ELEMENTS_MOST;
+ 		memcpy(radio->answer_elements, f + 30, radio->answer_length);
+ 		lx_os_unlock();
+-	} else if (f[0] == 0xd0 && length >= 28 && f[24] == 3 && radio->reached >= IEEE80211_STA_ASSOC && lx_os_option("wifi_ba")) {
+-		/* an action frame, block ack's: ADDBA request (0) or DELBA (2); done on the driver's terms in ba_handle() */
++	} else if (f[0] == 0xd0 && radio->reached >= IEEE80211_STA_ASSOC && lx_os_option("wifi_ba") &&
++	    (((f[1] & 0x40) == 0 || iv_stripped) ? (length >= 28 && f[24] == 3) : (length >= 36 && f[32] == 3))) {
++		/* an action frame, block ack's: ADDBA request (0) or DELBA (2); skip 8-byte CCMP hdr if still present */
++		unsigned off = ((f[1] & 0x40) != 0 && !iv_stripped) ? 8u : 0u;
++		const uint8_t *a = f + off;
++		unsigned alen = length - off;
+ 		unsigned tid;
+ 
+ 		lx_os_lock();
+-		if (f[25] == 0 && length >= 33) {
+-			unsigned params = f[27] | f[28] << 8;
++		if (a[25] == 0 && alen >= 33) {
++			unsigned params = a[27] | a[28] << 8;
+ 
+ 			tid = params >> 2 & 7;
+ 			radio->ba[tid].start = true;
+ 			radio->ba[tid].amsdu = params & 1;
+ 			radio->ba[tid].size = (uint16_t)(params >> 6);
+-			radio->ba[tid].token = f[26];
+-			radio->ba[tid].timeout = (uint16_t)(f[29] | f[30] << 8);
+-			radio->ba[tid].ssn = (uint16_t)((f[31] | f[32] << 8) >> 4);
++			radio->ba[tid].token = a[26];
++			radio->ba[tid].timeout = (uint16_t)(a[29] | a[30] << 8);
++			radio->ba[tid].ssn = (uint16_t)((a[31] | a[32] << 8) >> 4);
+ 			radio->ba_asked |= (uint8_t)(1u << tid);
+-		} else if (f[25] == 2) {
+-			tid = (f[26] | f[27] << 8) >> 12 & 7;
++		} else if (a[25] == 2) {
++			tid = (a[26] | a[27] << 8) >> 12 & 7;
+ 			radio->ba[tid].start = false;
+ 			radio->ba_asked |= (uint8_t)(1u << tid);
+ 		}
+@@ -901,14 +972,14 @@ linuxkpi_ieee80211_rx(struct ieee80211_hw *hw, struct sk_buff *skb, struct ieee8
+ 
+ 	radio->frames++;
+ 	if (status->flag & RX_FLAG_8023) {
+-		ethernet_received(radio, skb);
++		ethernet_received(radio, skb, status);
+ 	} else if (skb->len >= 36 && (skb->data[0] == 0x80 || skb->data[0] == 0x50)) {	/* a beacon, an answer to a probe */
+ 		heard(radio, skb->data, skb->len, status->freq, status->signal);
+ 	} else if (skb->len >= 24 && (skb->data[0] & 0x0c) == 0x00) {
+ 		radio->others++;
+-		management_received(radio, skb->data, skb->len, status->signal);
++		management_received(radio, skb->data, skb->len, status->signal, (status->flag & RX_FLAG_IV_STRIPPED) != 0);
+ 	} else if (to_ethernet(skb, (status->flag & RX_FLAG_IV_STRIPPED) != 0)) {
+-		ethernet_received(radio, skb);
++		ethernet_received(radio, skb, status);
+ 	} else {
+ 		radio->others++;
+ 	}
+@@ -1002,7 +1073,14 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
  	struct cfg80211_ssid asked;
  	unsigned long long began;
  	int channels = 0, ret;
@@ -372,7 +639,7 @@ index a76f5cf..5f46849 100644
  	for (unsigned band = 0; band < NUM_NL80211_BANDS; band++) {
  		channels += hw->wiphy->bands[band] != NULL ? hw->wiphy->bands[band]->n_channels : 0;
  	}
-@@ -1020,7 +1066,8 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+@@ -1020,7 +1098,8 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
  			for (unsigned k = 0; what != NULL && k < what->frequency_count && !wanted; k++) {
  				wanted = what->frequencies[k] == has->channels[i].center_freq;
  			}
@@ -382,7 +649,7 @@ index a76f5cf..5f46849 100644
  				request->req.channels[request->req.n_channels++] = &has->channels[i];
  			}
  		}
-@@ -1039,6 +1086,9 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+@@ -1039,6 +1118,9 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
  	if (what != NULL && what->dwell_ms != 0) {
  		request->req.duration = what->dwell_ms;
  	}
@@ -392,7 +659,7 @@ index a76f5cf..5f46849 100644
  	began = lx_os_nanoseconds();
  	lx_os_lock();
  	radio->scan = 1;
-@@ -1069,6 +1119,9 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
+@@ -1069,6 +1151,9 @@ lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool
  		lx_os_unlock();
  		printf("lx: %llu ms later the scan is %s\n", (lx_os_nanoseconds() - began) / 1000000ull, radio->scan == 2 ? "OVER" :
  		    radio->scan == 3 ? "GIVEN UP by the driver" : "NOT OVER: the driver has not said so");
@@ -403,7 +670,7 @@ index a76f5cf..5f46849 100644
  		if (radio->scan == 1 && radio->ops->cancel_hw_scan != NULL) {
  			mutex_lock(&hw->wiphy->mtx);
 diff --git a/wifi/lx/src/lx_80211.h b/wifi/lx/src/lx_80211.h
-index 83f94bb..c8524d4 100644
+index 83f94bb..21026b4 100644
 --- a/wifi/lx/src/lx_80211.h
 +++ b/wifi/lx/src/lx_80211.h
 @@ -67,6 +67,7 @@ struct lx_radio {
@@ -414,8 +681,29 @@ index 83f94bb..c8524d4 100644
  	struct lx_heard heard[HEARD_MOST];
  	uint8_t want[32], want_length;		/* the name of the network that is wanted ... */
  	unsigned width;				/* MHz of the channel joined: 20, or with wifi_wide=1 what the access point offers */
+@@ -120,6 +121,7 @@ struct lx_radio *lx_radio_of(struct ieee80211_hw *hw);
+ unsigned lx_channel_of(unsigned frequency);		/* the channel's number, of its frequency in MHz */
+ /* an element of a frame's elements by its number (and a vendor's by the bytes it begins with); NULL if it is not there */
+ const uint8_t *lx_element(const uint8_t *elements, unsigned length, unsigned number);
++const uint8_t *lx_element_ext(const uint8_t *elements, unsigned length, unsigned ext_id);
+ const uint8_t *lx_vendor_element(const uint8_t *elements, unsigned length, const uint8_t *begins);
+ /* frames to send: a buffer, a management frame's header in it, the buffer to the driver; an Ethernet frame to the network */
+ struct sk_buff *lx_frame_new(struct lx_radio *radio, unsigned length, uint8_t **bytes);
+@@ -133,6 +135,12 @@ void lx_station_down(struct lx_radio *radio);
+ int lx_scan(struct lx_radio *radio, const uint8_t *name, unsigned name_length, bool quiet, const struct annibale_sta_scan *what);
+ 
+ int lx_radio_state_mode(void);
++struct lx_rx_rate_snap {
++	uint8_t enc, rate_idx, nss, bw, gi;
++	int8_t sig;
++	uint32_t pkts;
++};
++extern struct lx_rx_rate_snap lx_last_rx;
+ void lx_pci_wake_rings(void);
+ 
+ #endif
 diff --git a/wifi/lx/src/lx_base.c b/wifi/lx/src/lx_base.c
-index c6ab4b4..46cf0ae 100644
+index c6ab4b4..d13c9ce 100644
 --- a/wifi/lx/src/lx_base.c
 +++ b/wifi/lx/src/lx_base.c
 @@ -247,10 +247,13 @@ static struct {
@@ -454,7 +742,17 @@ index c6ab4b4..46cf0ae 100644
  		later[slot].work = dwork;
  		later[slot].queue = wq;
  		later[slot].when = jiffies + delay;
-@@ -1037,6 +1044,16 @@ linuxkpi_dma_sync(struct device *dev, dma_addr_t address, size_t length, bus_dma
+@@ -658,7 +665,8 @@ worker(void *argument)
+ 		queue->running = NULL;
+ 		lx_os_wakeup(&queue->running);
+ 		while (queue->count == 0) {
+-			lx_os_sleep(queue, SLICE_NS);
++			/* Both immediate and delayed work wake this queue under lx_lock. */
++			lx_os_sleep(queue, 0);
+ 		}
+ 		work = queue->waiting[queue->first];
+ 		queue->first = (queue->first + 1) % nitems(queue->waiting);
+@@ -1037,6 +1045,16 @@ linuxkpi_dma_sync(struct device *dev, dma_addr_t address, size_t length, bus_dma
  /* ---- socket buffers --------------------------------------------------------------------------- */
  
  /* The buffer's description and what LinuxKPI keeps behind it come from kmalloc(); its data is a slot of the pool. */
@@ -472,7 +770,7 @@ index c6ab4b4..46cf0ae 100644
  linuxkpi_dev_alloc_skb(size_t size, gfp_t gfp)
  {
 diff --git a/wifi/lx/src/lx_join.c b/wifi/lx/src/lx_join.c
-index f63be6f..04aff32 100644
+index f63be6f..6e5b4cc 100644
 --- a/wifi/lx/src/lx_join.c
 +++ b/wifi/lx/src/lx_join.c
 @@ -143,7 +143,7 @@ station_abilities(struct lx_radio *radio, const uint8_t *elements, unsigned leng
@@ -484,7 +782,7 @@ index f63be6f..04aff32 100644
  		struct ieee80211_sta_ht_cap *ht = &sta->deflink.ht_cap;
  
  		ht->ht_supported = true;
-@@ -153,7 +153,14 @@ station_abilities(struct lx_radio *radio, const uint8_t *elements, unsigned leng
+@@ -153,15 +153,90 @@ station_abilities(struct lx_radio *radio, const uint8_t *elements, unsigned leng
  		ht->ampdu_factor = e[4] & 3;
  		ht->ampdu_density = e[4] >> 2 & 7;
  		memcpy(&ht->mcs, e + 5, sizeof(ht->mcs));
@@ -500,7 +798,255 @@ index f63be6f..04aff32 100644
  	}
  	if ((e = lx_element(elements, length, 191)) != NULL && e[1] >= 12 && band->vht_cap.vht_supported) {	/* VHT capabilities */
  		struct ieee80211_sta_vht_cap *vht = &sta->deflink.vht_cap;
-@@ -561,9 +568,12 @@ station_join(struct lx_radio *radio, const struct annibale_sta_join *what)
+ 
+ 		vht->vht_supported = true;
+ 		vht->cap = e[2] | e[3] << 8 | e[4] << 16 | (uint32_t)e[5] << 24;
++		if (radio->width < 160) {
++			vht->cap &= ~(IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK | IEEE80211_VHT_CAP_SHORT_GI_160);
++		}
+ 		memcpy(&vht->vht_mcs, e + 6, sizeof(vht->vht_mcs));
+ 	}
++	if (!lx_os_option("wifi_1ss") && sta->deflink.vht_cap.vht_supported) {
++		uint16_t rx_mcs = le16_to_cpu(sta->deflink.vht_cap.vht_mcs.rx_mcs_map);
++		if (((rx_mcs >> 2) & 3) != 3) {
++			sta->deflink.rx_nss = 2;
++		}
++	}
++	const struct ieee80211_sta_he_cap *local_he = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
++	if ((e = lx_element_ext(elements, length, 35)) != NULL && e[1] >= 22 && local_he != NULL && local_he->has_he &&
++	    !lx_os_option("wifi_nohe")) {	/* HE capabilities (802.11ax) */
++		struct ieee80211_sta_he_cap *he = &sta->deflink.he_cap;
++		const uint8_t *b = e + 3;
++
++		bzero(he, sizeof(*he));
++		he->has_he = true;
++		memcpy(&he->he_cap_elem, b, sizeof(he->he_cap_elem));
++		he->he_cap_elem.phy_cap_info[0] &= local_he->he_cap_elem.phy_cap_info[0];
++		if (radio->width < 160) {
++			he->he_cap_elem.phy_cap_info[0] &= (uint8_t)~0x18; /* clear 160 / 80+80 */
++		}
++		he->he_cap_elem.phy_cap_info[6] &= (uint8_t)~0x40; /* no PPE threshold array */
++		uint16_t ap_rx80 = (uint16_t)(b[17] | (b[18] << 8));
++		uint16_t ap_tx80 = (uint16_t)(b[19] | (b[20] << 8));
++		uint16_t lo_rx80 = le16_to_cpu(local_he->he_mcs_nss_supp.rx_mcs_80);
++		uint16_t lo_tx80 = le16_to_cpu(local_he->he_mcs_nss_supp.tx_mcs_80);
++		uint16_t rx80 = 0, tx80 = 0;
++		for (unsigned ss = 0; ss < 8; ss++) {
++			unsigned a = (ap_rx80 >> (ss * 2)) & 3, l = (lo_rx80 >> (ss * 2)) & 3;
++			unsigned r = (a == 3 || l == 3 || (lx_os_option("wifi_1ss") && ss >= 1)) ? 3 : (a < l ? a : l);
++			rx80 |= (uint16_t)(r << (ss * 2));
++			a = (ap_tx80 >> (ss * 2)) & 3; l = (lo_tx80 >> (ss * 2)) & 3;
++			r = (a == 3 || l == 3 || (lx_os_option("wifi_1ss") && ss >= 1)) ? 3 : (a < l ? a : l);
++			tx80 |= (uint16_t)(r << (ss * 2));
++		}
++		he->he_mcs_nss_supp.rx_mcs_80 = cpu_to_le16(rx80);
++		he->he_mcs_nss_supp.tx_mcs_80 = cpu_to_le16(tx80);
++		if ((he->he_cap_elem.phy_cap_info[0] & 0x08) && e[1] >= 26) {
++			uint16_t ap_rx160 = (uint16_t)(b[21] | (b[22] << 8));
++			uint16_t ap_tx160 = (uint16_t)(b[23] | (b[24] << 8));
++			uint16_t lo_rx160 = le16_to_cpu(local_he->he_mcs_nss_supp.rx_mcs_160);
++			uint16_t lo_tx160 = le16_to_cpu(local_he->he_mcs_nss_supp.tx_mcs_160);
++			uint16_t rx160 = 0, tx160 = 0;
++			for (unsigned ss = 0; ss < 8; ss++) {
++				unsigned a = (ap_rx160 >> (ss * 2)) & 3, l = (lo_rx160 >> (ss * 2)) & 3;
++				unsigned r = (a == 3 || l == 3 || (lx_os_option("wifi_1ss") && ss >= 1)) ? 3 : (a < l ? a : l);
++				rx160 |= (uint16_t)(r << (ss * 2));
++				a = (ap_tx160 >> (ss * 2)) & 3; l = (lo_tx160 >> (ss * 2)) & 3;
++				r = (a == 3 || l == 3 || (lx_os_option("wifi_1ss") && ss >= 1)) ? 3 : (a < l ? a : l);
++				tx160 |= (uint16_t)(r << (ss * 2));
++			}
++			he->he_mcs_nss_supp.rx_mcs_160 = cpu_to_le16(rx160);
++			he->he_mcs_nss_supp.tx_mcs_160 = cpu_to_le16(tx160);
++		} else {
++			he->he_mcs_nss_supp.rx_mcs_160 = cpu_to_le16(0xffff);
++			he->he_mcs_nss_supp.tx_mcs_160 = cpu_to_le16(0xffff);
++		}
++		he->he_mcs_nss_supp.rx_mcs_80p80 = cpu_to_le16(0xffff);
++		he->he_mcs_nss_supp.tx_mcs_80p80 = cpu_to_le16(0xffff);
++		if (!lx_os_option("wifi_1ss") && ((rx80 >> 2) & 3) != 3) {
++			sta->deflink.rx_nss = 2;
++		}
++	}
++	lx_tell("lx: assoc abilities: freq=%uMHz width=%uMHz nss=%u ht=%d vht=%d he=%d he_oper=%#x\n",
++	    radio->channel && radio->channel->def.chan ? radio->channel->def.chan->center_freq : 0,
++	    radio->width, sta->deflink.rx_nss, sta->deflink.ht_cap.ht_supported,
++	    sta->deflink.vht_cap.vht_supported, sta->deflink.he_cap.has_he, conf->he_oper.params);
+ 	if ((e = lx_element(elements, length, 61)) != NULL && e[1] >= 22) {	/* HT operation: the protection in use */
+ 		conf->ht_operation_mode = (uint16_t)(e[4] | e[5] << 8);
+ 	}
+@@ -215,7 +290,7 @@ request_elements(struct lx_radio *radio, uint8_t *out, unsigned group_cipher)
+ 	memcpy(at, radio->rsn, 22);
+ 	at += 22;
+ 	if (lx_element(target->elements, target->elements_length, 45) != NULL && band->ht_cap.ht_supported) {
+-		uint16_t cap = (uint16_t)(band->ht_cap.cap & (radio->width > 20 ? 0xffff : ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
++		uint16_t cap = (uint16_t)((band->ht_cap.cap | 0x000cu) & (radio->width > 20 ? 0xffff : ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
+ 		    IEEE80211_HT_CAP_SGI_40)));
+ 
+ 		*at++ = 45;
+@@ -225,18 +300,58 @@ request_elements(struct lx_radio *radio, uint8_t *out, unsigned group_cipher)
+ 		at[1] = (uint8_t)(cap >> 8);
+ 		at[2] = (uint8_t)(band->ht_cap.ampdu_factor | band->ht_cap.ampdu_density << 2);
+ 		memcpy(at + 3, &band->ht_cap.mcs, sizeof(band->ht_cap.mcs));
++		printf("lx: assoc HT cap=%#x ampdu_f=%u dens=%u rxmask=%02x%02x\n", cap, band->ht_cap.ampdu_factor, band->ht_cap.ampdu_density, band->ht_cap.mcs.rx_mask[0], band->ht_cap.mcs.rx_mask[1]);
+ 		at += 26;
+ 	}
+ 	if (lx_element(target->elements, target->elements_length, 191) != NULL && band->vht_cap.vht_supported) {
++		uint32_t vcap = band->vht_cap.cap;
++		if (radio->width < 160) {
++			vcap &= ~(IEEE80211_VHT_CAP_SUPP_CHAN_WIDTH_MASK | IEEE80211_VHT_CAP_SHORT_GI_160);
++		}
+ 		*at++ = 191;
+ 		*at++ = 12;
+-		at[0] = (uint8_t)band->vht_cap.cap;
+-		at[1] = (uint8_t)(band->vht_cap.cap >> 8);
+-		at[2] = (uint8_t)(band->vht_cap.cap >> 16);
+-		at[3] = (uint8_t)(band->vht_cap.cap >> 24);
++		at[0] = (uint8_t)vcap;
++		at[1] = (uint8_t)(vcap >> 8);
++		at[2] = (uint8_t)(vcap >> 16);
++		at[3] = (uint8_t)(vcap >> 24);
+ 		memcpy(at + 4, &band->vht_cap.vht_mcs, sizeof(band->vht_cap.vht_mcs));
+ 		at += 12;
+ 	}
++	const struct ieee80211_sta_he_cap *req_he = ieee80211_get_he_iftype_cap(band, NL80211_IFTYPE_STATION);
++	if (lx_element_ext(target->elements, target->elements_length, 35) != NULL && req_he != NULL && req_he->has_he &&
++	    !lx_os_option("wifi_nohe")) {
++		struct ieee80211_he_cap_elem elem = req_he->he_cap_elem;
++		uint16_t rx80 = le16_to_cpu(req_he->he_mcs_nss_supp.rx_mcs_80);
++		uint16_t tx80 = le16_to_cpu(req_he->he_mcs_nss_supp.tx_mcs_80);
++		if (radio->width < 160) {
++			elem.phy_cap_info[0] &= (uint8_t)~0x18;
++		}
++		if (lx_os_option("wifi_1ss")) {
++			rx80 |= 0xfffcu;
++			tx80 |= 0xfffcu;
++		}
++		elem.mac_cap_info[3] |= 0x18;
++		elem.phy_cap_info[6] &= (uint8_t)~0x40;
++		bool has160 = (elem.phy_cap_info[0] & 0x08) != 0;
++		*at++ = 255;
++		*at++ = (uint8_t)(1 + sizeof(elem) + (has160 ? 8 : 4));
++		*at++ = 35;
++		memcpy(at, &elem, sizeof(elem));
++		at += sizeof(elem);
++		printf("lx: assoc HE rx80=%#x tx80=%#x mac0=%#x mac3=%#x phy0=%#x phy1=%#x phy6=%#x\n", rx80, tx80, elem.mac_cap_info[0], elem.mac_cap_info[3], elem.phy_cap_info[0], elem.phy_cap_info[1], elem.phy_cap_info[6]);
++		*at++ = (uint8_t)rx80; *at++ = (uint8_t)(rx80 >> 8);
++		*at++ = (uint8_t)tx80; *at++ = (uint8_t)(tx80 >> 8);
++		if (has160) {
++			uint16_t rx160 = le16_to_cpu(req_he->he_mcs_nss_supp.rx_mcs_160);
++			uint16_t tx160 = le16_to_cpu(req_he->he_mcs_nss_supp.tx_mcs_160);
++			if (lx_os_option("wifi_1ss")) {
++				rx160 |= 0xfffcu;
++				tx160 |= 0xfffcu;
++			}
++			*at++ = (uint8_t)rx160; *at++ = (uint8_t)(rx160 >> 8);
++			*at++ = (uint8_t)tx160; *at++ = (uint8_t)(tx160 >> 8);
++		}
++	}
+ 	if (lx_vendor_element(target->elements, target->elements_length, wmm) != NULL) {
+ 		memcpy(at, "\xdd\x07\x00\x50\xf2\x02\x00\x01\x00", 9);
+ 		at += 9;
+@@ -365,7 +480,8 @@ station_state(struct lx_radio *radio, enum ieee80211_sta_state from, enum ieee80
+ static void
+ bss_changed(struct lx_radio *radio, u64 what)
+ {
+-	const u64 of_interface = BSS_CHANGED_ASSOC | BSS_CHANGED_IDLE | BSS_CHANGED_PS | BSS_CHANGED_ARP_FILTER | BSS_CHANGED_SSID;
++	/* ath12k reads vif->cfg.ps in link_info_changed, not vif_cfg_changed. */
++	const u64 of_interface = BSS_CHANGED_ASSOC | BSS_CHANGED_IDLE | BSS_CHANGED_ARP_FILTER | BSS_CHANGED_SSID;
+ 
+ 	mutex_lock(&radio->wiphy->mtx);
+ 	if (radio->ops->bss_info_changed != NULL) {
+@@ -389,21 +505,22 @@ station_leave(struct lx_radio *radio)
+ 	struct ieee80211_vif *vif = radio->vif;
+ 	int state = radio->reached;
+ 
+-	if (radio->joined) {
+-		radio->joined = false;
+-		lx_os_net_link(0);
+-	}
+-	if (radio->sta != NULL && state >= IEEE80211_STA_AUTH && radio->answer != ANSWER_GONE) {
+-		struct sk_buff *skb;
+-		uint8_t *frame;
+-
+-		if ((skb = lx_frame_new(radio, 26, &frame)) != NULL) {	/* deauthentication, reason 3: we are leaving */
+-			frame = lx_management(radio, frame, 0xc0);
+-			frame[0] = 3;
+-			frame[1] = 0;
+-			lx_frame_send(radio, skb);
+-			lx_pause_ms(50);
++	radio->joined = false;
++	radio->reached = IEEE80211_STA_NOTEXIST;
++	lx_os_net_link(0);
++	if (radio->sta != NULL && state >= IEEE80211_STA_AUTH) {
++		if (radio->answer != ANSWER_GONE) {
++			struct sk_buff *skb;
++			uint8_t *frame;
++
++			if ((skb = lx_frame_new(radio, 26, &frame)) != NULL) {	/* deauthentication, reason 3: we are leaving */
++				frame = lx_management(radio, frame, 0xc0);
++				frame[0] = 3;
++				frame[1] = 0;
++				lx_frame_send(radio, skb);
++			}
+ 		}
++		lx_pause_ms(50);
+ 	}
+ 	cancel_work_sync(&radio->group_work);
+ 	cancel_work_sync(&radio->ba_work);
+@@ -457,21 +574,44 @@ station_width(struct lx_radio *radio, struct linuxkpi_ieee80211_channel *primary
+ 	def->width = NL80211_CHAN_WIDTH_20;
+ 	def->center_freq1 = primary->center_freq;
+ 	radio->width = 20;
++	extern unsigned lx_os_option(const char *name);
++	unsigned max_bw = lx_os_option("wifi_max_bw");
++	if (max_bw == 0)
++		max_bw = 160;
++	if (ht != NULL && ht[1] >= 2) printf("lx: ap HT op len=%u ch=%u b3=%#x b4=%#x max_bw=%u\n", ht[1], ht[2], ht[3], ht[1] >= 3 ? ht[4] : 0, max_bw);
++	if (vht != NULL && vht[1] >= 3) printf("lx: ap VHT op len=%u bw=%u ccfs0=%u ccfs1=%u\n", vht[1], vht[2], vht[3], vht[1] >= 4 ? vht[4] : 0);
++	if (max_bw == 20)
++		return;
+ 	if (ht == NULL || ht[1] < 22 || !band->ht_cap.ht_supported ||
+ 	    !(band->ht_cap.cap & IEEE80211_HT_CAP_SUP_WIDTH_20_40) || !(ht[3] & 4)) {
+ 		return;
+ 	}
+ 	if (vht != NULL && vht[1] >= 3 && primary->band == NL80211_BAND_5GHZ && band->vht_cap.vht_supported) {
+-		if (vht[2] == 2) {
+-			unsigned center = 5000 + 5 * vht[3];
+-			if (primary->center_freq >= center - 70 && primary->center_freq <= center + 70) {
+-				def->width = NL80211_CHAN_WIDTH_160;
+-				def->center_freq1 = center;
+-				radio->width = 160;
+-				return;
++		if (max_bw >= 160) {
++			unsigned center160 = 0;
++			if (vht[2] == 2) {
++				center160 = 5000 + 5 * vht[3];
++			} else if (vht[2] == 1 && vht[1] >= 4 && vht[4] != 0) {
++				int diff = (int)vht[4] - (int)vht[3];
++				if (diff == 8 || diff == -8) {
++					center160 = 5000 + 5 * vht[4];
++				}
++			}
++			if (center160 != 0 && primary->center_freq >= center160 - 70 && primary->center_freq <= center160 + 70) {
++				bool all160 = true;
++				for (unsigned frequency = center160 - 70; frequency <= center160 + 70; frequency += 20) {
++					struct linuxkpi_ieee80211_channel *c = linuxkpi_ieee80211_get_channel(radio->wiphy, frequency);
++					all160 &= c != NULL && !(c->flags & (IEEE80211_CHAN_DISABLED | IEEE80211_CHAN_NO_160MHZ));
++				}
++				if (all160) {
++					def->width = NL80211_CHAN_WIDTH_160;
++					def->center_freq1 = center160;
++					radio->width = 160;
++					return;
++				}
+ 			}
+ 		}
+-		if (vht[2] == 1) {
++		if (vht[2] == 1 && max_bw >= 80) {
+ 			unsigned center = 5000 + 5 * vht[3];
+ 			bool all = true;
+ 
+@@ -561,9 +701,12 @@ station_join(struct lx_radio *radio, const struct annibale_sta_join *what)
  	for (unsigned i = 0; i < radio->heard_count; i++) {
  		const struct lx_heard *network = &radio->heard[i];
  
@@ -514,7 +1060,7 @@ index f63be6f..04aff32 100644
  			target->found = true;
  			memcpy(target->address, network->sender, ETH_ALEN);
  			target->frequency = network->frequency;
-@@ -726,8 +736,16 @@ station_join(struct lx_radio *radio, const struct annibale_sta_join *what)
+@@ -726,8 +869,16 @@ station_join(struct lx_radio *radio, const struct annibale_sta_join *what)
  	radio->reached = IEEE80211_STA_ASSOC;
  	vif->cfg.assoc = true;
  	vif->cfg.aid = radio->aid;
@@ -1176,6 +1722,18 @@ index 4def38a..d5500e4 100644
  void annibale_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
  void annibale_ufs_report(const char *when); /* where reading the storage has spent its time so far */
  bool annibale_ufs_dev(dev_t dev);           /* one of the storage's devices */
+diff --git a/xnu/files/bsd/sys/annibale_lx.h b/xnu/files/bsd/sys/annibale_lx.h
+index 053e1b6..cfb3f0e 100644
+--- a/xnu/files/bsd/sys/annibale_lx.h
++++ b/xnu/files/bsd/sys/annibale_lx.h
+@@ -70,6 +70,7 @@ int	 lx_os_network(unsigned char *name, unsigned *name_length, unsigned char *pa
+ void	 lx_os_net_attach(const unsigned char *address);	/* there is a radio, and this is its address */
+ void	 lx_os_net_link(int up);				/* frames can pass now (a network is joined) / no longer */
+ void	 lx_os_net_input(const unsigned char *frame, unsigned long length);	/* an Ethernet frame has arrived */
++void	 lx_os_net_input_flush(void);						/* flush batched RX frames */
+ 
+ /*
+  * ---- the radio's interrupts (wifi_irq=1). The radio raises one by writing a number to an address
 diff --git a/xnu/files/osfmk/minicrypto/mc_ce_arm64.c b/xnu/files/osfmk/minicrypto/mc_ce_arm64.c
 index 692208b..ad65121 100644
 --- a/xnu/files/osfmk/minicrypto/mc_ce_arm64.c

@@ -355,6 +355,7 @@ show_power(void)
  * io at +4 carries the input's value at bit 0 and the output's at bit 1 (in_bit, out_bit,
  * lines 67-68). The function names of the six pins are that driver's lines 1451-1543.
  */
+char pcie_gpio_diag[256];
 static void
 show_pin(const char *what, unsigned pin, unsigned alt1, const char *alt1_name)
 {
@@ -362,6 +363,10 @@ show_pin(const char *what, unsigned pin, unsigned alt1, const char *alt1_name)
 	static const char *const pulls[] = { "no pull", "pull-down", "keeper", "pull-up" };       /* msm_gpio_set_config */
 	unsigned mux = (ctl >> 2) & 0xf;
 
+	if (pin == 18 || pin == 19) {
+		size_t cur = strlen(pcie_gpio_diag);
+		snprintf(pcie_gpio_diag + cur, sizeof(pcie_gpio_diag) - cur, "g%u:mux=%u(%s),p=%u,oe=%u,o=%u,i=%u ", pin, mux, alt1_name, ctl & 3, (ctl >> 9) & 1, (io >> 1) & 1, io & 1);
+	}
 	printf("pcie: GPIO %3u (%s): mux %u (%s), %s, output enable %u, driven %u, input reads %u\n",
 	    pin, what, mux, mux == 0 ? "plain gpio" : (mux == alt1 ? alt1_name : "some other function"),
 	    pulls[ctl & 3], (ctl >> 9) & 1, (io >> 1) & 1, io & 1);
@@ -543,6 +548,20 @@ assign_bar0(void)
 	wr(conf + 0x10, base | (ep_bar0 & 0xf));
 	wr(conf + 0x14, 0);
 	wr(conf + 0x04, rd(conf + 0x04) | 0x6);               /* memory space, bus master */
+	{
+		uint32_t peach = 0, ltr = 0;
+		(void)PE_parse_boot_argn("pcie_peach", &peach, sizeof(peach));
+		ltr = peach ? 1u : 0u;
+		(void)PE_parse_boot_argn("pcie_ltr", &ltr, sizeof(ltr));
+		if (ltr != 0) {
+			wr(dm_core + 0x98, rd(dm_core + 0x98) | (1u << 10));
+			wr(conf + 0x98, rd(conf + 0x98) | (1u << 10));
+			wr(dm_core + 0x184, (rd(dm_core + 0x184) & 0x0000fff0u) | 0x40960000u);
+			wr(conf + 0x204, (rd(conf + 0x204) & 0x0000fff0u) | 0x40960000u);
+			printf("pcie: LTR/L1.2 threshold set (rc devctl2=%#x l1ss=%#x; ep devctl2=%#x l1ss=%#x)\n",
+			    rd(dm_core + 0x98), rd(dm_core + 0x184), rd(conf + 0x98), rd(conf + 0x204));
+		}
+	}
 	wr(dm_core + 0x20, (last & 0xfff00000u) | ((base >> 16) & 0xfff0u));   /* the root port's memory window */
 	ep_bar0 = ep_conf(0x10);
 	ep_bar1 = ep_conf(0x14);

@@ -713,8 +713,10 @@ rddm_collect(void)
 	}
 	memcpy((void *)copy, rddm.va, used);
 	{
+		extern void *mhi_pcie_rddm_copy_va;
 		extern uint64_t mhi_pcie_rddm_copy_pa;
 		extern uint32_t mhi_pcie_rddm_copy_len;
+		mhi_pcie_rddm_copy_va = (void *)copy;
 		mhi_pcie_rddm_copy_pa = kvtophys(copy);
 		mhi_pcie_rddm_copy_len = used;
 	}
@@ -1204,6 +1206,7 @@ mhi_pcie_ipcr(void)
 	return true;
 }
 
+void *mhi_pcie_rddm_copy_va;
 uint64_t mhi_pcie_rddm_copy_pa;
 uint32_t mhi_pcie_rddm_copy_len;
 void mhi_pcie_rddm_info(uint64_t *pa, uint32_t *len) { *pa = mhi_pcie_rddm_copy_pa; *len = mhi_pcie_rddm_copy_len; }

@@ -20,8 +20,11 @@
 #include <libkern/c++/OSCollectionIterator.h>
 #include <kern/thread_call.h>
 #include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
+#include <pexpert/qcom_usb_debug.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/proc.h>
 
@@ -50,6 +53,8 @@ micros(uint64_t absolute)
 #include "MiniFramebufferFlip.inc"
 
 extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
+extern "C" void annibale_touch_display_power(bool on);
+extern "C" void annibale_cpufreq_display_power(bool on);
 extern "C" uint32_t annibale_frames_shown;        /* (bsd/sys/annibale_input.h) */
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
@@ -92,6 +97,7 @@ enum {
 
 static uint64_t gFBLogged[2];           /* selectors already reported */
 static uint8_t  gFBCalls[128];          /* how many calls of each selector were traced */
+static uint64_t gFBVSyncTicks, gFBVSyncNotifications;
 
 /* MobileGestalt needs a matching width, height and pixel density to select a screen class.
  * Defaults retain the D22 display. fbwidth/fbheight/fbpitch select another profile;
@@ -164,6 +170,58 @@ static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
 static TUNABLE(uint32_t, gRows, "fb_rows", 1);           /* draw only the rows that changed: see dirtyBand() */
 #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
 static TUNABLE(uint32_t, gQueue, "fb_queue", 1);
+static TUNABLE(uint32_t, gClearOnPresent, "fb_clear_on_present", 0);
+static TUNABLE(uint32_t, gFBHwLayers, "fb_hw_layers", 1);
+static TUNABLE(uint32_t, gScanZcPipe, "dadascan_zc_pipe", 2);
+static volatile int32_t gFBSwapWaitEnabled = 1;
+#define FB_SWAPWAIT_NONBLOCK 0x80000000u
+#define FB_SWAPWAIT_SYNC_MAX_MS 12
+
+static inline uint32_t
+fb_swap_id_diff(uint32_t a, uint32_t b)
+{
+	return (uint32_t)(a - b);
+}
+
+static inline void
+fb_swap_id_advance_atomic(volatile uint32_t * slot, uint32_t swap_id)
+{
+	uint32_t cur = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+	for (;;) {
+		if (swap_id == 0u || (int32_t)fb_swap_id_diff(swap_id, cur) <= 0) {
+			return;
+		}
+		if (__atomic_compare_exchange_n(slot, &cur, swap_id, true, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+			return;
+		}
+	}
+}
+
+static inline bool
+fb_swap_wait_is_pending(uint32_t swap_id, uint32_t latched, uint32_t presented, uint32_t zc_slots, int32_t en)
+{
+	if (en == 0 || zc_slots < 3u || !flip.ready || swap_id == 0u) {
+		return false;
+	}
+	return (int32_t)fb_swap_id_diff(swap_id, latched) > 0 &&
+	    (int32_t)fb_swap_id_diff(presented, swap_id) >= 0;
+}
+
+struct fb_zc_pipe_plan {
+	bool drain_prior;
+	bool wake_reaper;
+};
+
+static inline struct fb_zc_pipe_plan
+fb_zc_pipe_decide(uint32_t cfg, uint32_t zc_slots, bool reaper_started, bool has_prev)
+{
+	struct fb_zc_pipe_plan p = { false, false };
+	bool use_async = reaper_started && (cfg == 1u || (cfg >= 2u && zc_slots >= 3u));
+	p.drain_prior = use_async;
+	p.wake_reaper = use_async && has_prev;
+	return p;
+}
+static uint64_t gFbSingleLayerCaps, gFbSwapsTotal, gFbSwapsSingle, gFbSwapsMulti, gFbDpuFallbacks;
 static inline unsigned
 swapQueue(void)
 {
@@ -313,6 +371,10 @@ public:
 	/* ... and how evenly: hardware refresh intervals when available, copy-begin intervals otherwise */
 	uint64_t        fLastFrame;
 	uint32_t        fLastFrameRefresh;
+	bool            fTraceNextPowerLatch;
+	bool            fPowerOffRequested;
+	thread_call_t   fScreenOffCall;
+	uint64_t        fScreenOffDeadline;
 	uint32_t        fFrameTimes[FRAME_TIMES + 1], fFramePauses, fFrameLongest;
 	/* boot-arg fb_diff=1: which pixels of the panel each frame changed (it costs: the panel's memory is slow to read) */
 	bool            fDiff;
@@ -383,6 +445,7 @@ public:
 	void show(const uint8_t * swap, MiniIOSurface ** surfaces);
 	void noteLatch(uint64_t frame_when);
 	void flipWatchdog(void);
+	static void screenOff(thread_call_param_t self, thread_call_param_t unused);
 	void finishSwapLocked();
 	void presenter(void);
 	static void presenterMain(void * self, wait_result_t result);
@@ -410,12 +473,34 @@ public:
 	uint64_t        fHelperGeneration;
 	unsigned        fHelpersBusy, fHelpersStarted;
 	uint32_t *      fHelperBlend[7];
+	MiniIOSurface * fScanLiveSurface;
+	IOLock *        fRetireLock;
+	MiniIOSurface * fScanRetiringSurface;
+	uint32_t        fScanRetiringSwapID;
+	volatile uint32_t fLastPresentedSwapID;
+	volatile uint32_t fLastLatchedSwapID;
+	uint32_t        fScanZcShown, fScanZcPipeFlips;
+	uint32_t        fStatSwapWaitBusy, fStatSwapWaitSync, fStatSwapWaitSyncTimeout;
+	uint64_t        fScanZcLatchWait, fScanZcPipeWait, fScanZcFlipTime;
+	uint64_t        fRetireGen, fRetireDoneGen;
+	bool            fRetireStarted;
+	static void latchReaperMain(void * self, wait_result_t result);
+	void latchReaper(void);
+	void drainScanRetire(void);
+	void releaseScanLiveSurface(void);
+	void markSwapLatched(uint32_t swapID);
+	void advanceSwapLatchedToCurrent(void);
+	IOReturn swapWait(uint32_t swapID, uint32_t flags);
+	int presentZeroCopy(MiniIOSurface * s, uint32_t swapID, bool * asyncLatchOut);
 	bool ensureRecBuffer(uint32_t wantMB);
 	void resetRecHeader(uint64_t durationNs, uint64_t startDelayNs, bool scanout);
 	void flushRecCache(void);
 	void recordFrame(const uint8_t * swap, MiniIOSurface * s, bool clearedBlack, bool drewPanel, uint64_t now);
 	void recordScanout(uint8_t * to, uint32_t width, uint32_t height);
 	static void recTailMain(thread_call_param_t self, thread_call_param_t unused);
+#if XNU_QCOM_USB_DEBUG
+	static int captureUsbScreenshot(void * cookie, uint8_t * rgb, size_t capacity, uint32_t * width, uint32_t * height);
+#endif
 };
 
 OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
@@ -476,6 +561,18 @@ IOMobileFramebuffer::publishModes(void)
 	setProperty("TimingElements", timings);
 	setProperty("ColorElements", colors);
 	publish_refresh(this);
+	if (gFBHwLayers <= 1u) {
+		OSDictionary * numLayers = OSDictionary::withCapacity(1);
+		if (numLayers != NULL) {
+			setNumber(numLayers, "MaxNumLayers", 1);
+			setProperty("IOMFBNumLayers", numLayers);
+			numLayers->release();
+		}
+		setProperty("IOMFBRGBMultiPlaneSupportKey", kOSBooleanFalse);
+		setProperty("IOMFBYUVSupportKey", kOSBooleanFalse);
+		gFbSingleLayerCaps = 1;
+		IOLog("MiniIOMobileFramebuffer: single-layer GPU-composite mode enabled (fb_hw_layers=%u)\n", gFBHwLayers);
+	}
 	OSSafeReleaseNULL(timings);
 	OSSafeReleaseNULL(colors);
 	OSSafeReleaseNULL(timing);
@@ -483,6 +580,55 @@ IOMobileFramebuffer::publishModes(void)
 	OSSafeReleaseNULL(vertical);
 	OSSafeReleaseNULL(color);
 }
+
+#if XNU_QCOM_USB_DEBUG
+int
+IOMobileFramebuffer::captureUsbScreenshot(void * cookie, uint8_t * rgb, size_t capacity,
+    uint32_t * width, uint32_t * height)
+{
+	IOMobileFramebuffer * fb = (IOMobileFramebuffer *) cookie;
+	if (fb == NULL || rgb == NULL || width == NULL || height == NULL) {
+		return 0;
+	}
+	int cur_zc = flip_zc_cur_slot();
+	int shown = flip.shown;
+	const volatile uint8_t * zc_va = (cur_zc >= 0 && cur_zc < 3) ? flip_zc_slot_va(cur_zc) : NULL;
+	const volatile uint8_t * src = (zc_va != NULL) ? zc_va :
+	    ((shown >= 0 && shown <= 1 && flip.va[shown] != NULL) ?
+	    (const volatile uint8_t *) flip.va[shown] : (const volatile uint8_t *) fb->fBase);
+	if (src == NULL) {
+		return 0;
+	}
+	uint32_t w, h, stride;
+	if (dpuScale.active && dpuScale.src_w != 0 && dpuScale.src_h != 0 &&
+	    dpuScale.stride >= dpuScale.src_w * 4u) {
+		w = dpuScale.src_w;
+		h = dpuScale.src_h;
+		stride = dpuScale.stride;
+	} else {
+		w = fb->fPanelWidth;
+		h = fb->fPanelHeight;
+		stride = fb->fRowBytes;
+	}
+	if (w == 0 || h == 0 || stride < w * 4u || (uint64_t) w * h * 3u > capacity) {
+		return 0;
+	}
+	for (uint32_t y = 0; y < h; y++) {
+		const volatile uint32_t * row32 = (const volatile uint32_t *) (src + (size_t) y * stride);
+		size_t row_at = (size_t) y * w * 3u;
+		for (uint32_t x = 0; x < w; x++) {
+			uint32_t px = row32[x];
+			size_t at = row_at + (size_t) x * 3u;
+			rgb[at]     = (uint8_t) (px >> 16);
+			rgb[at + 1] = (uint8_t) (px >> 8);
+			rgb[at + 2] = (uint8_t) px;
+		}
+	}
+	*width = w;
+	*height = h;
+	return 1;
+}
+#endif
 
 bool
 IOMobileFramebuffer::start(IOService * provider)
@@ -520,7 +666,30 @@ IOMobileFramebuffer::start(IOService * provider)
 	fPanelWidth = vinfo.v_width;
 	fPanelHeight = vinfo.v_height;
 	fRowBytes = vinfo.v_rowbytes;
-	flip_start(vinfo.v_physaddr, fBase, fRowBytes * fPanelHeight, fPanelHeight);
+	fRetireLock = IOLockAlloc();
+	fScanLiveSurface = fScanRetiringSurface = NULL;
+	fScanRetiringSwapID = fLastPresentedSwapID = fLastLatchedSwapID = 0;
+	fRetireGen = fRetireDoneGen = 0;
+	fRetireStarted = false;
+	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
+	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
+	if (gFBScale != 0 && gFBScale != kFBDefaultScale) {
+		fWidth = kFBPointsWide * gFBScale;
+		fHeight = kFBPointsHigh * gFBScale;
+	}
+	flip_start(vinfo.v_physaddr, fBase, fRowBytes * fPanelHeight, fPanelHeight, fWidth, fHeight);
+	if (flipZc.ready && fRetireLock != NULL) {
+		thread_t rth;
+		if (kernel_thread_start_priority((thread_continue_t) &IOMobileFramebuffer::latchReaperMain,
+		    this, 85, &rth) == KERN_SUCCESS) {
+			thread_set_thread_name(rth, "frames to the panel: zc reaper");
+			thread_deallocate(rth);
+			fRetireStarted = true;
+		}
+	}
+#if XNU_QCOM_USB_DEBUG
+	(void)qcom_usb_debug_register_screenshot(&IOMobileFramebuffer::captureUsbScreenshot, this);
+#endif
 	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
 	if (gFBScale != 0 && gFBScale != kFBDefaultScale) {
@@ -552,6 +721,9 @@ IOMobileFramebuffer::start(IOService * provider)
 	    fPanelWidth, fPanelHeight, fRowBytes);
 
 	gFBInstance = this;
+	if (gFBIdleProbe == 3) {
+		fScreenOffCall = thread_call_allocate(screenOff, this);
+	}
 	if (gRecSeconds != 0) {
 		if (ensureRecBuffer(gRecMegabytes)) {
 			struct rec_header * header = (struct rec_header *) fRecBase;
@@ -637,6 +809,7 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 		return;
 	}
 	if (!fSingleLayer && flip_dpu_scale_fallback()) {
+		__atomic_fetch_add(&gFbDpuFallbacks, 1ULL, __ATOMIC_RELAXED);
 		fRowHashRows = 0;
 		fAllChangedSeq = ++fRowSeq;
 	}
@@ -807,6 +980,7 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	unsigned slot = (fSwapFirst + fSwapsWaiting) % SWAP_QUEUE;
 
 	memcpy(fSwap[slot], swap, SWAP_SIZE);
+	fb_swap_id_advance_atomic(&fLastPresentedSwapID, swapWord(swap, SWAP_ID));
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
 
@@ -865,6 +1039,229 @@ IOMobileFramebuffer::noteLatch(uint64_t frame_when)
 		annibale_tl("tl: l %u at %llu frame %u source ctl_flush\n", latch_swap,
 		    (unsigned long long)micros(latched), latch_frame);
 	}
+	if (has_latch && fTraceNextPowerLatch) {
+		fTraceNextPowerLatch = false;
+		annibale_tl("fb power: latch swap=%u frame=%u at=%llu us\n", latch_swap, latch_frame, micros(latched));
+	}
+}
+
+void
+IOMobileFramebuffer::latchReaperMain(void * self, wait_result_t result __unused)
+{
+	((IOMobileFramebuffer *) self)->latchReaper();
+}
+
+void
+IOMobileFramebuffer::latchReaper(void)
+{
+	uint64_t seenGen = 0;
+
+	for (;;) {
+		IOLockLock(fRetireLock);
+		while (fRetireGen == seenGen) {
+			IOLockSleep(fRetireLock, &fRetireGen, THREAD_UNINT);
+		}
+		uint64_t targetGen = fRetireGen;
+		MiniIOSurface * old = fScanRetiringSurface;
+		uint32_t targetSwapID = fScanRetiringSwapID;
+		fScanRetiringSurface = NULL;
+		fScanRetiringSwapID = 0;
+		IOLockUnlock(fRetireLock);
+
+		uint64_t latchBegan = mach_absolute_time();
+		(void) annibale_scanout_wait_latch(12000);
+		__atomic_fetch_add(&fScanZcLatchWait, mach_absolute_time() - latchBegan, __ATOMIC_RELAXED);
+
+		if (old != NULL) {
+			MiniIOSurfaceSetKernelUse(old, -1);
+			MiniIOSurfaceDrop(old);
+		}
+
+		IOLockLock(fRetireLock);
+		if (targetSwapID != 0u) {
+			fb_swap_id_advance_atomic(&fLastLatchedSwapID, targetSwapID);
+		}
+		seenGen = targetGen;
+		fRetireDoneGen = targetGen;
+		IOLockWakeup(fRetireLock, &fRetireDoneGen, false);
+		IOLockWakeup(fRetireLock, (void *)&fLastLatchedSwapID, false);
+		IOLockUnlock(fRetireLock);
+	}
+}
+
+void
+IOMobileFramebuffer::drainScanRetire(void)
+{
+	if (!fRetireStarted || fRetireLock == NULL) {
+		return;
+	}
+	IOLockLock(fRetireLock);
+	if (fRetireDoneGen != fRetireGen) {
+		uint64_t waitBegan = mach_absolute_time();
+		while (fRetireDoneGen != fRetireGen) {
+			IOLockSleep(fRetireLock, &fRetireDoneGen, THREAD_UNINT);
+		}
+		fScanZcPipeWait += mach_absolute_time() - waitBegan;
+	}
+	IOLockUnlock(fRetireLock);
+}
+
+void
+IOMobileFramebuffer::releaseScanLiveSurface(void)
+{
+	drainScanRetire();
+	if (fScanLiveSurface != NULL) {
+		MiniIOSurface * old = fScanLiveSurface;
+		fScanLiveSurface = NULL;
+		(void) annibale_scanout_wait_latch(12000);
+		MiniIOSurfaceSetKernelUse(old, -1);
+		MiniIOSurfaceDrop(old);
+	}
+}
+
+void
+IOMobileFramebuffer::markSwapLatched(uint32_t swapID)
+{
+	if (swapID == 0u) {
+		return;
+	}
+	if (fRetireLock != NULL) {
+		IOLockLock(fRetireLock);
+		fb_swap_id_advance_atomic(&fLastLatchedSwapID, swapID);
+		IOLockWakeup(fRetireLock, (void *)&fLastLatchedSwapID, false);
+		IOLockUnlock(fRetireLock);
+	} else {
+		fb_swap_id_advance_atomic(&fLastLatchedSwapID, swapID);
+	}
+}
+
+void
+IOMobileFramebuffer::advanceSwapLatchedToCurrent(void)
+{
+	uint32_t presented = __atomic_load_n(&fLastPresentedSwapID, __ATOMIC_ACQUIRE);
+	if (presented != 0u) {
+		markSwapLatched(presented);
+	}
+}
+
+IOReturn
+IOMobileFramebuffer::swapWait(uint32_t swapID, uint32_t flags)
+{
+	uint32_t zcSlots = annibale_scanout_zc_slot_count();
+	int32_t en = __atomic_load_n(&gFBSwapWaitEnabled, __ATOMIC_RELAXED);
+	uint32_t latched = __atomic_load_n(&fLastLatchedSwapID, __ATOMIC_ACQUIRE);
+	uint32_t presented = __atomic_load_n(&fLastPresentedSwapID, __ATOMIC_ACQUIRE);
+
+	if (!fb_swap_wait_is_pending(swapID, latched, presented, zcSlots, en)) {
+		return kIOReturnSuccess;
+	}
+	if ((flags & FB_SWAPWAIT_NONBLOCK) != 0u) {
+		__atomic_fetch_add(&fStatSwapWaitBusy, 1u, __ATOMIC_RELAXED);
+		return kIOReturnBusy;
+	}
+	if (fRetireLock == NULL || !fRetireStarted) {
+		return kIOReturnSuccess;
+	}
+	__atomic_fetch_add(&fStatSwapWaitSync, 1u, __ATOMIC_RELAXED);
+	AbsoluteTime deadline;
+	clock_interval_to_deadline(FB_SWAPWAIT_SYNC_MAX_MS, kMillisecondScale, &deadline);
+	IOLockLock(fRetireLock);
+	while (fb_swap_wait_is_pending(swapID,
+	    __atomic_load_n(&fLastLatchedSwapID, __ATOMIC_ACQUIRE),
+	    __atomic_load_n(&fLastPresentedSwapID, __ATOMIC_ACQUIRE),
+	    zcSlots, __atomic_load_n(&gFBSwapWaitEnabled, __ATOMIC_RELAXED))) {
+		if (IOLockSleepDeadline(fRetireLock, (void *)&fLastLatchedSwapID, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
+			__atomic_fetch_add(&fStatSwapWaitSyncTimeout, 1u, __ATOMIC_RELAXED);
+			break;
+		}
+	}
+	IOLockUnlock(fRetireLock);
+	return kIOReturnSuccess;
+}
+
+int
+IOMobileFramebuffer::presentZeroCopy(MiniIOSurface * s, uint32_t swapID, bool * asyncLatchOut)
+{
+	*asyncLatchOut = false;
+	if (s == NULL || s->splashSlot < 0 || s->info.bytesPerElement != 4 || s->info.planeCount != 0 ||
+	    s->info.width != fWidth || s->info.height != fHeight || s->info.pixelFormat != FOURCC('B', 'G', 'R', 'A')) {
+		return 0;
+	}
+	int32_t src[4], dst[4];
+	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+		if (fActiveLayer[layer].surface == s) {
+			memcpy(src, fActiveLayer[layer].src, sizeof(src));
+			memcpy(dst, fActiveLayer[layer].dst, sizeof(dst));
+			int32_t sx = src[0], sy = src[1], sw = src[2], sh = src[3];
+			int32_t dx = dst[0], dy = dst[1], dw = dst[2], dh = dst[3];
+			if ((sw > 0 && sh > 0 && (sx != 0 || sy != 0 || (uint32_t)sw != fWidth || (uint32_t)sh != fHeight)) ||
+			    (dw > 0 && dh > 0 && (dx != 0 || dy != 0 || (uint32_t)dw != fWidth || (uint32_t)dh != fHeight))) {
+				return 0;
+			}
+			break;
+		}
+	}
+	struct fb_zc_pipe_plan plan = fb_zc_pipe_decide(gScanZcPipe, annibale_scanout_zc_slot_count(),
+	    fRetireStarted, fScanLiveSurface != NULL && fScanLiveSurface != s);
+	if (plan.drain_prior) {
+		drainScanRetire();
+	}
+	uint8_t * zcPixels = s->pixels();
+	if (zcPixels != NULL) {
+		islandMask(&fIslandCopy, fWidth, fHeight);
+		uint32_t zcStride = s->info.bytesPerRow;
+		for (int32_t y = fIslandCopy.y0; y < fIslandCopy.y0 + fIslandCopy.h; y++) {
+			fb_island_row(&fIslandCopy, y, (uint32_t *) (void *) (zcPixels + (size_t) y * zcStride), false);
+		}
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+	uint64_t flipBegan = mach_absolute_time();
+	if (!flip_point_zc_slot(s->splashSlot, s->info.width, s->info.height, s->info.bytesPerRow, s->info.pixelFormat, swapID)) {
+		return 0;
+	}
+	fScanZcFlipTime += mach_absolute_time() - flipBegan;
+	MiniIOSurface * prev = NULL;
+	if (fScanLiveSurface != s) {
+		MiniIOSurface * held = MiniIOSurfaceCopy(s->sid);
+		if (held != NULL) {
+			MiniIOSurfaceSetKernelUse(held, 1);
+		}
+		prev = fScanLiveSurface;
+		fScanLiveSurface = held;
+	}
+	if (plan.wake_reaper) {
+		IOLockLock(fRetireLock);
+		fScanRetiringSurface = prev;
+		fScanRetiringSwapID = swapID;
+		fRetireGen++;
+		IOLockWakeup(fRetireLock, &fRetireGen, true);
+		IOLockUnlock(fRetireLock);
+		fScanZcPipeFlips++;
+		*asyncLatchOut = true;
+	} else if (prev != NULL) {
+		uint64_t latchBegan = mach_absolute_time();
+		(void) annibale_scanout_wait_latch(12000);
+		__atomic_fetch_add(&fScanZcLatchWait, mach_absolute_time() - latchBegan, __ATOMIC_RELAXED);
+		MiniIOSurfaceSetKernelUse(prev, -1);
+		MiniIOSurfaceDrop(prev);
+	}
+	fScanZcShown++;
+	if (fScanZcShown % 600 == 1) {
+		uint64_t flipNanos = 0, latchNanos = 0, pipeWaitNanos = 0;
+		absolutetime_to_nanoseconds(fScanZcFlipTime, &flipNanos);
+		absolutetime_to_nanoseconds(__atomic_load_n(&fScanZcLatchWait, __ATOMIC_RELAXED), &latchNanos);
+		absolutetime_to_nanoseconds(fScanZcPipeWait, &pipeWaitNanos);
+		IOLog("MiniIOMobileFramebuffer: %u zero-copy frames (pipe %u), flip %llu us avg, latch %llu us avg, pipe_wait %llu us avg, "
+		    "sw_busy %u sw_sync %u (surface %u slot %d, %u B/row)\n",
+		    fScanZcShown, fScanZcPipeFlips,
+		    flipNanos / fScanZcShown / NSEC_PER_USEC,
+		    latchNanos / fScanZcShown / NSEC_PER_USEC,
+		    fScanZcPipeFlips != 0 ? pipeWaitNanos / fScanZcPipeFlips / NSEC_PER_USEC : 0ULL,
+		    __atomic_load_n(&fStatSwapWaitBusy, __ATOMIC_RELAXED),
+		    __atomic_load_n(&fStatSwapWaitSync, __ATOMIC_RELAXED),
+		    s->sid, s->splashSlot, s->info.bytesPerRow);
+	}
+	return 1;
 }
 
 /* A swap's surfaces onto the panel, once the GPU is done with them. */
@@ -936,20 +1333,6 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	copy_began = began;
 	IOLockLock(fLock);
-	uint8_t * target;
-	while ((target = flip_target(fBase)) == NULL) {
-		IOLockUnlock(fLock);
-		IOLockLock(fSwapLock);
-		if (fSwapsWaiting > 1) {
-			fStatLost++;
-			finishSwapLocked();
-			IOLockUnlock(fSwapLock);
-			return;
-		}
-		IOLockUnlock(fSwapLock);
-		IOLockLock(fLock);
-	}
-	fBase = target;
 	report = fSwapsShown < 8;
 	uint32_t cleared = swapWord(swap, SWAP_LAYERS_CLEARED);
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
@@ -996,6 +1379,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    fActiveLayer[singleIdx].surface->info.bytesPerElement == 4 &&
 		    fActiveLayer[singleIdx].surface->info.planeCount == 0);
 	}
+	__atomic_fetch_add(&gFbSwapsTotal, 1ULL, __ATOMIC_RELAXED);
+	if (fSingleLayer) {
+		__atomic_fetch_add(&gFbSwapsSingle, 1ULL, __ATOMIC_RELAXED);
+	} else {
+		__atomic_fetch_add(&gFbSwapsMulti, 1ULL, __ATOMIC_RELAXED);
+	}
 	if (!fSingleLayer) {
 		fRowHashRows = 0;       /* the panel is drawn some other way: the next single frame draws whole */
 	}
@@ -1004,14 +1393,62 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    swapWord(swap, SWAP_ID), fSwapsShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)),
 		    swapWord(swap, SWAP_SURFACE(2)), swapWord(swap, SWAP_SURFACE(3)), set, cleared);
 	}
-	fLastBy0 = fLastBy1 = -1;
-	fLastBufSeqBefore = fLastBufSeqAfter = fBufferSeq[flip.ready ? (flip.shown ^ 1) : 0];
-	fLastAllDirty = false;
-	noteLatch(copy_began);
-	showLayers(swap, set, cleared, report, &layers, &recorded, &cleared_black);
-	drew_panel = flip.ready ? flip.drew : (layers != 0 || cleared_black);
-	flip_present(swapWord(swap, SWAP_ID));
-	drawn = mach_absolute_time();
+	uint32_t swapID = swapWord(swap, SWAP_ID);
+	bool zcAsyncLatch = false;
+	int zcSingleIdx = -1;
+	if (fSingleLayer) {
+		for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
+			if (fActiveLayer[layer].sid != 0 && fActiveLayer[layer].surface != NULL) {
+				zcSingleIdx = (int) layer;
+				break;
+			}
+		}
+	}
+	bool zcDone = (fSingleLayer && zcSingleIdx >= 0 &&
+	    presentZeroCopy(fActiveLayer[zcSingleIdx].surface, swapID, &zcAsyncLatch) > 0);
+	if (zcDone) {
+		noteLatch(copy_began);
+		layers = 1u << (uint32_t)zcSingleIdx;
+		recorded = fActiveLayer[zcSingleIdx].surface;
+		for (unsigned k = 0; k < 8; k++) {
+			if (fStatSurfaces[k] == 0 || fStatSurfaces[k] == recorded->sid) {
+				fStatSurfaces[k] = recorded->sid;
+				break;
+			}
+		}
+		fGraphics = true;
+		drew_panel = true;
+		if (!zcAsyncLatch) {
+			markSwapLatched(swapID);
+		}
+		drawn = mach_absolute_time();
+	} else {
+		releaseScanLiveSurface();
+		uint8_t * target;
+		while ((target = flip_target(fBase)) == NULL) {
+			bool refresh_failed = __atomic_load_n(&flip.probe_auto, __ATOMIC_ACQUIRE) != 0;
+			IOLockUnlock(fLock);
+			IOLockLock(fSwapLock);
+			if (refresh_failed || fSwapsWaiting > 1) {
+				fStatLost++;
+				finishSwapLocked();
+				IOLockUnlock(fSwapLock);
+				return;
+			}
+			IOLockUnlock(fSwapLock);
+			IOLockLock(fLock);
+		}
+		fBase = target;
+		fLastBy0 = fLastBy1 = -1;
+		fLastBufSeqBefore = fLastBufSeqAfter = fBufferSeq[flip.ready ? (flip.shown ^ 1) : 0];
+		fLastAllDirty = false;
+		noteLatch(copy_began);
+		showLayers(swap, set, cleared, report, &layers, &recorded, &cleared_black);
+		drew_panel = flip.ready ? flip.drew : (layers != 0 || cleared_black);
+		flip_present(swapID);
+		markSwapLatched(swapID);
+		drawn = mach_absolute_time();
+	}
 	/*
 	 * What a black window is made of, for the batch 8 evidence gap: a surface is on the panel
 	 * whose pixels are all zero, or that no submission has ever named (drawn == 0). One line at
@@ -1149,6 +1586,14 @@ IOMobileFramebuffer::flipWatchdog(void)
 {
 	uint64_t now = mach_absolute_time(), ns;
 
+	if (fRetireStarted && fRetireLock != NULL) {
+		IOLockLock(fRetireLock);
+		bool reaperBusy = (fRetireDoneGen != fRetireGen);
+		IOLockUnlock(fRetireLock);
+		if (reaperBusy) {
+			return;
+		}
+	}
 	if (!flip.ready || !flip.pending) {
 		flip.watch_began = 0;
 		return;
@@ -1216,6 +1661,26 @@ IOMobileFramebuffer::flipWatchdog(void)
 	IOLockUnlock(fLock);
 }
 
+void
+IOMobileFramebuffer::screenOff(thread_call_param_t self, thread_call_param_t)
+{
+	auto *owner = static_cast<IOMobileFramebuffer *>(self);
+	IOLockLock(owner->fLock);
+	if (owner->fPowerOffRequested && owner->fScreenOffDeadline != 0 &&
+	    mach_absolute_time() >= owner->fScreenOffDeadline) {
+		owner->fScreenOffDeadline = 0;
+		if (owner->fLayersShown == 0 && dcs.lock != NULL) {
+			IOLockLock(dcs.lock);
+			int error = flip_probe_autorefresh(0, true);
+			if (error != 0) {
+				annibale_tl("fb power: screen-off pause skipped error=%d\n", error);
+			}
+			IOLockUnlock(dcs.lock);
+		}
+	}
+	IOLockUnlock(owner->fLock);
+}
+
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 class IOMobileFramebufferUserClient : public IOUserClient
@@ -1250,3 +1715,93 @@ public:
 };
 
 #include "MiniFramebufferUserClient.inc"
+
+SYSCTL_DECL(_kern_annibale);
+
+static int
+fb_display_activity SYSCTL_HANDLER_ARGS
+{
+	char text[320];
+	uint32_t gdsc = 0, ahb = 0, mdp = 0, frames = 0, tear = 0, autorefresh = 0;
+	bool readable = false;
+	uint32_t intf = __atomic_load_n(&gFBIdleProbeIntf, __ATOMIC_ACQUIRE);
+
+	if (intf != 0) {
+		gdsc = *(volatile uint32_t *)(flip.dispcc + FLIP_DISP_GDSCR);
+		ahb = *(volatile uint32_t *)(flip.dispcc + FLIP_DISP_AHB_CBCR);
+		mdp = *(volatile uint32_t *)(flip.dispcc + FLIP_DISP_MDP_CBCR);
+		if (flip.mdss != 0 && intf >= 1 && intf <= 2 &&
+		    (gdsc >> 31) != 0 && ((ahb | mdp) >> 31) == 0) {
+			uint32_t base = FLIP_INTF(intf);
+			frames = flip_rd(base + FLIP_INTF_FRAME_COUNT);
+			tear = flip_rd(base + FLIP_INTF_TEAR_COUNT);
+			autorefresh = flip_rd(base + FLIP_INTF_AUTOREFRESH);
+			readable = true;
+		}
+	}
+	int n = snprintf(text, sizeof(text), "vsync_ticks=%llu vsync_sent=%llu dcs_mode=%u brightness_requested=%u brightness_sent=%u",
+	    (unsigned long long)__atomic_load_n(&gFBVSyncTicks, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&gFBVSyncNotifications, __ATOMIC_RELAXED), gDcs,
+	    MiniIOMobileFramebufferDCSWanted(), __atomic_load_n(&dcs.sent, __ATOMIC_RELAXED));
+	if (n < 0 || (size_t)n >= sizeof(text)) {
+		return EOVERFLOW;
+	}
+	int m = snprintf(text + n, sizeof(text) - (size_t)n,
+	    " mdss_readable=%u intf=%u gdsc=%u ahb=%u mdp=%u frames=%u tear=%u autorefresh=%u",
+	    (unsigned)readable, intf, gdsc, ahb, mdp, frames, tear, autorefresh);
+	if (m < 0 || (size_t)m >= sizeof(text) - (size_t)n) {
+		return EOVERFLOW;
+	}
+	return SYSCTL_OUT(req, text, (size_t)n + (size_t)m + 1);
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, display_activity, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, fb_display_activity, "A", "Framebuffer notifications and DCS brightness values");
+
+static int
+fb_autorefresh_probe SYSCTL_HANDLER_ARGS
+{
+	int value = 0, changed = 0;
+	int error = sysctl_io_number(req, value, sizeof(value), &value, &changed);
+	if (error != 0 || !changed) {
+		return error;
+	}
+	if (value < 1 || value > 4) {
+		return EINVAL;
+	}
+	IOMobileFramebuffer *owner = gFBInstance;
+	if (gFBIdleProbe != 2 || owner == NULL || dcs.lock == NULL) {
+		return ENOTSUP;
+	}
+	IOLockLock(owner->fLock);
+	IOLockLock(dcs.lock);
+	if (value == 4) {
+		error = flip_resume_probe_locked("manual", true) ? 0 : EIO;
+	} else {
+		static const unsigned pause_seconds[] = {0, 8, 80};
+		unsigned seconds = pause_seconds[value - 1];
+		error = seconds != 0 && !owner->fPowerOffRequested ? EBUSY : flip_probe_autorefresh(seconds);
+	}
+	IOLockUnlock(dcs.lock);
+	IOLockUnlock(owner->fLock);
+	return error;
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, display_autorefresh_probe, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, fb_autorefresh_probe, "I", "fb_idle_probe=2: 1 samples a short pause; 2 and 3 pause up to 8 and 80 seconds; 4 resumes");
+
+extern "C" void
+pkr110_fb_get_stats(uint64_t * out, unsigned count)
+{
+	if (out == NULL || count < 8u) {
+		return;
+	}
+	out[0] = gFBHwLayers;
+	out[1] = gFbSingleLayerCaps;
+	out[2] = __atomic_load_n(&gFbSwapsTotal, __ATOMIC_RELAXED);
+	out[3] = __atomic_load_n(&gFbSwapsSingle, __ATOMIC_RELAXED);
+	out[4] = __atomic_load_n(&gFbSwapsMulti, __ATOMIC_RELAXED);
+	out[5] = dpuScale.frames;
+	out[6] = __atomic_load_n(&gFbDpuFallbacks, __ATOMIC_RELAXED);
+	out[7] = dpuScale.active ? 1ULL : 0ULL;
+}

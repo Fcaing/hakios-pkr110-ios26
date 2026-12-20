@@ -48,6 +48,19 @@ extern void gic_v3_spi_mask(uint32_t intid);
 extern void gic_v3_spi_unmask(uint32_t intid);
 extern void thread_set_thread_name(thread_t thread, const char *name);
 
+static int
+ufshc_irq_route_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	char text[64];
+	int length = snprintf(text, sizeof(text), "ufs_interrupts=%llu",
+	    os_atomic_load(&hc_interrupts, relaxed));
+	return SYSCTL_OUT(req, text, MIN((size_t)length + 1, sizeof(text)));
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, ufs_native_irq_route, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, ufshc_irq_route_sysctl, "A", "UFS controller GIC route and interrupt count");
+
 #ifndef _UFSHC_DCACHE_CLEAN_INVAL_DEFINED
 #define _UFSHC_DCACHE_CLEAN_INVAL_DEFINED
 static inline void
@@ -172,6 +185,13 @@ static void
 ufshc_intr(__unused void *context, __unused uint32_t intid)
 {
 	uint32_t is = hc_read(UFSHC_IS);
+	if (hc_link_probe >= 2 && hc_link_probe <= 5) {
+		is &= ~(UFSHC_IS_UHES | UFSHC_IS_UHXS);
+	}
+	if (hc_link_probe != 0) {
+		/* UIC and Hibern8 completion bits are polled, with their interrupts disabled. */
+		is &= ~UFSHC_IS_UCCS;
+	}
 	if (is == 0) {
 		return;
 	}
@@ -272,8 +292,9 @@ hc_watchdog(__unused void *parm, __unused wait_result_t wr)
 		if (hc_dead || hc_closed) {
 			break;
 		}
-		ufshc_power_idle();
-
+		if (ufs_bw_idle_call == NULL) {
+			ufshc_power_idle(NULL, NULL);
+		}
 		uint32_t active = os_atomic_load(&hc_active_slots, acquire);
 		if (active == 0) {
 			continue;

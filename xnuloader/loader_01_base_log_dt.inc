@@ -21,7 +21,7 @@ struct payload_entry { char name[16]; uint32_t size; uint32_t reserved; };
  * offset inside the kernel's memory window, once; it then survives any
  * number of kernel runs (nothing writes to it: the root is read-only).
  */
-#define RESIDENT_RD_OFFSET  0x08000000ULL
+#define RESIDENT_RD_OFFSET  0x0C000000ULL
 #define RESIDENT_RD_RESERVE 0x30000000ULL         /* RAM that must remain for the kernel itself */
 #define MAX_RESIDENT_BOOT_SIZE 0x04000000ULL      /* only the small boot volume may occupy md0 */
 #define PAGE_SIZE_MAX       0x4000ULL
@@ -387,6 +387,8 @@ static int firmware_fault;              /* UEFI exception handler ran (set in ex
 #define LOADER_INTENT_MAGIC     0x52455455524E0000ULL   /* "RETURN" */
 #define LOADER_INTENT_POWEROFF  1
 #define LOADER_INTENT_RESTART   2
+#define LOADER_INTENT_BOOTLOADER 3
+#define LOADER_INTENT_FASTBOOT   4
 
 /* PSCI return codes as the SMC Calling Convention spells them out, the way TF-A defines
  * them in include/lib/psci/psci.h (PSCI_RET_*). tools/test-loader-lifecycle.py asserts

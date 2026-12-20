@@ -41,6 +41,8 @@ extern bool annibale_audio_amp_probe(void);
 extern bool annibale_audio_amp_power(bool on);
 extern void annibale_audio_amp_set_volume(uint32_t below_eighths_db, bool muted);
 extern void annibale_audio_amp_status(const char *when);
+extern int annibale_bb_in_call(void);
+extern int annibale_ipa_rtp_active(void);
 
 #define say(...) printf("daudio: " __VA_ARGS__)
 
@@ -132,6 +134,20 @@ static volatile uint32_t in_flight_mask;
 static volatile bool reach_write_failed;
 static volatile bool reach_stream_active;
 static uint32_t reach_sync_mode;
+static volatile uint64_t reach_last_write_abs;
+static uint32_t reach_keepalive_cnt;
+static uint32_t reach_partial_cnt;
+static uint32_t reach_underrun_cnt;
+static uint32_t reach_clip_cnt;
+static uint32_t reach_zero_drops;
+static uint32_t reach_consec_zeros;
+static bool reach_was_loud;
+
+#define REF_RING_FRAMES         8192u
+#define REF_RING_MASK           (REF_RING_FRAMES - 1u)
+static int16_t ref_ring[REF_RING_FRAMES * CHANNELS];
+static uint32_t ref_head;
+static uint32_t ref_tail;
 
 static int16_t *ring_storage;
 static uint32_t ring_head;
@@ -209,6 +225,12 @@ smmu_configure_bypass(uint16_t stream)
 	}
 	say("stream %#x configured for SMMU bypass: slot %u, context bank %u\n", stream, slot, bank);
 	return true;
+}
+
+bool
+annibale_smmu_configure_bypass(uint16_t stream)
+{
+	return smmu_configure_bypass(stream);
 }
 
 /* ---- GPR packet builder & command dispatcher ------------------------------------------------- */
@@ -839,13 +861,98 @@ fill_period_slot(uint32_t slot, bool muted)
 	annibale_guard_process(local, PERIOD_FRAMES);
 
 	for (uint32_t s = 0; s < PERIOD_FRAMES * CHANNELS; s++) {
-		out[s] = local[s];
+		int16_t v = local[s];
+		int32_t av = v < 0 ? -(int32_t)v : (int32_t)v;
+		out[s] = v;
+		if (av >= 32700) {
+			reach_clip_cnt++;
+		}
 	}
+	for (uint32_t i = 0; i < PERIOD_FRAMES; i++) {
+		int16_t l = local[2 * i], r = local[2 * i + 1];
+		if (l == 0 && r == 0) {
+			reach_consec_zeros++;
+			if (reach_was_loud && reach_consec_zeros == 48u) {
+				reach_zero_drops++;
+			}
+		} else {
+			reach_consec_zeros = 0;
+			int32_t peak = (l < 0 ? -(int32_t)l : (int32_t)l);
+			int32_t pr = (r < 0 ? -(int32_t)r : (int32_t)r);
+			if (pr > peak) peak = pr;
+			if (peak > 500) {
+				reach_was_loud = true;
+			}
+		}
+	}
+	lck_spin_lock(audio_spin_lock);
+	for (uint32_t i = 0; i < PERIOD_FRAMES; i++) {
+		uint32_t at = ref_head & REF_RING_MASK;
+		ref_ring[2 * at] = local[2 * i];
+		ref_ring[2 * at + 1] = local[2 * i + 1];
+		ref_head++;
+	}
+	if (ref_head - ref_tail > 4096u) {
+		ref_tail = ref_head - 4096u;
+	}
+	lck_spin_unlock(audio_spin_lock);
 	if (annibale_audio_recording_fed()) {
 		__builtin_arm_dsb(0xf);
 		annibale_audio_record_fed(__DEVOLATILE(const int16_t *, out), PERIOD_FRAMES);
 	}
 	return has_audio;
+}
+
+uint32_t
+annibale_audio_reach_read_ref(int16_t *dst, uint32_t max_frames)
+{
+	uint32_t n = 0;
+	if (dst == NULL || max_frames == 0 || audio_spin_lock == NULL) {
+		return 0;
+	}
+	lck_spin_lock(audio_spin_lock);
+	uint32_t avail = ref_head - ref_tail;
+	if (avail > 3840u) {
+		ref_tail = ref_head - 1920u;
+		avail = 1920u;
+	}
+	n = avail < max_frames ? avail : max_frames;
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t at = ref_tail & REF_RING_MASK;
+		dst[2 * i] = ref_ring[2 * at];
+		dst[2 * i + 1] = ref_ring[2 * at + 1];
+		ref_tail++;
+	}
+	lck_spin_unlock(audio_spin_lock);
+	return n;
+}
+
+static bool
+reach_can_feed_now(uint32_t backlog, uint32_t inflight, bool amp_powered, uint32_t quiet_count,
+    uint64_t since_write_ns, bool *is_partial_out, bool *is_keepalive_out)
+{
+	bool stream_idle = (since_write_ns >= 80ULL * NSEC_PER_MSEC);
+	if (is_partial_out != NULL) *is_partial_out = false;
+	if (is_keepalive_out != NULL) *is_keepalive_out = false;
+
+	if (backlog >= PERIOD_FRAMES) {
+		/* Wait for 2 periods only on cold start before the amp powers on, never mid-stream. */
+		if (inflight == 0 && !amp_powered && backlog < 2u * PERIOD_FRAMES && since_write_ns < 30ULL * NSEC_PER_MSEC) {
+			return false;
+		}
+		return true;
+	}
+	/* Only flush a trailing partial period after 30 ms of no new writes (never chop live audio). */
+	if (backlog > 0 && inflight == 0 && since_write_ns >= 30ULL * NSEC_PER_MSEC) {
+		if (is_partial_out != NULL) *is_partial_out = true;
+		return true;
+	}
+	/* Keepalive silence for the 5 s amp tail ONLY after audio writes genuinely stopped (>= 80 ms). */
+	if (backlog == 0 && amp_powered && quiet_count < QUIET_PERIODS && stream_idle && inflight < 2) {
+		if (is_keepalive_out != NULL) *is_keepalive_out = true;
+		return true;
+	}
+	return false;
 }
 
 /* Feeder background thread with 4-slot async GPR pipelining paced by ADSP I2S1 clock */
@@ -908,16 +1015,38 @@ reach_feeder_thread(void *arg __unused, wait_result_t w __unused)
 		bool active = (backlog > 0) || (inflight > 0) || (amp_powered && quiet_count < QUIET_PERIODS);
 		__atomic_store_n(&reach_stream_active, active, __ATOMIC_RELAXED);
 		if (!active && report_drain) {
-			say("PCM drained: sent %u done %u backlog %u inflight %u completion_error %u\n",
-			    sent, done, backlog, inflight, (unsigned)__atomic_load_n(&reach_write_failed, __ATOMIC_ACQUIRE));
+			say("PCM drained: sent %u done %u backlog %u inflight %u err %u ka %u part %u ur %u clip %u zd %u\n",
+			    sent, done, backlog, inflight, (unsigned)__atomic_load_n(&reach_write_failed, __ATOMIC_ACQUIRE),
+			    reach_keepalive_cnt, reach_partial_cnt, reach_underrun_cnt, reach_clip_cnt, reach_zero_drops);
 			report_drain = false;
+			reach_was_loud = false;
 		}
 
-		while (inflight < IN_FLIGHT && !slot_busy) {
-			bool have_work = (backlog >= PERIOD_FRAMES) ||
-			    (backlog > 0 && inflight == 0) ||
-			    (backlog == 0 && amp_powered && quiet_count < QUIET_PERIODS && inflight < 2);
-			if (!have_work) {
+		uint64_t top_last_wr = __atomic_load_n(&reach_last_write_abs, __ATOMIC_ACQUIRE);
+		uint64_t top_now_abs = mach_absolute_time();
+		uint64_t top_since_ns = (top_last_wr == 0) ? (10000ULL * NSEC_PER_MSEC) : 0ULL;
+		if (top_last_wr != 0 && top_now_abs > top_last_wr) {
+			absolutetime_to_nanoseconds(top_now_abs - top_last_wr, &top_since_ns);
+		}
+		bool in_call = (annibale_bb_in_call() != 0 || annibale_ipa_rtp_active() != 0);
+		bool hold_call_amp = in_call && (top_since_ns < 5000ULL * NSEC_PER_MSEC);
+		uint32_t eff_in_flight = IN_FLIGHT;
+		if (hold_call_amp && amp_powered) {
+			quiet_count = 0;
+		}
+		if (amp_powered && inflight == 0 && backlog >= PERIOD_FRAMES && top_since_ns < 80ULL * NSEC_PER_MSEC) {
+			reach_underrun_cnt++;
+		}
+		while (inflight < eff_in_flight && !slot_busy) {
+			uint64_t last_wr = __atomic_load_n(&reach_last_write_abs, __ATOMIC_ACQUIRE);
+			uint64_t now_abs = mach_absolute_time();
+			uint64_t since_write_ns = (last_wr == 0) ? (10000ULL * NSEC_PER_MSEC) : 0ULL;
+			if (last_wr != 0 && now_abs > last_wr) {
+				absolutetime_to_nanoseconds(now_abs - last_wr, &since_write_ns);
+			}
+			bool is_partial = false, is_keepalive = false;
+			if (!reach_can_feed_now(backlog, inflight, amp_powered, quiet_count, since_write_ns,
+			    &is_partial, &is_keepalive)) {
 				break;
 			}
 			if (!amp_powered && !vol_muted && amp_retry_cooldown == 0) {
@@ -939,7 +1068,7 @@ reach_feeder_thread(void *arg __unused, wait_result_t w __unused)
 
 				if (non_silent) {
 					for (uint32_t warm_idx = 0;
-					    warm_idx < 4 && inflight < IN_FLIGHT && !(in_flight_mask & (1u << (next % SLOTS)));
+					    warm_idx < eff_in_flight && inflight < eff_in_flight && !(in_flight_mask & (1u << (next % SLOTS)));
 					    warm_idx++) {
 						uint32_t warm_slot = next % SLOTS;
 						if (reach_buffer != NULL) {
@@ -980,6 +1109,8 @@ reach_feeder_thread(void *arg __unused, wait_result_t w __unused)
 			}
 
 			uint32_t slot = next % SLOTS;
+			if (is_partial) reach_partial_cnt++;
+			if (is_keepalive) reach_keepalive_cnt++;
 			bool loud = fill_period_slot(slot, vol_muted);
 			quiet_count = loud ? 0 : quiet_count + 1;
 			if (amp_retry_cooldown > 0) {
@@ -1021,7 +1152,10 @@ reach_feeder_thread(void *arg __unused, wait_result_t w __unused)
 				break;
 			}
 		}
-		if (amp_powered && quiet_count >= QUIET_PERIODS && inflight == 0 && backlog == 0) {
+		if (hold_call_amp && amp_powered) {
+			quiet_count = 0;
+		}
+		if (!hold_call_amp && amp_powered && quiet_count >= QUIET_PERIODS && inflight == 0 && backlog == 0) {
 			if (!annibale_audio_amp_power(false)) {
 				say("amplifier powerdown failed; continuing\n");
 			}
@@ -1029,7 +1163,7 @@ reach_feeder_thread(void *arg __unused, wait_result_t w __unused)
 			__atomic_store_n(&reach_stream_active, false, __ATOMIC_RELAXED);
 		}
 
-		uint32_t wait_ms = active ? 5u : 25u;
+		uint32_t wait_ms = active ? 2u : 25u;
 		uint64_t deadline = 0;
 		clock_interval_to_deadline(wait_ms, NSEC_PER_MSEC, &deadline);
 		assert_wait_deadline((event_t)__DEVOLATILE(void *, &in_flight_mask), THREAD_UNINT, deadline);
@@ -1037,10 +1171,16 @@ reach_feeder_thread(void *arg __unused, wait_result_t w __unused)
 		lck_spin_lock(audio_spin_lock);
 		uint32_t cur_backlog = ring_head - ring_tail;
 		uint32_t cur_inflight = (uint32_t)__builtin_popcount(in_flight_mask);
-		bool can_feed = cur_inflight < IN_FLIGHT &&
-		    (in_flight_mask & (1u << (next % SLOTS))) == 0 &&
-		    (cur_backlog >= PERIOD_FRAMES || (cur_backlog > 0 && cur_inflight == 0));
+		bool slot_free = (in_flight_mask & (1u << (next % SLOTS))) == 0;
 		lck_spin_unlock(audio_spin_lock);
+		uint64_t cur_last_wr = __atomic_load_n(&reach_last_write_abs, __ATOMIC_ACQUIRE);
+		uint64_t cur_now_abs = mach_absolute_time();
+		uint64_t cur_since_ns = (cur_last_wr == 0) ? (1000ULL * NSEC_PER_MSEC) : 0ULL;
+		if (cur_last_wr != 0 && cur_now_abs > cur_last_wr) {
+			absolutetime_to_nanoseconds(cur_now_abs - cur_last_wr, &cur_since_ns);
+		}
+		bool can_feed = cur_inflight < eff_in_flight && slot_free &&
+		    reach_can_feed_now(cur_backlog, cur_inflight, amp_powered, quiet_count, cur_since_ns, NULL, NULL);
 
 		if (can_feed || __atomic_load_n(&reach_write_failed, __ATOMIC_ACQUIRE)) {
 			clear_wait(current_thread(), THREAD_AWAKENED);
@@ -1071,6 +1211,7 @@ reach_audio_sink(const int16_t *frames, uint32_t count)
 	}
 	lck_spin_unlock(audio_spin_lock);
 	if (taken > 0) {
+		__atomic_store_n(&reach_last_write_abs, mach_absolute_time(), __ATOMIC_RELEASE);
 		thread_wakeup((event_t)__DEVOLATILE(void *, &in_flight_mask));
 	}
 	return taken;

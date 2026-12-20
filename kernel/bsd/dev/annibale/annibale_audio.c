@@ -44,7 +44,7 @@
 
 extern uint64_t kvtophys(vm_offset_t va);       /* pmap_paddr_t */
 
-#define CHUNK_FRAMES    1024            /* what one pass of write() moves */
+#define CHUNK_FRAMES    2048            /* keep 1080-frame HAL writes atomic */
 #define QUIET_MS        500             /* no write for this long: the writer has stopped */
 #define SILENCE         8               /* samples no larger than this are silence */
 #define REC_MAX_SECONDS 1200            /* 220 MB */
@@ -114,6 +114,10 @@ static uint64_t stretch_first, stretch_last;    /* mach_absolute_time() of its f
 static uint64_t stretch_frames, stretch_latest; /* frames written, and how many of them by the latest write */
 static uint64_t stretch_sound, stretch_lost;    /* frames in writes that were not silence; frames the sink did not take */
 static uint32_t stretch_peak;                   /* the largest sample, as an absolute value */
+static uint32_t stretch_writes, stretch_min_frames, stretch_max_frames;
+static uint32_t stretch_max_gap_ms, stretch_gaps_ge25, stretch_sil_drops;
+static uint32_t stretch_consec_sil_frames;
+static bool     stretch_saw_sound, stretch_in_sil_drop;
 static thread_call_t report_call;
 static bool report_armed;
 
@@ -121,7 +125,7 @@ static void
 audio_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	uint64_t frames, latest, sound, lost, deadline, since = 0, lasted = 0;
-	uint32_t loudest;
+	uint32_t loudest, writes, min_f, max_f, max_gap, gaps25, sil_drops;
 
 	lck_mtx_lock(&audio_lock);
 	absolutetime_to_nanoseconds(mach_absolute_time() - stretch_last, &since);
@@ -138,8 +142,18 @@ audio_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	sound = stretch_sound;
 	lost = stretch_lost;
 	loudest = stretch_peak;
+	writes = stretch_writes;
+	min_f = stretch_min_frames;
+	max_f = stretch_max_frames;
+	max_gap = stretch_max_gap_ms;
+	gaps25 = stretch_gaps_ge25;
+	sil_drops = stretch_sil_drops;
 	stretch_frames = stretch_sound = stretch_lost = 0;
 	stretch_peak = 0;
+	stretch_writes = stretch_min_frames = stretch_max_frames = 0;
+	stretch_max_gap_ms = stretch_gaps_ge25 = stretch_sil_drops = 0;
+	stretch_consec_sil_frames = 0;
+	stretch_saw_sound = stretch_in_sil_drop = false;
 	report_armed = false;
 	lck_mtx_unlock(&audio_lock);
 
@@ -154,7 +168,8 @@ audio_report(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	if (lost) {
 		printf(", %llu ms lost (the sink was full)", lost * 1000 / ANNIBALE_AUDIO_RATE);
 	}
-	printf("\n");
+	printf(", writes=%u f=%u..%u max_gap=%ums gaps25=%u sil_drops=%u\n",
+	    writes, min_f, max_f, max_gap, gaps25, sil_drops);
 }
 
 /* With audio_lock held. */
@@ -224,14 +239,41 @@ audio_play(const int16_t *frames, uint32_t count)
 		taken = audio_sink(frames, count);
 		stretch_lost += count - taken;
 	}
-	stretch_last = mach_absolute_time();
+	uint64_t now_abs = mach_absolute_time();
 	if (stretch_frames == 0) {
-		stretch_first = stretch_last;
+		stretch_first = now_abs;
+		stretch_min_frames = count;
+		stretch_max_frames = count;
+	} else {
+		uint64_t gap_ns = 0;
+		if (now_abs > stretch_last) {
+			absolutetime_to_nanoseconds(now_abs - stretch_last, &gap_ns);
+			uint32_t gap_ms = (uint32_t)(gap_ns / NSEC_PER_MSEC);
+			if (gap_ms > stretch_max_gap_ms) {
+				stretch_max_gap_ms = gap_ms;
+			}
+			if (gap_ms >= 25u) {
+				stretch_gaps_ge25++;
+			}
+		}
+		if (count < stretch_min_frames) stretch_min_frames = count;
+		if (count > stretch_max_frames) stretch_max_frames = count;
 	}
+	stretch_last = now_abs;
+	stretch_writes++;
 	stretch_frames += count;
 	stretch_latest = count;
 	if (loudest > SILENCE) {
 		stretch_sound += count;
+		stretch_saw_sound = true;
+		stretch_consec_sil_frames = 0;
+		stretch_in_sil_drop = false;
+	} else if (stretch_saw_sound) {
+		stretch_consec_sil_frames += count;
+		if (stretch_consec_sil_frames >= 1920u && !stretch_in_sil_drop) {
+			stretch_in_sil_drop = true;
+			stretch_sil_drops++;
+		}
 	}
 	if (loudest > stretch_peak) {
 		stretch_peak = loudest;
@@ -294,6 +336,38 @@ static bool volume_muted;
 static int
 audio_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags, __unused struct proc *p)
 {
+	if (command == ANNIBALE_AUDIO_READ_REF) {
+		struct annibale_audio_ref *ref = (struct annibale_audio_ref *)(void *)data;
+		uint32_t want = ref->frames > 2048u ? 2048u : ref->frames;
+		uint32_t done = 0;
+
+		if (want == 0 || ref->buf == 0) {
+			ref->frames = 0;
+			return 0;
+		}
+		while (done < want) {
+			int16_t tmp[512 * ANNIBALE_AUDIO_CHANNELS];
+			uint32_t chunk = want - done;
+			if (chunk > 512u) {
+				chunk = 512u;
+			}
+			uint32_t got = annibale_audio_reach_read_ref(tmp, chunk);
+			if (got == 0) {
+				break;
+			}
+			if (copyout(tmp, (user_addr_t)(ref->buf + (uint64_t)done * ANNIBALE_AUDIO_FRAME),
+			    (size_t)got * ANNIBALE_AUDIO_FRAME) != 0) {
+				ref->frames = done;
+				return EFAULT;
+			}
+			done += got;
+			if (got < chunk) {
+				break;
+			}
+		}
+		ref->frames = done;
+		return 0;
+	}
 	const struct annibale_audio_volume *volume = (const struct annibale_audio_volume *)(const void *)data;
 
 	if (command != ANNIBALE_AUDIO_SET_VOLUME) {

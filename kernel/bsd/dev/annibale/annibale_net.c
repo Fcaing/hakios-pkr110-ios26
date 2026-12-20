@@ -131,9 +131,13 @@ net_output(ifnet_t ifp, mbuf_t packet)
 	if (length <= ANNIBALE_NET_FRAME_MAX && net_link_up) {
 		bpf_tap_out(ifp, DLT_EN10MB, packet, NULL, 0);
 		trace_packet(packet, length);
-		lck_mtx_lock(&net_tx_lock);
-		sent = net_link->transmit(packet, length);
-		lck_mtx_unlock(&net_tx_lock);
+		if (net_link->wireless) {
+			sent = net_link->transmit(packet, length);
+		} else {
+			lck_mtx_lock(&net_tx_lock);
+			sent = net_link->transmit(packet, length);
+			lck_mtx_unlock(&net_tx_lock);
+		}
 	}
 	if (sent) {
 		net_count.sent++;
@@ -147,6 +151,94 @@ net_output(ifnet_t ifp, mbuf_t packet)
 	return 0;
 }
 
+static mbuf_t rx_batch_head, rx_batch_tail;
+static uint32_t rx_batch_pkts, rx_batch_bytes;
+
+static mbuf_t
+net_build_rx_mbuf(const uint8_t *frame, size_t length)
+{
+	unsigned int chunks = 1;
+	mbuf_t packet = NULL;
+	char *header;
+
+	trace_frame("in ", frame, length, length);
+	if (net_ifp == NULL || length < ETHER_HDR_LEN || length > ANNIBALE_NET_FRAME_MAX) {
+		net_count.dropped_in++;
+		return NULL;
+	}
+	if (mbuf_getpacket(MBUF_DONTWAIT, &packet) == 0 && packet != NULL && mbuf_maxlen(packet) >= length + 2) {
+		char *dst = (char *)mbuf_datastart(packet) + 2;
+		memcpy(dst, frame, length);
+		mbuf_setdata(packet, dst, length);
+		mbuf_pkthdr_setlen(packet, (int)length);
+		(void)chunks;
+	} else {
+		if (packet != NULL) {
+			mbuf_freem(packet);
+			packet = NULL;
+		}
+		if (mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &packet) != 0) {
+			net_count.dropped_in++;
+			return NULL;
+		}
+		if (mbuf_copyback(packet, 0, length, frame, MBUF_DONTWAIT) != 0) {
+			mbuf_freem(packet);
+			net_count.dropped_in++;
+			return NULL;
+		}
+	}
+	header = mbuf_data(packet);
+	mbuf_pkthdr_setrcvif(packet, net_ifp);
+	mbuf_pkthdr_setheader(packet, header);
+	mbuf_pkthdr_adjustlen(packet, -ETHER_HDR_LEN);
+	mbuf_setdata(packet, header + ETHER_HDR_LEN, length - ETHER_HDR_LEN);
+	bpf_tap_in(net_ifp, DLT_EN10MB, packet, header, ETHER_HDR_LEN);
+	net_count.received++;
+	net_count.received_bytes += length;
+	return packet;
+}
+
+void
+annibale_net_input_flush(void)
+{
+	if (rx_batch_head == NULL || net_ifp == NULL) {
+		rx_batch_head = rx_batch_tail = NULL;
+		rx_batch_pkts = rx_batch_bytes = 0;
+		return;
+	}
+	struct ifnet_stat_increment_param stats = {
+		.packets_in = rx_batch_pkts,
+		.bytes_in = rx_batch_bytes,
+	};
+	mbuf_t head = rx_batch_head;
+	rx_batch_head = rx_batch_tail = NULL;
+	rx_batch_pkts = rx_batch_bytes = 0;
+	ifnet_input(net_ifp, head, &stats);
+}
+
+void
+annibale_net_input_queue(const uint8_t *frame, size_t length)
+{
+	mbuf_t packet = net_build_rx_mbuf(frame, length);
+	if (packet == NULL) {
+		return;
+	}
+	mbuf_setnextpkt(packet, NULL);
+	if (rx_batch_tail != NULL) {
+		mbuf_setnextpkt(rx_batch_tail, packet);
+	} else {
+		rx_batch_head = packet;
+	}
+	rx_batch_tail = packet;
+	rx_batch_pkts++;
+	rx_batch_bytes += (uint32_t)length;
+	static uint32_t batch_lim;
+	if (batch_lim == 0) { if (!PE_parse_boot_argn("wifi_rx_batch_n", &batch_lim, sizeof(batch_lim)) || batch_lim == 0) batch_lim = 16; }
+	if (rx_batch_pkts >= batch_lim) {
+		annibale_net_input_flush();
+	}
+}
+
 /* A frame has arrived. */
 void
 annibale_net_input(const uint8_t *frame, size_t length)
@@ -157,15 +249,30 @@ annibale_net_input(const uint8_t *frame, size_t length)
 	char *header;
 
 	trace_frame("in ", frame, length, length);
-	if (net_ifp == NULL || length < ETHER_HDR_LEN || length > ANNIBALE_NET_FRAME_MAX ||
-	    mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &packet) != 0) {
+	if (net_ifp == NULL || length < ETHER_HDR_LEN || length > ANNIBALE_NET_FRAME_MAX) {
 		net_count.dropped_in++;
 		return;
 	}
-	if (mbuf_copyback(packet, 0, length, frame, MBUF_DONTWAIT) != 0) {
-		mbuf_freem(packet);
-		net_count.dropped_in++;
-		return;
+	if (mbuf_getpacket(MBUF_DONTWAIT, &packet) == 0 && packet != NULL && mbuf_maxlen(packet) >= length + 2) {
+		char *dst = (char *)mbuf_datastart(packet) + 2;
+		memcpy(dst, frame, length);
+		mbuf_setdata(packet, dst, length);
+		mbuf_pkthdr_setlen(packet, (int)length);
+		(void)chunks;
+	} else {
+		if (packet != NULL) {
+			mbuf_freem(packet);
+			packet = NULL;
+		}
+		if (mbuf_allocpacket(MBUF_DONTWAIT, length, &chunks, &packet) != 0) {
+			net_count.dropped_in++;
+			return;
+		}
+		if (mbuf_copyback(packet, 0, length, frame, MBUF_DONTWAIT) != 0) {
+			mbuf_freem(packet);
+			net_count.dropped_in++;
+			return;
+		}
 	}
 	/* as every Ethernet driver hands a frame up: the header noted and stepped over */
 	header = mbuf_data(packet);
@@ -351,7 +458,7 @@ annibale_net_attach(const struct annibale_net_link *link)
 	}
 	ifnet_set_capabilities_enabled(ifp, 0, -1);
 	ifnet_set_addrlen(ifp, ETHER_ADDR_LEN);
-	ifnet_set_baudrate(ifp, 100 * 1000 * 1000);
+	ifnet_set_baudrate(ifp, 1200ULL * 1000ULL * 1000ULL);
 	ifnet_set_mtu(ifp, ETHERMTU);
 	ifnet_set_flags(ifp, IFF_BROADCAST | IFF_MULTICAST | IFF_SIMPLEX, 0xffff);
 	ifnet_set_hdrlen(ifp, ETHER_HDR_LEN);

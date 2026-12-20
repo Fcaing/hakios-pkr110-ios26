@@ -4,6 +4,7 @@
  * and passes it on to iokit/Kernel/AnnibaleBattery.cpp.
  */
 #include <libkern/libkern.h>
+#include <os/atomic_private.h>
 #include <mach/mach_types.h>
 #include <sys/annibale_input.h>
 #include <sys/sysctl.h>
@@ -11,6 +12,7 @@
 
 static int battery_soc_percent = -1, battery_voltage_mv = -1, battery_current_ma;
 static int battery_temperature_c = -273, battery_present, battery_charger_present;
+static int battery_temperature_tenths = -2730;
 static int battery_charging, battery_soc_estimated, battery_charger_action = -1;
 static uint64_t battery_updates;
 
@@ -19,6 +21,12 @@ int
 annibale_battery_temperature(void)
 {
 	return battery_temperature_c;
+}
+
+int
+annibale_battery_temperature_tenths(void)
+{
+	return os_atomic_load(&battery_temperature_tenths, relaxed);
 }
 
 SYSCTL_NODE(_kern, OID_AUTO, annibale, CTLFLAG_RW | CTLFLAG_LOCKED, 0, "annibale phone bits");
@@ -68,6 +76,9 @@ annibale_battery_report(const struct annibale_battery_state *b)
 	battery_voltage_mv = b->voltage_uv / 1000;
 	battery_current_ma = b->current_ua / 1000;
 	battery_temperature_c = (b->temperature_hundredths + (b->temperature_hundredths < 0 ? -50 : 50)) / 100;
+	if (b->temperature_hundredths > -4000 && b->temperature_hundredths < 10000) {
+		os_atomic_store(&battery_temperature_tenths, b->temperature_hundredths / 10, relaxed);
+	}
 	battery_present = b->present != 0;
 	battery_charger_present = b->external != 0;
 	battery_charging = b->status == 1;      /* POWER_SUPPLY_STATUS_CHARGING */

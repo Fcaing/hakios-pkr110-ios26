@@ -5632,12 +5632,15 @@ static int ath12k_mac_initiate_hw_scan(struct ieee80211_hw *hw,
 		arg->extraie.len = req->ie_len;
 	}
 
-	if (req->n_ssids) {
-		arg->num_ssids = req->n_ssids;
-		for (i = 0; i < arg->num_ssids; i++)
-			arg->ssid[i] = req->ssids[i];
-	} else {
-		arg->scan_f_passive = 1;
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (req->n_ssids && !lx_os_option("wifi_passive")) {
+			arg->num_ssids = req->n_ssids;
+			for (i = 0; i < arg->num_ssids; i++)
+				arg->ssid[i] = req->ssids[i];
+		} else {
+			arg->scan_f_passive = 1;
+		}
 	}
 
 	if (n_channels) {
@@ -9569,6 +9572,32 @@ static int ath12k_mac_start(struct ath12k *ar)
 	lockdep_assert_held(&ah->hw_mutex);
 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
 
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (lx_os_option("wifi_dpd_off"))
+			ath12k_info(ab, "wifi_dpd_off: %d\n",
+				    ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_DPD_ENABLE, 0, pdev->pdev_id));
+		unsigned il = lx_os_option("wifi_ilp");
+		if (il & 1)
+			ath12k_info(ab, "wifi_ilp 0xca=1: %d\n", ath12k_wmi_pdev_set_param(ar, 0xca, 1, pdev->pdev_id));
+		if (il & 2)
+			ath12k_info(ab, "wifi_ilp 0xcf=0: %d\n", ath12k_wmi_pdev_set_param(ar, 0xcf, 0, pdev->pdev_id));
+		if (il & 4)
+			ath12k_info(ab, "wifi_ilp 0x9b=1: %d\n", ath12k_wmi_pdev_set_param(ar, 0x9b, 1, pdev->pdev_id));
+	}
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned vc = lx_os_option("wifi_vcmode");
+		if (vc == 99) {
+			ath12k_info(ab, "peach_cld3: vcmode skipped (99)\n");
+		} else {
+			if (vc == 0 && (lx_os_option("wifi_peach_cld3") || ab->hw_rev == ATH12K_HW_QCC2072_HW10)) vc = 5;
+			if (vc != 0) {
+				int vret = ath12k_wmi_pdev_set_param(ar, 0x9a, vc, pdev->pdev_id);
+				ath12k_info(ab, "peach_cld3: vcmode=%u ret=%d\n", vc, vret);
+			}
+		}
+	}
 	ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_PMF_QOS,
 					1, pdev->pdev_id);
 
@@ -9592,11 +9621,17 @@ static int ath12k_mac_start(struct ath12k *ar)
 		goto err;
 	}
 
-	ret = ath12k_wmi_send_dfs_phyerr_offload_enable_cmd(ar, pdev->pdev_id);
-	if (ret) {
-		ath12k_err(ab, "failed to offload radar detection: %d\n",
-			   ret);
-		goto err;
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (!(lx_os_option("wifi_peach5g") & 0x04)) {
+			ret = ath12k_wmi_send_dfs_phyerr_offload_enable_cmd(ar, pdev->pdev_id);
+			if (ret) {
+				ath12k_err(ab, "failed to offload radar detection: %d\n", ret);
+				goto err;
+			}
+		} else {
+			ath12k_info(ab, "peach5g: skipped DFS phyerr offload\n");
+		}
 	}
 
 	ret = ath12k_dp_tx_htt_h2t_ppdu_stats_req(ar,
@@ -9614,6 +9649,14 @@ static int ath12k_mac_start(struct ath12k *ar)
 		goto err;
 	}
 
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (lx_os_option("wifi_peach5g") & 0x10) {
+			ar->cfg_tx_chainmask = 1; ar->cfg_rx_chainmask = 1;
+			ar->num_tx_chains = 1; ar->num_rx_chains = 1;
+			ath12k_info(ab, "peach5g: forcing 1-chain mask\n");
+		}
+	}
 	__ath12k_set_antenna(ar, ar->cfg_tx_chainmask, ar->cfg_rx_chainmask);
 
 	/* TODO: Do we need to enable ANI? */
@@ -9654,7 +9697,11 @@ static int ath12k_mac_start(struct ath12k *ar)
 	ath12k_wmi_pdev_lro_cfg(ar, ar->pdev->pdev_id);
 
 	/* allow device to enter IMPS (skip on QCC2072: no MHI/L1ss IMPS retention in XNU) */
-	if (ab->hw_params->idle_ps && ab->hw_rev != ATH12K_HW_QCC2072_HW10) {
+	{
+		extern unsigned lx_os_option(const char *name);
+		if (lx_os_option("wifi_peach_cld3") || ab->hw_rev == ATH12K_HW_QCC2072_HW10)
+			ath12k_info(ab, "peach_cld3: idle_ps skipped\n");
+		if (ab->hw_params->idle_ps && ab->hw_rev != ATH12K_HW_QCC2072_HW10 && !lx_os_option("wifi_noidleps") && !lx_os_option("wifi_peach_cld3")) {
 		ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_IDLE_PS_CONFIG,
 						1, pdev->pdev_id);
 		if (ret) {
@@ -9662,7 +9709,25 @@ static int ath12k_mac_start(struct ath12k *ar)
 			goto err;
 		}
 	}
+	}
 
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned sar = lx_os_option("wifi_sar");
+		if (sar == 0 && (lx_os_option("wifi_peach_cld3") || ab->hw_rev == ATH12K_HW_QCC2072_HW10)) sar = 28;
+		if (sar > 0) {
+			ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT2G, (1u << 8) | sar, pdev->pdev_id);
+			if (!ret)
+				ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT5G, (1u << 8) | sar, pdev->pdev_id);
+			if (!ret)
+				ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT2G, sar, pdev->pdev_id);
+			if (!ret)
+				ret = ath12k_wmi_pdev_set_param(ar, WMI_PDEV_PARAM_TXPOWER_LIMIT5G, sar, pdev->pdev_id);
+			if (ret)
+				ath12k_warn(ab, "wifi_sar+plain txpower limit: %d\n", ret);
+			ar->txpower_limit_2g = ar->txpower_limit_5g = sar;
+		}
+	}
 	rcu_assign_pointer(ab->pdevs_active[ar->pdev_idx],
 			   &ab->pdevs[ar->pdev_idx]);
 
@@ -10284,6 +10349,24 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
 			    arvif->vdev_id, ret);
 		return ret;
 	}
+	{
+		extern unsigned lx_os_option(const char *name);
+		extern int ath12k_wmi_coex_config(struct ath12k *, u32, u32, const u32 *);
+		if (lx_os_option("wifi_peach_cld3") || lx_os_option("wifi_coex") || ab->hw_rev == ATH12K_HW_QCC2072_HW10) {
+			extern void lx_pause_ms(unsigned);
+			lx_pause_ms(100);
+		}
+		if (lx_os_option("wifi_coex")) {
+			static const u32 coex[7][7] = {
+				{ 12, 0x0a0a }, { 19, (u32)-80 }, { 24, 0 }, { 25, 25 },
+				{ 26, (u32)-65 }, { 27, (u32)-25, (u32)-21, (u32)-20, (u32)-16, (u32)-15, (u32)-11 }, { 42, 1 }
+			};
+			int cok = 0;
+			for (int ci = 0; ci < 7; ci++)
+				if (ath12k_wmi_coex_config(ar, arvif->vdev_id, coex[ci][0], &coex[ci][1]) == 0) cok++;
+			ath12k_info(ab, "wifi_coex: coex %d/7 sent on vdev %d\n", cok, arvif->vdev_id);
+		}
+	}
 
 	ar->num_created_vdevs++;
 	arvif->is_created = true;
@@ -10298,9 +10381,15 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
 
 	ath12k_mac_update_vif_offload(arvif);
 
-	nss = hweight32(ar->cfg_tx_chainmask) ? : 1;
-	ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
-					    WMI_VDEV_PARAM_NSS, nss);
+	{
+		extern unsigned lx_os_option(const char *name);
+		nss = hweight32(ar->cfg_tx_chainmask) ? : 1;
+		if (lx_os_option("wifi_nonss") || lx_os_option("wifi_peach_cld3") || ab->hw_rev == ATH12K_HW_QCC2072_HW10)
+			ret = 0;
+		else
+			ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+							    WMI_VDEV_PARAM_NSS, nss);
+	}
 	if (ret) {
 		ath12k_warn(ab, "failed to set vdev %d chainmask 0x%x, nss %d :%d\n",
 			    arvif->vdev_id, ar->cfg_tx_chainmask, nss, ret);
@@ -11180,8 +11269,31 @@ ath12k_mac_vdev_start_restart(struct ath12k_link_vif *arvif,
 	arg.mode = ath12k_mac_check_down_grade_phy_mode(ar, arg.mode,
 							chandef->chan->band,
 							ahvif->vif->type);
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned vac = lx_os_option("wifi_vdev_ac");
+		if (chandef->chan->band == NL80211_BAND_5GHZ && vac != 99) {
+			if (vac == 2) {
+				if (arg.mode == MODE_11BE_EHT160) arg.mode = MODE_11AX_HE160;
+				else if (arg.mode == MODE_11BE_EHT80) arg.mode = MODE_11AX_HE80;
+				else if (arg.mode == MODE_11BE_EHT40) arg.mode = MODE_11AX_HE40;
+				else if (arg.mode == MODE_11BE_EHT20) arg.mode = MODE_11AX_HE20;
+			} else if (vac == 1 || (vac == 0 && (lx_os_option("wifi_peach_cld3") || ab->hw_rev == ATH12K_HW_QCC2072_HW10))) {
+				if (arg.mode == MODE_11BE_EHT160) arg.mode = MODE_11AC_VHT160;
+				else if (arg.mode == MODE_11BE_EHT80) arg.mode = MODE_11AC_VHT80;
+				else if (arg.mode == MODE_11BE_EHT40) arg.mode = MODE_11AC_VHT40;
+				else if (arg.mode == MODE_11BE_EHT20) arg.mode = MODE_11AC_VHT20;
+			}
+		}
+	}
 	arg.min_power = 0;
 	arg.max_power = chandef->chan->max_power;
+	{
+		extern unsigned lx_os_option(const char *name);
+		unsigned sar = lx_os_option("wifi_sar");
+		if (sar == 0 && (lx_os_option("wifi_peach_cld3") || ab->hw_rev == ATH12K_HW_QCC2072_HW10)) sar = 28;
+		if (sar > 0 && arg.max_power > (u32)(sar / 2)) arg.max_power = (u32)(sar / 2);
+	}
 	arg.max_reg_power = chandef->chan->max_reg_power;
 	arg.max_antenna_gain = chandef->chan->max_antenna_gain;
 
@@ -11241,6 +11353,10 @@ ath12k_mac_vdev_start_restart(struct ath12k_link_vif *arvif,
 			    arg.vdev_id, restart ? "restart" : "start", ret);
 		return ret;
 	}
+	if (!restart) {
+		extern void ath12k_wmi_reoq3_vdev_started(struct ath12k *, int);
+		ath12k_wmi_reoq3_vdev_started(ar, arg.vdev_id);
+	}
 
 	/* TODO: For now we only set TPC power here. However when
 	 * channel changes, say CSA, it should be updated again.
@@ -11251,7 +11367,8 @@ ath12k_mac_vdev_start_restart(struct ath12k_link_vif *arvif,
 						   &arvif->reg_tpc_info);
 	}
 
-	ar->num_started_vdevs++;
+	if (!restart)
+		ar->num_started_vdevs++;
 	ath12k_dbg(ab, ATH12K_DBG_MAC,  "vdev %pM started, vdev_id %d\n",
 		   ahvif->vif->addr, arvif->vdev_id);
 

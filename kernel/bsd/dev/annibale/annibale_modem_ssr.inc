@@ -12,7 +12,7 @@
  * Included by bsd/dev/annibale/annibale_modem.c; runs on the modem worker thread.
  */
 
-#define MPSS_SSR_MAX_RESTARTS           3u      /* per boot */
+#define MPSS_SSR_MAX_RESTARTS           0u      /* warm MPSS SSR triggers SM8750 PS_HOLD hard reset; keep off on crash */
 #define MPSS_PAS_SHUTDOWN_TRIES         50u     /* qcom_pas_shutdown_poll_decrypt() */
 #define MPSS_PAS_SHUTDOWN_RETRY_MS      100u    /* QCOM_PAS_DECRYPT_SHUTDOWN_DELAY_MS */
 #define MPSS_SMEM_HWLOCK_OWNER          (SMEM_HOST_MPSS + 1u)   /* smem.c SMEM_HOST_ID_TO_HWSPINLOCK_ID() */
@@ -22,6 +22,7 @@
 #define MPSS_QRTR_OUR_NODE              1u
 #define MPSS_QRTR_CONTROL_SIZE          20u     /* struct qrtr_ctrl_pkt: command and four words */
 
+extern bool annibale_ipa_is_fw_booted(void);
 static uint32_t mpss_crash_count, mpss_restart_count;
 
 /* qrtr_endpoint_unregister() (net/qrtr/af_qrtr.c): when a node's link goes, the router's own control port hears a BYE
@@ -122,6 +123,8 @@ modem_ssr_handle_crash(void)
 		outcome = "left off: PAS_SHUTDOWN failed";
 	} else if (mpss_stopping) {
 		outcome = "left off: stop requested";
+	} else if (annibale_ipa_is_fw_booted()) {
+		outcome = "left off: IPA active (avoid SSR reset)";
 	} else if (mpss_restart_count >= MPSS_SSR_MAX_RESTARTS) {
 		outcome = "left off: restart limit reached";
 	} else {

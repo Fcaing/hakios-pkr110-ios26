@@ -17,6 +17,12 @@
 
 extern void loader_log_line(const char *line);
 extern struct adreno8_block adreno8_smmu;
+extern boolean_t pmap_valid_address(uint64_t addr);
+extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
+#include "adreno8_smmu_private.h"
+extern struct adreno8_gpu_space adreno8_gpu_space;
+extern uint32_t adreno8_context_submit_slot(uint32_t slot, const uint64_t *addresses, const uint32_t *words, uint32_t count);
+extern bool adreno8_context_wait_idle(const char *what);
 
 #define printf adreno8_say
 #define A8_COUNT(a) (sizeof(a) / sizeof((a)[0]))
@@ -25,10 +31,23 @@ enum gpu_state { GPU_COLD, GPU_PREPARED, GPU_CP_READY, GPU_UNSECURE, GPU_TESTED,
 static enum gpu_state gpu_state;
 static struct adreno8_memory *sqe, *aqe, *powerup, *scratch, *ring;
 static bool oob_requested, oob_acked, oob_held, gpu_hang_dumped;
+static TUNABLE(uint32_t, adreno8_splash_zc_cfg, "dadascan_zc", 0);
+static bool adreno8_splash_zc_ok = false;
+
+static char gpu_last_fail_str[64] = "none";
+
+const char *
+adreno8_gpu_last_fail(void)
+{
+	return gpu_last_fail_str;
+}
 
 static bool
 gpu_fail(const char *what)
 {
+	if (what != NULL && strcmp(what, "CP status") != 0) {
+		strlcpy(gpu_last_fail_str, what, sizeof(gpu_last_fail_str));
+	}
 	gpu_state = GPU_FAILED;
 	printf("adreno8: GPU %s failed; OOB requested=%u acknowledged=%u; resources retained until cold reset\n",
 	    what, oob_requested, oob_acked);
@@ -127,6 +146,7 @@ gpu_status_ok(void)
 	if (gpu_state == GPU_FAILED)
 		return false;
 	if ((interrupt & A8_GPU_ERROR_MASK) || (cp & A8_CP_GLOBAL_MASK)) {
+		snprintf(gpu_last_fail_str, sizeof(gpu_last_fail_str), "rbbm=%#x cp=%#x", interrupt, cp);
 		printf("adreno8: GPU fault: RBBM_INT=%#x CP_GLOBAL=%#x\n", interrupt, cp);
 		return gpu_fail("CP status");
 	}
@@ -382,17 +402,18 @@ gpu_register_config(void)
 	if (!gpu_aperture(0))
 		return false;
 	/* a8xx hw_init releases CX and GX halts before configuring the core. */
-	if (adreno8_direct_ring) {
+	{
 		const uint32_t release[] = { GEN8_GBIF_HALT, GEN8_RBBM_GBIF_HALT };
 		for (unsigned i = 0; i < A8_COUNT(release); i++) {
 			gpu_write(release[i], 0);
 			adreno8_settle();
 			if (gpu_read(release[i]) != 0)
-				return gpu_fail("ordinary GBIF halt release readback");
+				return gpu_fail("GBIF halt release readback");
 		}
 	}
 	/* Polling owns error handling during this cold-reset experiment. */
 	gpu_write(GEN8_RBBM_INT_0_MASK, 0);
+	gpu_write(GEN8_RBBM_INT_CLEAR_CMD, 0xffffffffu);
 	gpu_write(GEN8_RBBM_PERFCTR_GPU_BUSY_MASKED, 0xffffffff);
 	/* 12 MiB GMEM aligned to the catalog's 64 MiB UCHE base alignment. */
 	gpu_write(GEN8_UCHE_CCHE_GC_GMEM_RANGE_MIN_LO, 0x04000000);
@@ -615,8 +636,8 @@ adreno8_gpu_hang_dump(void)
 			printf("adreno8: hang pipe %u %s base %#llx rem %u init %u\n", pipe, levels[i].name, base, rem, init);
 			if (base == 0 || rem > init)
 				continue;
-			if (i <= 1 && base < (1ull << 32))
-				adreno8_bo_describe_owner(levels[i].name, (uint32_t)base);
+			if (i <= 1 && base < ADRENO8_BO_IOVA_END)
+				adreno8_bo_describe_owner(levels[i].name, base);
 			uint32_t done = init - rem, before = done < 48 ? done : 48, after = rem < 16 ? rem : 16;
 			uint64_t at = base + 4ull * done;
 
@@ -880,6 +901,90 @@ adreno8_gpu_scratch_test(void)
 		return false;
 	gpu_state = GPU_TESTED;
 	printf("adreno8: GPU CP wrote %#x to scratch; idle and SMMU checks passed; OOB and resources held until cold reset\n", expected);
+	return true;
+}
+
+bool
+adreno8_gpu_splash_zc_ready(void)
+{
+	return adreno8_splash_zc_ok;
+}
+
+/*
+ * Boot-time 1-word non-destructive silicon self-test for SM8750 DPU Zero-Copy Scanout:
+ * verify the GPU can CP_MEM_WRITE cleanly through CB0 to the 4 KiB spare tail page at
+ * 0xff2ff000 inside DT splash_region (0xfc800000..0xff300000) via external BO path.
+ * Any failure or SMMU fault degrades safely to copy-scanout fallback.
+ */
+bool
+adreno8_gpu_splash_zc_probe(void)
+{
+	const uint64_t probe_pa = 0xff2ff000ULL;
+	const uint32_t sentinel_pre = 0xdeadbeefu;
+	const uint32_t sentinel_ok = 0x5a0c0de9u;
+
+	adreno8_splash_zc_ok = false;
+	if (adreno8_splash_zc_cfg == 0u || gpu_state != GPU_TESTED || !adreno8_bo_ready()) {
+		return true;
+	}
+	if (pmap_valid_address(probe_pa)) {
+		printf("adreno8: splash_zc probe SKIP (pa=0xff2ff000 is DRAM)\n");
+		return true;
+	}
+	vm_offset_t probe_va = ml_io_map_wcomb((vm_offset_t)probe_pa, PAGE_SIZE);
+	uint32_t refusal = 0;
+	uint64_t probe_iova = adreno8_bo_reserve(PAGE_SIZE, &refusal);
+	if (probe_va == 0 || probe_iova == 0) {
+		if (probe_iova != 0) {
+			(void)adreno8_bo_release(probe_iova, PAGE_SIZE);
+		}
+		printf("adreno8: splash_zc probe SKIP (va=%#lx iova=%#llx ref=%u)\n",
+		    (unsigned long)probe_va, (unsigned long long)probe_iova, refusal);
+		return true;
+	}
+	uint32_t ib_ref = 0;
+	struct adreno8_memory *ib = adreno8_gpu_alloc("splash_zc probe IB", PAGE_SIZE, PAGE_SIZE,
+	    ADRENO8_MEM_READ | ADRENO8_MEM_EXEC);
+	if (ib == NULL) {
+		(void)ib_ref;
+		(void)adreno8_bo_release(probe_iova, PAGE_SIZE);
+		printf("adreno8: splash_zc probe SKIP (IB alloc)\n");
+		return true;
+	}
+	volatile uint32_t *target = (volatile uint32_t *)probe_va;
+	*target = sentinel_pre;
+	__builtin_arm_dsb(0xf);
+
+	if (!adreno8_bo_map_range(probe_iova, probe_pa, PAGE_SIZE, false) || !adreno8_bo_commit()) {
+		(void)adreno8_bo_unmap(probe_iova, PAGE_SIZE);
+		(void)adreno8_bo_release(probe_iova, PAGE_SIZE);
+		printf("adreno8: splash_zc probe FAIL -> copy fallback (bo_map)\n");
+		return true;
+	}
+	uint32_t *ib_words = (uint32_t *)ib->memory;
+	uint32_t count = adreno8_pm4_scratch64(ib_words, PAGE_SIZE / 4u, probe_iova, sentinel_ok);
+	uint64_t ib_addr = ib->gpu_address;
+	bool ok = false;
+	if (count != 0 && adreno8_memory_publish(ib, 0, count * 4u)) {
+		uint32_t fence = adreno8_context_submit_slot(0, &ib_addr, &count, 1);
+		bool idle = fence != 0 && adreno8_context_wait_idle("splash_zc probe");
+		bool faulted = adreno8_space_faulted(&adreno8_gpu_space);
+		__builtin_arm_dsb(0xf);
+		uint32_t got = *target;
+		if (faulted) {
+			(void)adreno8_space_clear_fault(&adreno8_gpu_space);
+			(void)adreno8_space_sync(&adreno8_gpu_space);
+		}
+		ok = (fence != 0 && idle && !faulted && got == sentinel_ok);
+		printf("adreno8: splash_zc probe %s (pa=0xff2ff000 done=%u fault=%u word=%08x)\n",
+		    ok ? "PASS" : "FAIL -> copy scanout fallback",
+		    (fence != 0 && idle) ? 1u : 0u, faulted ? 1u : 0u, got);
+	} else {
+		printf("adreno8: splash_zc probe FAIL -> copy fallback (publish)\n");
+	}
+	(void)adreno8_bo_unmap(probe_iova, PAGE_SIZE);
+	(void)adreno8_bo_release(probe_iova, PAGE_SIZE);
+	adreno8_splash_zc_ok = ok;
 	return true;
 }
 

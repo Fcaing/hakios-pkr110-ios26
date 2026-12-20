@@ -26,6 +26,7 @@
 
 #include <kern/clock.h>
 #include <kern/kalloc.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -39,6 +40,7 @@
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern uint64_t kvtophys(vm_offset_t virt);
 extern kern_return_t thread_terminate(thread_t thread);
+extern kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
 extern void loader_log_line(const char *line);
 extern bool disable_serial_output;
 extern bool disable_kprintf_output;
@@ -1379,6 +1381,19 @@ static bool s3_poll_once(void)
 	return false;
 }
 
+#define S3_PANEL_OFF_MS         30u
+
+static bool s3_panel_off;
+
+void
+annibale_s3910_display_power(bool on)
+{
+	__atomic_store_n(&s3_panel_off, !on, __ATOMIC_RELEASE);
+	if (on) {
+		thread_wakeup((event_t)&s3_panel_off);
+	}
+}
+
 static void
 s3_loop(void)
 {
@@ -1390,16 +1405,24 @@ s3_loop(void)
 		if (irq) {
 			was_active = true;
 			(void)s3_poll_once();
-			s3_sleep_ms(2);
+			delay_for_interval(1000, NSEC_PER_USEC);
 			continue;
 		}
 		if (was_active) {
 			/* Drain one final report on finger-up, then stop touching SPI while idle. */
 			was_active = s3_poll_once();
-			s3_sleep_ms(4);
+			delay_for_interval(2000, NSEC_PER_USEC);
 			continue;
 		}
-		s3_sleep_ms(10);
+		if (__atomic_load_n(&s3_panel_off, __ATOMIC_ACQUIRE)) {
+			assert_wait_timeout((event_t)&s3_panel_off, THREAD_UNINT, S3_PANEL_OFF_MS, NSEC_PER_MSEC);
+			if (!__atomic_load_n(&s3_panel_off, __ATOMIC_ACQUIRE)) {
+				thread_wakeup((event_t)&s3_panel_off);
+			}
+			thread_block(THREAD_CONTINUE_NULL);
+		} else {
+			delay_for_interval(4000, NSEC_PER_USEC);
+		}
 	}
 }
 
@@ -1544,7 +1567,7 @@ annibale_s3910_init(void)
 	}
 	PE_parse_boot_argn("touch_flip", &s3_flip, sizeof(s3_flip));
 	printf("s3910: scheduling Synaptics S3910 probe on spi4 (touchscreen=%d)\n", enabled);
-	kr = kernel_thread_start(s3_thread, NULL, &thread);
+	kr = kernel_thread_start_priority(s3_thread, NULL, 92, &thread);
 	if (kr != KERN_SUCCESS) {
 		printf("s3910: bring-up thread did not start (kr=%d)\n", kr);
 		return;

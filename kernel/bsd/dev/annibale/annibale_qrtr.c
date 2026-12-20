@@ -55,11 +55,11 @@ static LCK_GRP_DECLARE(qrtr_lock_group, "annibale-qrtr");
 static LCK_MTX_DECLARE(qrtr_lock, &qrtr_lock_group);    /* the tables below */
 static LCK_MTX_DECLARE(qrtr_calling, &qrtr_lock_group); /* held by the link's thread around a callback */
 /* The modem's own QMI clients, the TFTP and rmtfs servers, and up to 64 QMUX clients of the baseband bridge (bb=1). */
-static struct annibale_qrtr_port qrtr_ports[96];
+static struct annibale_qrtr_port qrtr_ports[256];
 static struct {
 	uint32_t service, instance, node, port;
 	bool there;
-} qrtr_servers[96];
+} qrtr_servers[128];
 #define QRTR_MAX_LOCAL_SERVERS  16
 static struct {
 	uint32_t service, instance, port;

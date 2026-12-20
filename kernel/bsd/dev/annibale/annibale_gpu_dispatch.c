@@ -9,6 +9,7 @@
 #include "../adreno8/adreno8_gpu_private.h"
 #include "../adreno8/adreno8_zap_private.h"
 #include <sys/annibale_input.h>
+#include <mach/mach_time.h>
 #ifdef KERNEL
 #include <sys/proc.h>
 #endif
@@ -29,6 +30,7 @@ adreno8_step_service(void)
 		adreno8_say("adreno8: AnnibaleGPU external BO enable was refused\n");
 		return false;
 	}
+	(void)adreno8_gpu_splash_zc_probe();
 	adreno8_hfi_irq_attach();
 	gpu_va = 0; /* The shared address space has no per-client placement or BO-count query. */
 	PE_parse_boot_argn("gpu_log", &gpu_log, sizeof(gpu_log));
@@ -51,6 +53,12 @@ annibale_gpu_ready(void)
 	return annibale_platform_is_annibale() && adreno8_bo_ready();
 }
 
+bool
+annibale_gpu_splash_zc_ready(void)
+{
+	return annibale_platform_is_annibale() && adreno8_bo_enabled() && adreno8_gpu_splash_zc_ready();
+}
+
 /* Without the health check annibale_gpu_ready() runs: safe to ask with no lock held. */
 bool
 annibale_gpu_accepting(void)
@@ -69,13 +77,20 @@ annibale_gpu_parameter(uint32_t which, uint64_t *value)
 	case 0x02: *value = 0xc00000; break;            /* GMEM_SIZE: vendor gen8_0_1 */
 	case 0x03: *value = 0x44050001; break;          /* CHIP_ID: running Android DT */
 	case 0x04: *value = adreno8_gx_hz[adreno8_gx_count - 1]; break; /* MAX_FREQ: the fastest speed of the table */
+	case 0x05: *value = mach_absolute_time(); break; /* TIMESTAMP */
 	case 0x06: *value = 0x04000000; break;          /* GMEM_BASE: GPU setup */
 	case 0x07: *value = adreno8_gpu8_preempt ? 2 : 1; break; /* PRIORITIES: RB0 and RB1 */
 	case 0x08:                                      /* PP_PGTABLE */
 	case 0x09:                                      /* FAULTS: unhealthy state is rejected above */
 	case 0x0a:                                      /* SUSPENDS: no suspend transition */
-	case 0x11: *value = 0; break;                   /* RAYTRACING: unavailable */
+	case 0x11:                                      /* RAYTRACING: unavailable */
+	case 0x15:                                      /* HAS_PRR */
+	case 0x17: *value = 0; break;                   /* AQE */
+	case 0x0e: *value = ADRENO8_BO_IOVA_START; break; /* VA_START */
+	case 0x0f: *value = ADRENO8_BO_IOVA_END - ADRENO8_BO_IOVA_START; break; /* VA_SIZE */
 	case 0x10: *value = 16; break;                  /* HIGHEST_BANK_BIT: vendor gen8_0_1 */
+	case 0x12: *value = 6; break;                   /* UBWC_SWIZZLE: levels 2 and 3 */
+	case 0x13: *value = 1; break;                   /* MACROTILE_MODE */
 	case 0x14: *value = 0x1fffffffff000ULL; break;  /* UCHE_TRAP_BASE: GPU setup */
 	default: return false;
 	}
@@ -112,6 +127,12 @@ bool
 annibale_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 {
 	return annibale_platform_is_annibale() && adreno8_bo_map(address, phys, read_only);
+}
+
+bool
+annibale_gpu_map_range(uint64_t address, uint64_t phys, uint64_t size, bool read_only)
+{
+	return annibale_platform_is_annibale() && adreno8_bo_map_range(address, phys, size, read_only);
 }
 
 bool
@@ -298,6 +319,22 @@ annibale_gpu_speed(uint32_t *mhz, uint32_t *changes)
 }
 
 void
+annibale_gpu_speed_idle(void)
+{
+	if (annibale_platform_is_annibale() && adreno8_bo_ready()) {
+		adreno8_speed_idle_tick();
+	}
+}
+
+void
+annibale_gpu_display_power(bool on)
+{
+	if (annibale_platform_is_annibale()) {
+		adreno8_display_power(on);
+	}
+}
+
+void
 annibale_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 {
 	if (!annibale_platform_is_annibale()) {
@@ -319,8 +356,10 @@ annibale_gpu_report(const char *why)
 	}
 	adreno8_say("adreno8: AnnibaleGPU %s; last timestamp %u, retired %u; SMMU fault %u\n",
 	    why, adreno8_context_last(), adreno8_context_retired(), adreno8_gpu_faulted());
-	for (unsigned i = 0; i < 30 && adreno8_hfi_poll(); i++) {
-		adreno8_sleep_us(100000);
+	if (why == NULL || strcmp(why, "self_test") != 0) {
+		for (unsigned i = 0; i < 5 && adreno8_hfi_poll(); i++) {
+			adreno8_sleep_us(50000);
+		}
 	}
 	adreno8_gpu_hang_dump();
 }
@@ -334,45 +373,90 @@ annibale_gpu_recover_abort(bool *terminal)
 	return false;
 }
 
+bool adreno8_recovering;
+static char recover_last_step[48] = "none";
+
+void
+annibale_gpu_recover_diag(char *buf, size_t len)
+{
+	if (buf == NULL || len == 0) {
+		return;
+	}
+	snprintf(buf, len, "rec_step=%s ctx_fail=%s gpu_fail=%s", recover_last_step,
+	    annibale_platform_is_annibale() ? adreno8_context_last_fail() : "n/a",
+	    annibale_platform_is_annibale() ? adreno8_gpu_last_fail() : "n/a");
+}
+
+#define REC_CHECK(step_name, cond) do { \
+	strlcpy(recover_last_step, (step_name), sizeof(recover_last_step)); \
+	if (!(cond)) { \
+		adreno8_say("adreno8: GPU recovery failed at step %s\n", (step_name)); \
+		__atomic_store_n(&adreno8_recovering, false, __ATOMIC_RELEASE); \
+		recover_busy = false; \
+		return annibale_gpu_recover_abort(&recover_terminal); \
+	} \
+} while (0)
+
 bool
 annibale_gpu_recover(void)
 {
 	static bool recover_busy, recover_terminal;
 
 	if (!annibale_platform_is_annibale()) {
+		strlcpy(recover_last_step, "not_annibale", sizeof(recover_last_step));
 		return false;
 	}
 	if (!adreno8_gpu_recover_enabled || recover_busy || recover_terminal) {
+		strlcpy(recover_last_step,
+		    !adreno8_gpu_recover_enabled ? "disabled" :
+		    (recover_busy ? "busy" : "terminal"),
+		    sizeof(recover_last_step));
 		return annibale_gpu_recover_abort(&recover_terminal);
 	}
 	recover_busy = true;
-	if (!adreno8_cx_ready() || adreno8_secure_lost() || !adreno8_zap_ready() ||
-	    (adreno8_secure_space.is_on && adreno8_space_faulted(&adreno8_secure_space)) ||
-	    (adreno8_gmu_space.is_on && adreno8_space_faulted(&adreno8_gmu_space)) ||
-	    (adreno8_gpu_space.is_on &&
-	    (!adreno8_space_clear_fault(&adreno8_gpu_space) || !adreno8_space_sync(&adreno8_gpu_space))) ||
-	    !adreno8_memory_reset_for_recovery()) {
-		recover_busy = false;
-		return annibale_gpu_recover_abort(&recover_terminal);
-	}
+	__atomic_store_n(&adreno8_recovering, true, __ATOMIC_RELEASE);
+	REC_CHECK("cx_ready", adreno8_cx_ready());
+	REC_CHECK("secure_lost", !adreno8_secure_lost());
+	REC_CHECK("zap_ready", adreno8_zap_ready());
+	REC_CHECK("sec_fault", !(adreno8_secure_space.is_on && adreno8_space_faulted(&adreno8_secure_space)));
+	REC_CHECK("gmu_fault", !(adreno8_gmu_space.is_on && adreno8_space_faulted(&adreno8_gmu_space)));
+
+	/* Halt hardware and reset software state BEFORE clearing CB0 fault / syncing TLB. */
+	strlcpy(recover_last_step, "hw_halt", sizeof(recover_last_step));
 	adreno8_hfi_reset_for_recovery();
 	adreno8_hwsched_reset_for_recovery();
 	adreno8_gpu_reset_for_recovery();
 	adreno8_context_reset_for_recovery();
 	adreno8_gmu_reset_for_recovery();
-	if (!adreno8_step_firmware() || !adreno8_step_gmu_start() || !adreno8_step_queues() ||
-	    !adreno8_step_tables() || !adreno8_hwsched_start() || !adreno8_step_gx_power() ||
-	    !adreno8_gpu_memory_verify() || !adreno8_gpu_cp_init() ||
-	    !adreno8_gpu_secure_exit() || !adreno8_gpu_scratch_test() ||
-	    !adreno8_context_rebind_for_recovery() || !adreno8_bo_reset_for_recovery()) {
-		recover_busy = false;
-		return annibale_gpu_recover_abort(&recover_terminal);
-	}
+
+	REC_CHECK("cb0_clear_fault", !adreno8_gpu_space.is_on || adreno8_space_clear_fault(&adreno8_gpu_space));
+	REC_CHECK("cb0_sync", !adreno8_gpu_space.is_on || adreno8_space_sync(&adreno8_gpu_space));
+	REC_CHECK("mem_reset", adreno8_memory_reset_for_recovery());
+
+	REC_CHECK("firmware", adreno8_step_firmware());
+	REC_CHECK("gmu_start", adreno8_step_gmu_start());
+	REC_CHECK("queues", adreno8_step_queues());
+	REC_CHECK("tables", adreno8_step_tables());
+	REC_CHECK("hwsched_start", adreno8_hwsched_start());
+	REC_CHECK("gx_power", adreno8_step_gx_power());
+	REC_CHECK("mem_verify", adreno8_gpu_memory_verify());
+	REC_CHECK("cp_init", adreno8_gpu_cp_init());
+	REC_CHECK("secure_exit", adreno8_gpu_secure_exit());
+	REC_CHECK("scratch_test", adreno8_gpu_scratch_test());
+	REC_CHECK("ctx_rebind", adreno8_context_rebind_for_recovery());
+	__atomic_store_n(&adreno8_recovering, false, __ATOMIC_RELEASE);
+	REC_CHECK("bo_reset", adreno8_bo_reset_for_recovery());
+
 	adreno8_hfi_irq_resume();
+	if (adreno8_gpu8_ifpc) {
+		adreno8_gpu_oob_release();
+	}
+	strlcpy(recover_last_step, "ok", sizeof(recover_last_step));
 	recover_busy = false;
 	adreno8_say("adreno8: GPU recovery completed; submissions resumed\n");
 	return true;
 }
+#undef REC_CHECK
 
 void
 annibale_gpu_stop(void)

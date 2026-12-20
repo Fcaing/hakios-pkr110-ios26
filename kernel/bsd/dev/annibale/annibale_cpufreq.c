@@ -37,6 +37,8 @@
 #include <os/atomic_private.h>
 #include <pexpert/pexpert.h>
 #include <sys/annibale_input.h>
+#include <sys/annibale_rpmh.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <sys/work_interval.h>
 
@@ -76,11 +78,13 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #define MAX_LEVELS              32
 #define MAX_CORES               8
 
-#define TICK_MS                 50
-#define DOWN_MS                 200
-#define BOOST_MS                400
-#define BOOST_MHZ               2100            /* (maps to 1996 MHz on domain 0, 1958 MHz on domain 1) */
-#define CEILING_MHZ             2850            /* (maps to 2745 MHz on domain 0, 2841 MHz on domain 1) */
+#define TICK_MS                 20
+#define DOWN_MS                 300
+#define BOOST_MS                800
+#define BOOST_MHZ_D0            2227            /* ~2227 MHz Gold touch boost for Stage 3.6 cold launch */
+#define BOOST_MHZ_D1            2745            /* ~2745 MHz Prime touch boost for Stage 3.6 cold launch */
+#define CEILING_MHZ_D0          3320            /* ~3321 MHz Gold ceiling (full SM8750 OPP bin) */
+#define CEILING_MHZ_D1          4090            /* ~4089 MHz Prime ceiling (full SM8750 OPP bin) */
 #define BUSY_TARGET             800             /* thousandths */
 #define REPORT_MS               30000
 
@@ -88,11 +92,11 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #define TSENS_VALID             (1u << 21)
 #define TSENS_STALE_MS          200     /* a reading older than this no longer stands in for a missing one */
 #define TSENS_SENSORS           15      /* sensors are numbered from 1 and the widest group ends at 14 */
-#define HOT_TENTHS              740
-#define RELEASE_TENTHS          690
-#define CUT_TENTHS              840
+#define HOT_TENTHS              950
+#define RELEASE_TENTHS          870
+#define CUT_TENTHS              1020
 #define HOT_FLOOR_MHZ           1500
-#define RISE_TICKS              4       /* 200 ms a level on the way back up */
+#define RISE_TICKS              5       /* 100 ms per step back up */
 #define STEP_TENTHS             50      /* a tick-to-tick move of the group maximum this large is counted */
 #define SWING_TENTHS            100     /* a sensor whose own spread over a window reaches this is counted */
 #define NO_READING              (-10000)
@@ -110,6 +114,8 @@ static const struct {
 
 static volatile uint32_t *scmi_shmem, *scmi_doorbell;
 static uint32_t scmi_token, mode;
+static uint32_t ddr_active_ib = 0x2000u, ddr_mid_ib = 0x1000u, ddr_idle_ib = 0x600u, ddr_dark_ib = 0x400u, ddr_cur_ib = 0u, ddr_idle_ticks = 0u;
+static uint32_t dark_idle_ticks = 0u;
 static vm_offset_t tsens_base[TSENS_GROUPS];
 static uint64_t touch_at;                       /* mach_absolute_time() of the last touch; 0: none yet */
 static uint64_t wi_boost_until, wi_overrun_until, wi_last_wake;
@@ -123,6 +129,117 @@ static uint64_t wi_min_boost_abs, wi_max_boost_abs, wi_overrun_abs, wi_wake_gap_
  */
 static uint64_t wi_frame_at[4][2];
 static bool governing;
+
+/* Phase 0 hard thermal safety guard (boot-arg / sysctl tunable, integer tenths of degC) */
+SYSCTL_DECL(_kern_annibale);
+
+static bool cpufreq_panel_off;
+
+static int hard_j_trip_tenths = 1000;
+static int hard_j_rel_tenths  = 880;
+static int hard_b_trip_tenths = 480;
+static int hard_b_rel_tenths  = 450;
+static int hard_cap_d0_mhz    = 1556;
+static int hard_cap_d1_mhz    = 1402;
+static int hard_clamped       = 0;
+static int hard_trips         = 0;
+static int batt_therm_en      = 1;
+static int batt_therm_lvl     = 0;
+
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_j_tenths, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &hard_j_trip_tenths, 0, "hard thermal clamp junction trip threshold (0.1 C)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_j_rel_tenths, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &hard_j_rel_tenths, 0, "hard thermal clamp junction release threshold (0.1 C)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_b_tenths, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &hard_b_trip_tenths, 0, "hard thermal clamp battery trip threshold (0.1 C)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_b_rel_tenths, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &hard_b_rel_tenths, 0, "hard thermal clamp battery release threshold (0.1 C)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_cap_d0_mhz, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &hard_cap_d0_mhz, 0, "hard thermal clamp ceiling for domain 0 (MHz)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_cap_d1_mhz, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &hard_cap_d1_mhz, 0, "hard thermal clamp ceiling for domain 1 (MHz)");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_clamped, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &hard_clamped, 0, "1 while Phase 0 hard thermal clamp is active");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_hard_trips, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &hard_trips, 0, "count of hard thermal clamp activations");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_batt_therm_en, CTLFLAG_RW | CTLFLAG_LOCKED,
+    &batt_therm_en, 0, "battery/chassis closed-loop thermal tiering enable");
+SYSCTL_INT(_kern_annibale, OID_AUTO, cpufreq_batt_therm_lvl, CTLFLAG_RD | CTLFLAG_LOCKED,
+    &batt_therm_lvl, 0, "active battery/chassis thermal tier (0..3)");
+
+extern void annibale_cpu_sched_set_panel_dark(bool dark);
+extern int annibale_prime_bias_get(void);
+extern void annibale_prime_bias_set(int mode);
+extern uint64_t annibale_prime_upmig_get(void);
+
+static int
+annibale_prime_bias_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	int val = annibale_prime_bias_get();
+	int err = sysctl_io_number(req, val, sizeof(val), &val, NULL);
+	if (err == 0 && req->newptr != NULL) {
+		annibale_prime_bias_set(val);
+	}
+	return err;
+}
+
+static int
+annibale_prime_upmig_sysctl(__unused struct sysctl_oid *oidp, __unused void *arg1, __unused int arg2,
+    struct sysctl_req *req)
+{
+	uint64_t val = annibale_prime_upmig_get();
+	return sysctl_io_number(req, val, sizeof(val), &val, NULL);
+}
+
+SYSCTL_PROC(_kern_annibale, OID_AUTO, prime_bias, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED,
+    NULL, 0, annibale_prime_bias_sysctl, "I", "Prime cluster bias mode (0=off, 1=balanced, 2=gaming)");
+SYSCTL_PROC(_kern_annibale, OID_AUTO, prime_upmig, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED,
+    NULL, 0, annibale_prime_upmig_sysctl, "Q", "Count of Perf->Prime AST_QUANTUM up-migrations");
+
+extern void annibale_backlight_set_thermal_cap(uint32_t pct);
+
+uint32_t
+annibale_cpufreq_batt_therm_level(void);
+
+uint32_t
+annibale_cpufreq_batt_therm_level(void)
+{
+	return (uint32_t)os_atomic_load(&batt_therm_lvl, relaxed);
+}
+
+static int
+batt_therm_update(int batt_t, bool batt_valid)
+{
+	if (!os_atomic_load(&batt_therm_en, relaxed) || !batt_valid) {
+		os_atomic_store(&batt_therm_lvl, 0, relaxed);
+		return 0;
+	}
+	int prev = os_atomic_load(&batt_therm_lvl, relaxed);
+	int lvl = prev;
+
+	if (lvl < 3 && batt_t >= 460) {
+		lvl = 3;
+	} else if (lvl < 2 && batt_t >= 440) {
+		lvl = 2;
+	} else if (lvl < 1 && batt_t >= 410) {
+		lvl = 1;
+	} else if (lvl == 3 && batt_t <= 445) {
+		lvl = 2;
+	} else if (lvl == 2 && batt_t <= 425) {
+		lvl = 1;
+	} else if (lvl == 1 && batt_t <= 395) {
+		lvl = 0;
+	}
+	if (lvl != prev) {
+		int ba = batt_t < 0 ? -batt_t : batt_t;
+
+		os_atomic_store(&batt_therm_lvl, lvl, relaxed);
+		printf("cpufreq: batt thermal level %d -> %d (batt=%s%d.%d C)\n",
+		    prev, lvl, batt_t < 0 ? "-" : "", ba / 10, ba % 10);
+	}
+	return lvl;
+}
 
 /* domain N is cluster N, whose sensors are tsens_groups[N]; levels slowest first */
 static struct {
@@ -261,6 +378,23 @@ scmi_call(uint32_t message, const uint32_t *in, uint32_t in_words, uint32_t *out
  */
 static bool tsens_hottest(unsigned group, int32_t *tenths, int32_t *per, uint32_t *own);
 
+static void
+cpufreq_ddr_vote(uint32_t ib)
+{
+	if (ib == 0u || ib == ddr_cur_ib) {
+		return;
+	}
+	bool mc = annibale_rpmh_bcm_request(ANNIBALE_RPMH_CLIENT_CPUFREQ, "MC0", ib, ib, false);
+	bool sh = annibale_rpmh_bcm_request(ANNIBALE_RPMH_CLIENT_CPUFREQ, "SH0", ib, ib, false);
+	if (mc || sh) {
+		if (ddr_cur_ib == 0u) {
+			tell("cpufreq: DDR bandwidth MC0=%s SH0=%s (vote %#x, idle %#x)\n",
+			    mc ? "voted" : "no", sh ? "voted" : "no", ib, ddr_idle_ib);
+		}
+		ddr_cur_ib = ib;
+	}
+}
+
 /* For adreno8_speed_tick(): the last touch, which boosts the GPU as it boosts the processors. */
 uint64_t
 annibale_cpufreq_touched(void)
@@ -348,7 +482,7 @@ temperatures(char *line, size_t size)
 static void
 perf_describe(uint32_t d, uint32_t version)
 {
-	uint32_t out[SHMEM_WORDS], words, attributes, ceiling, level = 0, cap = CEILING_MHZ;
+	uint32_t out[SHMEM_WORDS], words, attributes, ceiling, level = 0, cap = (d == 0) ? CEILING_MHZ_D0 : CEILING_MHZ_D1;
 	uint32_t entry = version >= 0x40000 ? 5 : 3;    /* words a level takes (4.0 adds a frequency and an index) */
 	char name[17] = { 0 }, list[200];
 	__typeof__(perf_domain[0]) *pd = &perf_domain[d];
@@ -417,8 +551,9 @@ perf_describe(uint32_t d, uint32_t version)
 		pd->boot = pd->key[i] == level ? i : pd->boot;
 		pd->ceiling = ceiling == 0 || pd->khz[i] <= ceiling ? i : pd->ceiling;
 	}
+	uint32_t boost_mhz = (d == 0) ? BOOST_MHZ_D0 : BOOST_MHZ_D1;
 	for (uint32_t i = 0; i <= pd->ceiling && i < pd->count; i++) {
-		pd->boost = pd->khz[i] <= BOOST_MHZ * 1000 ? i : pd->boost;
+		pd->boost = pd->khz[i] <= boost_mhz * 1000 ? i : pd->boost;
 	}
 	pd->hot_floor = pd->ceiling;
 	for (uint32_t i = 0; i <= pd->ceiling && i < pd->count; i++) {
@@ -474,35 +609,97 @@ perf_go(uint32_t d, uint32_t i, uint64_t now, uint64_t *then, uint32_t boosts)
 	    boosts & 1, (boosts >> 1) & 1, (boosts >> 2) & 1);
 }
 
+static uint32_t
+perf_level_cap_for_mhz(uint32_t d, int cap_mhz)
+{
+	__typeof__(perf_domain[0]) *pd = &perf_domain[d];
+	uint32_t cap_khz = cap_mhz > 0 ? (uint32_t)cap_mhz * 1000u : 0u;
+	uint32_t best = 0;
+
+	for (uint32_t i = 0; i <= pd->ceiling && i < pd->count; i++) {
+		if (pd->khz[i] <= cap_khz) {
+			best = i;
+		}
+	}
+	return best;
+}
+
+static uint32_t
+batt_therm_cap_idx(uint32_t d, int btlvl)
+{
+	if (btlvl >= 3) {
+		return perf_level_cap_for_mhz(d, d == 0u ? 1556 : 1690);
+	}
+	if (btlvl == 2) {
+		return perf_level_cap_for_mhz(d, d == 0u ? 1997 : 2439);
+	}
+	if (btlvl == 1) {
+		return perf_level_cap_for_mhz(d, d == 0u ? 2400 : 3284);
+	}
+	return perf_domain[d].ceiling;
+}
+
 /* The level the governor wants for domain d, given its busiest core's thousandths busy. */
 static uint32_t
-perf_want(uint32_t d, uint32_t busy, uint64_t now, uint64_t boost_abs, bool valid, int32_t t,
+perf_want(uint32_t d, uint32_t busy, uint32_t busy_sum, uint64_t now, uint64_t boost_abs, bool valid, int32_t t,
     bool wi_boost, bool overrun_boost)
 {
 	__typeof__(perf_domain[0]) *pd = &perf_domain[d];
-	uint32_t want = 0, khz = (uint32_t)((uint64_t)pd->khz[pd->now] * busy / BUSY_TARGET);
+	uint32_t want = 0;
+	uint32_t extra = busy_sum > busy ? (busy_sum - busy) / 6u : 0u;
+	uint32_t eff_busy = MIN(1000u, busy + extra);
+	uint32_t cur_khz = pd->khz[pd->now];
+	uint64_t want_khz = (uint64_t)cur_khz * (uint64_t)eff_busy * 125ull / 100000ull;
+	if (eff_busy >= 880u) {
+		uint64_t doubled = 2ull * (uint64_t)cur_khz;
+		if (doubled > want_khz) {
+			want_khz = doubled;
+		}
+	}
+	if (d == 0u) {
+		if (eff_busy >= 880u && want_khz < 1785600ull) {
+			want_khz = 1785600ull;
+		} else if (eff_busy >= 650u && cur_khz < 1152000u && want_khz < 1152000ull) {
+			want_khz = 1152000ull;
+		}
+		if (busy_sum >= 2400u && want_khz < 1152000ull) {
+			want_khz = 1152000ull;
+		}
+	} else {
+		if ((eff_busy >= 800u || busy_sum >= 1400u) && want_khz < 2246400ull) {
+			want_khz = 2246400ull;
+		} else if ((eff_busy >= 500u || busy_sum >= 900u) && want_khz < 1689600ull) {
+			want_khz = 1689600ull;
+		}
+	}
+	uint32_t khz = want_khz > 0xffffffffull ? 0xffffffffu : (uint32_t)want_khz;
 	uint64_t touched = os_atomic_load(&touch_at, relaxed);
+	const int32_t dom_hot = (d == 0u) ? 880 : 900;
+	const int32_t dom_steep = (d == 0u) ? 960 : 960;
+	const int32_t dom_rel = (d == 0u) ? 820 : 840;
+	const int32_t dom_cut = (d == 0u) ? 980 : 1000;
 	bool was_hot = pd->hot;
 
-	pd->hot = !valid || t >= HOT_TENTHS;
+	pd->hot = !valid || t >= dom_hot;
 	pd->hot_entries += pd->hot && !was_hot;
 	pd->hot_by_temp += pd->hot && !was_hot && valid;
 	pd->hot_by_no_reading += pd->hot && !was_hot && !valid;
 	/*
-	 * Until 12377-cmd33 a hot tick sent the domain to its slowest level until every sensor was under
-	 * 60 C. On kernel-12377-cmd32-bo3 cluster 1 read 70 C on 2 ticks in 30 s and then spent 63-75%
-	 * of the window at 1017 MHz cooling that far; page swipes ran at 23 frames a second in those
-	 * stretches and at 54 outside them.
+	 * Wave 52 per-domain thermal isolation: d0 (Perf) and d1 (Prime) manage independent step
+	 * thresholds so localized Prime spikes do not starve cool Perf cores.
 	 */
-	if (!valid || t >= CUT_TENTHS) {
-		pd->limit = 0;
+	if (!valid || t >= dom_cut) {
+		pd->limit = pd->hot_floor;
 		pd->cool_ticks = 0;
-	} else if (t >= HOT_TENTHS) {
+	} else if (d == 1u && t >= dom_steep) {
+		pd->limit = pd->limit > pd->hot_floor + 1u ? pd->limit - 2u : pd->hot_floor;
+		pd->cool_ticks = 0;
+	} else if (t >= dom_hot) {
 		if (pd->limit > pd->hot_floor) {
 			pd->limit--;
 		}
 		pd->cool_ticks = 0;
-	} else if (t < RELEASE_TENTHS && pd->limit < pd->ceiling && ++pd->cool_ticks >= RISE_TICKS) {
+	} else if (t < dom_rel && pd->limit < pd->ceiling && ++pd->cool_ticks >= RISE_TICKS) {
 		pd->limit++;
 		pd->cool_ticks = 0;
 	}
@@ -512,10 +709,11 @@ perf_want(uint32_t d, uint32_t busy, uint64_t now, uint64_t boost_abs, bool vali
 	while (want < pd->ceiling && pd->khz[want] < khz) {
 		want++;
 	}
-	if (((touched != 0 && now - touched < boost_abs) || wi_boost) && want < pd->boost) {
+	bool panel_off = __atomic_load_n(&cpufreq_panel_off, __ATOMIC_ACQUIRE);
+	if (!panel_off && ((touched != 0 && now - touched < boost_abs) || wi_boost) && want < pd->boost) {
 		want = pd->boost;
 	}
-	if (overrun_boost && want < pd->ceiling) {
+	if (!panel_off && overrun_boost && want < pd->ceiling) {
 		want = pd->ceiling;
 	}
 	return MIN(want, pd->limit);
@@ -669,9 +867,14 @@ report(uint64_t span)
 			pd->smin[s] = pd->smax[s] = NO_READING;
 		}
 	}
+	int bt = annibale_battery_temperature_tenths();
+	int bt_abs = bt < 0 ? -bt : bt;
 	at = snprintf(line, sizeof(line), "cpufreq: ");
 	temperatures(line + at, sizeof(line) - at);
-	printf("%s\n", line);
+	printf("%s, ddr=%#x, hard_clamp=%d trips=%d btlvl=%d batt=%s%d.%d C\n",
+	    line, ddr_cur_ib, os_atomic_load(&hard_clamped, relaxed),
+	    os_atomic_load(&hard_trips, relaxed), os_atomic_load(&batt_therm_lvl, relaxed),
+	    bt < 0 ? "-" : "", bt_abs / 10, bt_abs % 10);
 }
 
 static void
@@ -680,6 +883,7 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 	const ml_topology_info_t *topology = ml_get_topology_info();
 	uint64_t idle_before[MAX_CORES] = { 0 }, then = mach_absolute_time(), level_since[PERF_DOMAINS], boost_abs, down_abs;
 	uint64_t report_ns = 0;
+	uint32_t last_bl_cap = 100;
 
 	nanoseconds_to_absolutetime(BOOST_MS * NSEC_PER_MSEC, &boost_abs);
 	nanoseconds_to_absolutetime(DOWN_MS * NSEC_PER_MSEC, &down_abs);
@@ -697,11 +901,18 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 	}
 	for (;;) {
 		uint32_t busy[PERF_DOMAINS] = { 0 };
+		uint32_t busy_sum[PERF_DOMAINS] = { 0 };
 		uint64_t now, span, ns;
 
-		assert_wait_timeout((event_t)&touch_at, THREAD_UNINT, TICK_MS, NSEC_PER_MSEC);
+		uint32_t sleep_ms = TICK_MS;
+		if (__atomic_load_n(&cpufreq_panel_off, __ATOMIC_ACQUIRE) && dark_idle_ticks >= 10u) {
+			sleep_ms = 200u;
+		}
+		assert_wait_timeout((event_t)&touch_at, THREAD_UNINT, sleep_ms, NSEC_PER_MSEC);
 		thread_block(THREAD_CONTINUE_NULL);
+		extern void AnnibaleGPUIdleSpeed(void);
 		annibale_freeze_check(annibale_touch_last());
+		AnnibaleGPUIdleSpeed();
 		now = mach_absolute_time();
 		span = now - then;
 		if (span == 0) {
@@ -716,32 +927,114 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 			}
 			idle_span = MIN(idle - idle_before[i], span);
 			idle_before[i] = idle;
-			busy[d] = MAX(busy[d], (uint32_t)((span - idle_span) * 1000 / span));
+			uint32_t cb = (uint32_t)((span - idle_span) * 1000 / span);
+			busy[d] = MAX(busy[d], cb);
+			busy_sum[d] += cb;
+		}
+		bool panel_off = __atomic_load_n(&cpufreq_panel_off, __ATOMIC_ACQUIRE);
+		if (panel_off && busy[0] < 500u && busy[1] < 250u) {
+			if (dark_idle_ticks < 1000u) {
+				dark_idle_ticks++;
+			}
+		} else {
+			dark_idle_ticks = 0u;
 		}
 		uint32_t ui_q = os_atomic_xchg(&ui_quantum_expiries, 0, relaxed);
-		bool wi_boost = now < os_atomic_load(&wi_boost_until, relaxed);
-		bool overrun_boost = now < os_atomic_load(&wi_overrun_until, relaxed) || ui_q >= 2;
+		bool wi_boost = !panel_off && now < os_atomic_load(&wi_boost_until, relaxed);
+		bool overrun_boost = !panel_off && (now < os_atomic_load(&wi_overrun_until, relaxed) || ui_q >= 2);
 		uint64_t touched = os_atomic_load(&touch_at, relaxed);
-		uint32_t boosts = (touched != 0 && now - touched < boost_abs ? 1 : 0) |
+		uint32_t boosts = (!panel_off && touched != 0 && now - touched < boost_abs ? 1 : 0) |
 		    (wi_boost ? 2 : 0) | (overrun_boost ? 4 : 0);
+		int32_t dom_t[PERF_DOMAINS] = { 0 };
+		int32_t dom_per[PERF_DOMAINS][TSENS_SENSORS];
+		uint32_t dom_mask[PERF_DOMAINS] = { 0 };
+		bool dom_valid[PERF_DOMAINS] = { false };
+		int32_t max_j_tenths = NO_READING;
+		bool any_j_valid = false;
+
+		for (uint32_t g = 0; g < TSENS_GROUPS; g++) {
+			int32_t gt = 0;
+			bool gv = (g < PERF_DOMAINS) ?
+			    tsens_hottest(g, &gt, dom_per[g], &dom_mask[g]) :
+			    tsens_hottest(g, &gt, NULL, NULL);
+			if (g < PERF_DOMAINS) {
+				dom_valid[g] = gv;
+				dom_t[g] = gt;
+			}
+			if (gv && (!any_j_valid || gt > max_j_tenths)) {
+				max_j_tenths = gt;
+				any_j_valid = true;
+			}
+		}
+		int batt_t = annibale_battery_temperature_tenths();
+		bool batt_valid = (batt_t > -400 && batt_t < 1000);
+		int btlvl = batt_therm_update(batt_t, batt_valid);
+		int j_trip = os_atomic_load(&hard_j_trip_tenths, relaxed);
+		int j_rel  = os_atomic_load(&hard_j_rel_tenths, relaxed);
+		int b_trip = os_atomic_load(&hard_b_trip_tenths, relaxed);
+		int b_rel  = os_atomic_load(&hard_b_rel_tenths, relaxed);
+		int clamped_now = os_atomic_load(&hard_clamped, relaxed);
+		bool trip_now = (any_j_valid && max_j_tenths > j_trip) || (batt_valid && batt_t > b_trip);
+		bool can_release = (!any_j_valid || max_j_tenths < j_rel) && (!batt_valid || batt_t < b_rel);
+
+		if (!clamped_now && trip_now) {
+			os_atomic_store(&hard_clamped, 1, relaxed);
+			os_atomic_inc(&hard_trips, relaxed);
+			clamped_now = 1;
+			int ba = batt_t < 0 ? -batt_t : batt_t;
+			printf("cpufreq: HARD CLAMP ON (j=%d.%d C batt=%s%d.%d C) -> d0<=%d d1<=%d MHz\n",
+			    any_j_valid ? max_j_tenths / 10 : -99,
+			    any_j_valid ? (max_j_tenths < 0 ? -max_j_tenths : max_j_tenths) % 10 : 0,
+			    batt_valid && batt_t < 0 ? "-" : "",
+			    batt_valid ? ba / 10 : -99,
+			    batt_valid ? ba % 10 : 0,
+			    os_atomic_load(&hard_cap_d0_mhz, relaxed),
+			    os_atomic_load(&hard_cap_d1_mhz, relaxed));
+		} else if (clamped_now && can_release) {
+			os_atomic_store(&hard_clamped, 0, relaxed);
+			clamped_now = 0;
+			int ba = batt_t < 0 ? -batt_t : batt_t;
+			printf("cpufreq: HARD CLAMP OFF (j=%d.%d C batt=%s%d.%d C)\n",
+			    any_j_valid ? max_j_tenths / 10 : -99,
+			    any_j_valid ? (max_j_tenths < 0 ? -max_j_tenths : max_j_tenths) % 10 : 0,
+			    batt_valid && batt_t < 0 ? "-" : "",
+			    batt_valid ? ba / 10 : -99,
+			    batt_valid ? ba % 10 : 0);
+		}
+
+		uint32_t want_bl_cap = 100u;
+		if (clamped_now != 0 || btlvl >= 3) {
+			want_bl_cap = 60u;
+		} else if (btlvl == 2) {
+			want_bl_cap = 75u;
+		} else if (btlvl == 1) {
+			want_bl_cap = 90u;
+		}
+		if (want_bl_cap != last_bl_cap) {
+			last_bl_cap = want_bl_cap;
+			annibale_backlight_set_thermal_cap(want_bl_cap);
+			printf("cpufreq: thermal backlight cap -> %u%%\n", want_bl_cap);
+		}
+
 		for (uint32_t d = 0; d < PERF_DOMAINS; d++) {
 			__typeof__(perf_domain[0]) *pd = &perf_domain[d];
-			int32_t t = 0, per[TSENS_SENSORS];
-			uint32_t mask = 0;
-			bool valid = tsens_hottest(d, &t, per, &mask), hot_tick;
-			uint32_t want;
+			int32_t t = dom_t[d];
+			uint32_t mask = dom_mask[d];
+			bool valid = dom_valid[d], hot_tick;
+			uint32_t want, cap_idx, eff_limit;
 
 			if (!pd->ours || !pd->known) {
 				continue;
 			}
-			hot_tick = valid && t >= HOT_TENTHS;
+			hot_tick = valid && t >= (d == 0u ? 880 : 900);
 			for (uint32_t s = tsens_groups[d].first; s <= tsens_groups[d].last; s++) {
-				if (per[s] == NO_READING) {
+				int32_t ps = dom_per[d][s];
+				if (ps == NO_READING) {
 					continue;
 				}
-				pd->smin[s] = pd->smin[s] == NO_READING ? per[s] : MIN(pd->smin[s], per[s]);
-				pd->smax[s] = pd->smax[s] == NO_READING ? per[s] : MAX(pd->smax[s], per[s]);
-				if (hot_tick && per[s] == t) {
+				pd->smin[s] = pd->smin[s] == NO_READING ? ps : MIN(pd->smin[s], ps);
+				pd->smax[s] = pd->smax[s] == NO_READING ? ps : MAX(pd->smax[s], ps);
+				if (hot_tick && ps == t) {
 					pd->hot_sensors |= 1u << s;
 				}
 			}
@@ -767,8 +1060,20 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 				level_since[d] = now;
 				continue;
 			}
-			want = perf_want(d, busy[d], now, boost_abs, valid, t, wi_boost, overrun_boost);
-			if (want > pd->now || pd->limit < pd->now) {
+			want = perf_want(d, busy[d], busy_sum[d], now, boost_abs, valid, t, wi_boost, overrun_boost);
+			cap_idx = clamped_now ? perf_level_cap_for_mhz(d,
+			    d == 0 ? os_atomic_load(&hard_cap_d0_mhz, relaxed) : os_atomic_load(&hard_cap_d1_mhz, relaxed)) :
+			    pd->ceiling;
+			uint32_t bt_cap_idx = batt_therm_cap_idx(d, btlvl);
+			eff_limit = MIN(pd->limit, MIN(cap_idx, bt_cap_idx));
+			if (panel_off) {
+				uint32_t dark_cap = perf_level_cap_for_mhz(d, d == 0 ? 960 : 1018);
+				eff_limit = MIN(eff_limit, dark_cap);
+			}
+			if (want > eff_limit) {
+				want = eff_limit;
+			}
+			if (want > pd->now || eff_limit < pd->now) {
 				pd->low_since = 0;
 				perf_go(d, want, now, &level_since[d], boosts);
 			} else if (want < pd->now) {
@@ -778,6 +1083,24 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 			} else {
 				pd->low_since = 0;
 				perf_go(d, want, now, &level_since[d], boosts);
+			}
+		}
+		if (governing) {
+			if (panel_off) {
+				if (busy[0] >= 650u || busy[1] >= 400u) {
+					ddr_idle_ticks = 0;
+					cpufreq_ddr_vote(ddr_mid_ib);
+				} else if (++ddr_idle_ticks >= 5u) {
+					cpufreq_ddr_vote(ddr_dark_ib);
+				}
+			} else if (boosts != 0u || busy[0] >= 650u || busy[1] >= 550u) {
+				ddr_idle_ticks = 0;
+				cpufreq_ddr_vote(ddr_active_ib);
+			} else if (busy[0] >= 250u || busy[1] >= 250u) {
+				ddr_idle_ticks = 0;
+				cpufreq_ddr_vote(ddr_mid_ib);
+			} else if (++ddr_idle_ticks >= 10u) {
+				cpufreq_ddr_vote(ddr_idle_ib);
 			}
 		}
 		absolutetime_to_nanoseconds(span, &ns);
@@ -806,14 +1129,20 @@ perfctl_maybe_wake(uint64_t now, bool need_ceiling)
 	bool under = false;
 	uint64_t last;
 
-	if (!governing) {
+	if (!governing || __atomic_load_n(&cpufreq_panel_off, __ATOMIC_ACQUIRE)) {
 		return;
 	}
+	int btlvl = os_atomic_load(&batt_therm_lvl, relaxed);
 	for (uint32_t d = 0; d < PERF_DOMAINS; d++) {
 		uint32_t target = need_ceiling ? perf_domain[d].ceiling : perf_domain[d].boost;
+		uint32_t cap_idx = os_atomic_load(&hard_clamped, relaxed) ?
+		    perf_level_cap_for_mhz(d, d == 0 ? os_atomic_load(&hard_cap_d0_mhz, relaxed) :
+		    os_atomic_load(&hard_cap_d1_mhz, relaxed)) : perf_domain[d].ceiling;
+		uint32_t bt_cap_idx = batt_therm_cap_idx(d, btlvl);
+		uint32_t eff_lim = MIN(perf_domain[d].limit, MIN(cap_idx, bt_cap_idx));
 
 		if (perf_domain[d].ours && perf_domain[d].known &&
-		    perf_domain[d].now < MIN(target, perf_domain[d].limit)) {
+		    perf_domain[d].now < MIN(target, eff_lim)) {
 			under = true;
 			break;
 		}
@@ -949,6 +1278,19 @@ static struct sched_perfcontrol_callbacks annibale_perfctl_cbs = {
 
 /* A touch (annibale_input.c's touch_post()): the governor raises the level now rather than at its next tick. */
 void
+annibale_cpufreq_display_power(bool on)
+{
+	extern void AnnibaleGPUDisplayPower(bool on);
+
+	__atomic_store_n(&cpufreq_panel_off, !on, __ATOMIC_RELEASE);
+	annibale_cpu_sched_set_panel_dark(!on);
+	AnnibaleGPUDisplayPower(on);
+	if (governing) {
+		thread_wakeup((event_t)&touch_at);
+	}
+}
+
+void
 annibale_cpufreq_touch(void)
 {
 	uint64_t now = mach_absolute_time(), last = os_atomic_xchg(&touch_at, now, relaxed), boost_abs;
@@ -1005,8 +1347,27 @@ annibale_cpufreq_init(void)
 	nanoseconds_to_absolutetime(32ULL * NSEC_PER_MSEC, &wi_overrun_abs);
 	nanoseconds_to_absolutetime(8ULL * NSEC_PER_MSEC, &wi_wake_gap_abs);
 	nanoseconds_to_absolutetime(50ULL * NSEC_PER_MSEC, &wi_run_gap_abs);
+	PE_parse_boot_argn("ddr_ib", &ddr_active_ib, sizeof(ddr_active_ib));
+	PE_parse_boot_argn("ddr_mid", &ddr_mid_ib, sizeof(ddr_mid_ib));
+	PE_parse_boot_argn("ddr_idle", &ddr_idle_ib, sizeof(ddr_idle_ib));
+	PE_parse_boot_argn("ddr_dark", &ddr_dark_ib, sizeof(ddr_dark_ib));
+	PE_parse_boot_argn("cpufreq_batt_therm_en", &batt_therm_en, sizeof(batt_therm_en));
+	PE_parse_boot_argn("cpufreq_hard_j_tenths", &hard_j_trip_tenths, sizeof(hard_j_trip_tenths));
+	PE_parse_boot_argn("cpufreq_hard_j_rel_tenths", &hard_j_rel_tenths, sizeof(hard_j_rel_tenths));
+	PE_parse_boot_argn("cpufreq_hard_b_tenths", &hard_b_trip_tenths, sizeof(hard_b_trip_tenths));
+	PE_parse_boot_argn("cpufreq_hard_b_rel_tenths", &hard_b_rel_tenths, sizeof(hard_b_rel_tenths));
+	PE_parse_boot_argn("cpufreq_hard_cap_d0", &hard_cap_d0_mhz, sizeof(hard_cap_d0_mhz));
+	PE_parse_boot_argn("cpufreq_hard_cap_d1", &hard_cap_d1_mhz, sizeof(hard_cap_d1_mhz));
+	tell("cpufreq: hard guard j>%d.%d->%d.%d C batt>%d.%d->%d.%d C cap=%d/%d MHz\n",
+	    hard_j_trip_tenths / 10, hard_j_trip_tenths % 10,
+	    hard_j_rel_tenths / 10, hard_j_rel_tenths % 10,
+	    hard_b_trip_tenths / 10, hard_b_trip_tenths % 10,
+	    hard_b_rel_tenths / 10, hard_b_rel_tenths % 10,
+	    hard_cap_d0_mhz, hard_cap_d1_mhz);
 	governing = mode == 1 || mode == 3;
 	if (governing) {
+		cpufreq_ddr_vote(ddr_active_ib);
+		os_atomic_store(&touch_at, mach_absolute_time(), relaxed);
 		sched_perfcontrol_register_callbacks(&annibale_perfctl_cbs, 0);
 	}
 	if (kernel_thread_start(governor_thread, NULL, &thread) == KERN_SUCCESS) {

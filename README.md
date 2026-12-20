@@ -1,6 +1,6 @@
 # hakios-pkr110-ios26
 
-OnePlus Ace 5 Pro (**PKR110**, Qualcomm **SM8750** / Snapdragon 8 Elite) 移植运行 **iOS 26.6.2 (23G90)** 的内核驱动、驻留引导器（`xnuloader`）、用户态兼容层、编译脚本与一键安装工具源码仓库（进展至 `run33`）。
+OnePlus Ace 5 Pro (**PKR110**, Qualcomm **SM8750** / Snapdragon 8 Elite) 移植运行 **iOS 26.6.2 (23G90)** 的内核驱动、驻留引导器（`xnuloader`）、用户态兼容层、编译脚本与一键安装工具源码仓库（进展至 `Stage 55`）。
 
 > 本仓库仅包含开源代码、内核驱动、补丁、构建脚本与文档；不包含 Apple 专有系统镜像、IPSW、固件二进制或私钥/设备序列号等敏感信息。
 
@@ -20,15 +20,16 @@ OnePlus Ace 5 Pro (**PKR110**, Qualcomm **SM8750** / Snapdragon 8 Elite) 移植�
   - `etc/` (`inject.conf`、`rc`、`rc.jobs`)
 - `xnuloader/` — UEFI / Android Fastboot 驻留引导器与 `mkpayload.py` 打包工具
 - `scripts/` — WSL 内核编译/打包与相机固件解析脚本 (`scripts/wsl/`)、Windows 一键引导 (`boot-ios26.ps1`) 与一键装 IPA 脚本 (`install-ipa.ps1`)
-- `docs/` — 完整移植日志与各阶段调试报告（最新至 [15-Run32-33进展汇总-充电-传感器-前摄IMX471与视频排查.md](docs/15-Run32-33进展汇总-充电-传感器-前摄IMX471与视频排查.md)）
+- `docs/` — 完整移植日志与各阶段调试报告（最新至 [16-Stage45-55-WiFi7-QCC2072-5GHz-40-80-160MHz完整修复.md](docs/16-Stage45-55-WiFi7-QCC2072-5GHz-40-80-160MHz完整修复.md)）
 
-## 当前实测进展（Run31b–Run33）
+## 当前实测进展（Run31b–Stage 55）
 
 - **可用功能**：
-  - 120 Hz 显示与 DPU 缩放（无撕裂）、Goodix 触控、双扬声器外放、WCD9395 麦克风录音、2.4 GHz Wi-Fi、蓝牙 BLE 扫描（`bluetoothd` / `bluetool` 就绪）、Iris VPU (`H.264/HEVC`) 硬解、Adreno 830 GPU + BO 复用池优化、TrollStore IPA 安装/卸载、优化后的 CPU/GPU 温控。
+  - 120 Hz 显示与 DPU 缩放（无撕裂）、Goodix 触控、双扬声器外放、WCD9395 麦克风录音、**Wi-Fi 7 (QCC2072) 2.4 GHz + 5 GHz（20/40/80/160 MHz 零 RDDM，TX 峰值 `824.4 Mbps`）**、蓝牙 BLE 扫描（`bluetoothd` / `bluetool` 就绪）、Iris VPU (`H.264/HEVC`) 硬解、Adreno 830 GPU + BO 复用池优化、TrollStore IPA 安装/卸载、优化后的 CPU/GPU 温控。
   - **充电显示与电源遥测（Run31b–Run32）**：iOS 系统正常显示充电图标与 `AC Power`（14W / `4740 mV` / `3000 mA`），`qcom_battmgr` 24B 遥测实时可读（`VBUS`/`ICL`/`CHGR`）。注：一加原厂 100W SuperVOOC 为双电芯加密握手协议，出于电池与温控安全暂不强写快充寄存器。
   - **环境光自动亮度 & 加速度计（Run31b–Run33）**：ADSP SSC `ambient_light_rear`、`accel` (BMI26x 25 Hz)、`proximity` 在 `fastrpc` 分发后自动发现并接入 `input26-service`（ALS 已打开）；`accel26-service` 随 `rc.jobs` 自启并接入 `backboardd`。
   - **前置摄像头 Sony IMX471（Run32–Run33）**：已通过 `SE9 I2C (0x10)` 匹配 `chip_id=0x0471`，`camera_test native`（`2304x1728` RAW10 零错误采集）与 `camera_test stream 2` 连续流均实测通过，AVFoundation 已识别前摄 **52 种格式**。
+  - **Wi-Fi 7 40/80/160 MHz 完整修复（Stage 45–55）**：定位并修复 `sink:etb_np` 关闭 `0xe1001000` (`WCSS_DBG`) 导致频宽切换 `cause=101` RDDM 的根因，改为内置默认 `etb_lp` 并补全 `VHT160`/`HE160` 协商；实测 20/40/80/160 MHz 全频宽零 RDDM、`boot_b` 冷启动 160 MHz TX 峰值 **`822.97 Mbps`**（RAM-boot **`824.40 Mbps`**），`hw.memsize=10.355 GiB`（`alloc 7500 MiB` 通过）。详见 [16-Stage45-55-WiFi7-QCC2072-5GHz-40-80-160MHz完整修复.md](docs/16-Stage45-55-WiFi7-QCC2072-5GHz-40-80-160MHz完整修复.md)。
   - **Safari HTML5 视频（Run33）**：单路标准 `<video>`（H.264 + AAC，含静音自动播与点击非静音播）在 Safari 下已实测全程流畅播放至结束。
 - **待继续完善**：
   - 后置主摄 `IMX906`（CSIPHY5 3-trio C-PHY）待带起（原生《相机》默认打开后摄会因 0 formats 退出）；

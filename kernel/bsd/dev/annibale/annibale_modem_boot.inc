@@ -168,12 +168,14 @@ smem_find_item_in_partition(uint16_t host_a, uint16_t host_b, uint32_t item_id, 
 }
 
 extern int64_t annibale_tz_pas_shutdown(uint32_t pas_id, uint64_t *res1_out);
+extern bool annibale_ipa_is_fw_booted(void);
 
 static volatile bool mpss_pas_dtb_authed, mpss_pas_fw_authed, mpss_stopping;
 /* Lifecycle (annibale_modem_ssr.inc): running from READY until a crash is handled; crashed when err-fatal rose;
  * offline when the crash handler left MPSS stopped; ssr_ack mirrors the remote's last RESTART_DONE. */
 static volatile bool mpss_running, mpss_crashed, mpss_offline;
 static bool mpss_smp2p_ssr_ack;
+static uint32_t mpss_smp2p_ipa_in_last;
 
 static uint32_t
 smem_find_mpss_item(uint32_t item_id, uint32_t *size_out)
@@ -182,17 +184,101 @@ smem_find_mpss_item(uint32_t item_id, uint32_t *size_out)
 	return smem_find_item_in_partition(SMEM_HOST_APPS, SMEM_HOST_MPSS, item_id, size_out);
 }
 
+static void
+smem_dump_toc_and_mpss(void)
+{
+	if (smem_base == NULL) {
+		printf("annibale-modem: smemdump skipped (smem_base=NULL)\n");
+		return;
+	}
+	uint32_t toc_off = smem_find_toc_offset();
+	uint32_t count = (toc_off < SM8750_SMEM_SIZE && toc_off + 32u <= SM8750_SMEM_SIZE) ? smem_rd(toc_off + 8u) : 0u;
+	printf("annibale-modem: SMEM_TOC off=%#x count=%u\n", toc_off, count);
+	for (uint32_t i = 0; i < count && i < 64u; i++) {
+		uint32_t e = toc_off + 32u + i * 48u;
+		if (e + 48u > SM8750_SMEM_SIZE) break;
+		uint32_t off = smem_rd(e + 0u), sz = smem_rd(e + 4u);
+		uint32_t hosts = smem_rd(e + 12u), cl = smem_rd(e + 16u);
+		uint16_t h0 = (uint16_t)(hosts & 0xffffu), h1 = (uint16_t)(hosts >> 16);
+		uint32_t ue = 0, cs = 0;
+		bool apps_owned = (h0 == SMEM_HOST_APPS || h1 == SMEM_HOST_APPS || (h0 == SMEM_HOST_GLOBAL && h1 == SMEM_HOST_GLOBAL));
+		if (apps_owned && off != 0 && sz >= 64u && (uint64_t)off + sz <= SM8750_SMEM_SIZE && smem_rd(off) == 0x54525024u) {
+			ue = smem_rd(off + 12u);
+			cs = smem_rd(off + 16u);
+		}
+		if (sz != 0) {
+			printf("annibale-modem: SMEM_PART[%u] hosts=(%u,%u) off=%#x sz=%#x cl=%u ue=%#x cs=%#x\n",
+			    i, h0, h1, off, sz, cl, ue, cs);
+		}
+	}
+	uint16_t dump_pairs[2][2] = { { SMEM_HOST_APPS, SMEM_HOST_MPSS }, { SMEM_HOST_GLOBAL, SMEM_HOST_GLOBAL } };
+	for (unsigned pi = 0; pi < 2u; pi++) {
+		uint32_t psz = 0, cl = 0;
+		uint32_t part = smem_find_partition(dump_pairs[pi][0], dump_pairs[pi][1], &psz, &cl);
+		if (part == 0) continue;
+		uint32_t ue = smem_rd(part + 12u), cs = smem_rd(part + 16u);
+		for (uint32_t at = 32u; at + 16u <= ue && ue <= psz; ) {
+			uint32_t hdr = smem_rd(part + at), sz = smem_rd(part + at + 4u), pad = smem_rd(part + at + 8u);
+			uint32_t pd = pad & 0xffffu, ph = pad >> 16;
+			if ((hdr & 0xffffu) != SMEM_CANARY || pd > sz || sz > psz || (uint64_t)at + 16u + ph + sz > ue) break;
+			uint32_t item = hdr >> 16;
+			if (pi == 0 || item >= 400u) {
+				printf("annibale-modem: SMEM(%u,%u) U item=%u(%#x) at=%#x sz=%#x pd=%u ph=%u\n",
+				    dump_pairs[pi][0], dump_pairs[pi][1], item, item, part + at + 16u + ph, sz, pd, ph);
+			}
+			at += 16u + ph + sz;
+		}
+		if (pi == 0 && cl != 0 && cl <= psz) {
+			for (uint32_t at = psz - cl; at >= cs && at < psz; ) {
+				uint32_t hdr = smem_rd(part + at), sz = smem_rd(part + at + 4u), pad = smem_rd(part + at + 8u);
+				uint32_t pd = pad & 0xffffu, ph = pad >> 16;
+				uint64_t sub = (uint64_t)ph + sz, decr = sub + cl;
+				if ((hdr & 0xffffu) != SMEM_CANARY || pd > sz || sz > at - cs || at < sub || at - (uint32_t)sub < cs) break;
+				uint32_t item = hdr >> 16;
+				printf("annibale-modem: SMEM(0,1) C item=%u(%#x) at=%#x sz=%#x pd=%u ph=%u\n",
+				    item, item, part + at - (uint32_t)sub, sz, pd, ph);
+				if (at < decr) break;
+				at -= (uint32_t)decr;
+			}
+		}
+	}
+}
+
 static uint32_t
 smem_alloc_mpss_item(uint32_t item_id, uint32_t req_size)
 {
 	uint32_t existing_sz = 0;
 	uint32_t off = smem_find_item_in_partition(SMEM_HOST_APPS, SMEM_HOST_MPSS, item_id, &existing_sz);
-	uint32_t part_sz = 0, part, uncached_end, cached_start, aligned_sz, pad_data;
+	uint32_t part_sz = 0, part = 0, uncached_end = 0, cached_start = 0, aligned_sz = 0, pad_data = 0;
+	bool tcsr_locked = false;
 
 	if (off != 0) {
 		return existing_sz >= req_size ? off : 0;
 	}
 	lck_mtx_lock(&annibale_smem_alloc_lock);
+	off = smem_find_item_in_partition(SMEM_HOST_APPS, SMEM_HOST_MPSS, item_id, &existing_sz);
+	if (off != 0) {
+		lck_mtx_unlock(&annibale_smem_alloc_lock);
+		return existing_sz >= req_size ? off : 0;
+	}
+	if (tcsr_lock_base != 0) {
+		uint32_t owner = SMEM_HOST_APPS + 1u;
+		for (unsigned tries = 0; tries < 5000u; tries++) {
+			mmio_wr(tcsr_lock_base, owner);
+			__builtin_arm_dsb(0xf);
+			if (*(volatile uint32_t *)tcsr_lock_base == owner) {
+				tcsr_locked = true;
+				break;
+			}
+			delay(10);
+		}
+		if (!tcsr_locked) {
+			uint32_t cur_owner = *(volatile uint32_t *)tcsr_lock_base;
+			printf("annibale-modem: smem_alloc item=%#x tcsr lock busy owner=%#x\n", item_id, cur_owner);
+			lck_mtx_unlock(&annibale_smem_alloc_lock);
+			return 0;
+		}
+	}
 	part = smem_find_partition(SMEM_HOST_APPS, SMEM_HOST_MPSS, &part_sz, NULL);
 	if (part != 0) {
 		uncached_end = smem_rd(part + 12u);
@@ -208,8 +294,18 @@ smem_alloc_mpss_item(uint32_t item_id, uint32_t req_size)
 			smem_wr(part + uncached_end + 4u, aligned_sz);
 			smem_wr(part + uncached_end + 8u, pad_data);
 			smem_wr(part + uncached_end + 12u, 0);
+			__builtin_arm_dsb(0xf);
 			smem_wr(part + 12u, uncached_end + 16u + aligned_sz);
+			__builtin_arm_dsb(0xf);
 		}
+	}
+	if (tcsr_locked) {
+		mmio_wr(tcsr_lock_base, 0u);
+		__builtin_arm_dsb(0xf);
+	}
+	if (item_id == 0x1f1u || off == 0u) {
+		printf("annibale-modem: smem_alloc_mpss item=%#x req=%#x part=%#x part_sz=%#x uncached=%#x cached=%#x off=%#x\n",
+		    item_id, req_size, part, part_sz, uncached_end, cached_start, off);
 	}
 	lck_mtx_unlock(&annibale_smem_alloc_lock);
 	return off;
@@ -355,6 +451,7 @@ mpss_glink_init_preboot(void)
 		return;
 	}
 	lck_mtx_lock(&mpss_glink_lock);
+	mpss_glink_reset_pend_locked();
 	bzero(&mpss_glink, sizeof(mpss_glink));
 	mpss_glink.desc_off = desc;
 	mpss_glink.our_q_off = our_q;
@@ -435,31 +532,49 @@ mpss_glink_queue_intents(void)
 }
 
 static void
+smp2p_write_entry(uint32_t item_off, unsigned idx, const char *ename, uint32_t val)
+{
+	char padded[16] = { 0 };
+	uint32_t eoff = 20u + idx * 20u;
+
+	strlcpy(padded, ename, sizeof(padded));
+	for (unsigned w = 0; w < 4u; w++) {
+		uint32_t nw = 0;
+		memcpy(&nw, padded + 4u * w, 4u);
+		smem_wr(item_off + eoff + 4u * w, nw);
+	}
+	smem_wr(item_off + eoff + 16u, val);
+}
+
+static void
 smp2p_mpss_init_ours(void)
 {
 	uint32_t at = smem_alloc_mpss_item(ITEM_SMP2P_MPSS_OURS, sizeof(struct modem_smp2p_item));
 	struct modem_smp2p_item ours;
-	char name[16] = "master-kernel";
 
 	if (at == 0) {
 		return;
 	}
+	mpss_smp2p_ipa_in_last = 0u;
 	smem_read_bytes(at, &ours, sizeof(ours));
 	if (ours.magic == SMP2P_MAGIC) {
+		if (ours.valid < 2u) {
+			smp2p_write_entry(at, 1u, "ipa", 0u);
+			smem_wr(at + 12u, 16u | (2u << 16));
+			(void)smem_rd(at + 12u);
+			ipcc_ring_mpss(IPCC_SIG_SMP2P);
+		}
 		return;
 	}
 	smem_wr(at + 0u, SMP2P_MAGIC);
 	/* Match smp2p.ko: byte 4 = version (1), bytes 5..7 = features (SSR_ACK=1), +16 flags = 0. */
 	smem_wr(at + 4u, SMP2P_VERSION | (SMP2P_SSR_ACK << 8));
 	smem_wr(at + 8u, (uint32_t)SMEM_HOST_APPS | ((uint32_t)SMEM_HOST_MPSS << 16));
-	smem_wr(at + 12u, 16u | (1u << 16));
+	smem_wr(at + 12u, 16u | (2u << 16));
 	smem_wr(at + 16u, 0u);
-	for (unsigned w = 0; w < 4u; w++) {
-		uint32_t nw = 0;
-		memcpy(&nw, name + 4u * w, 4u);
-		smem_wr(at + 20u + 4u * w, nw);
-	}
-	smem_wr(at + 36u, 0u);
+	smp2p_write_entry(at, 0u, "master-kernel", 0u);
+	smp2p_write_entry(at, 1u, "ipa", 0u);
+	(void)smem_rd(at + 56u);
 	ipcc_ring_mpss(IPCC_SIG_SMP2P);
 }
 
@@ -505,6 +620,7 @@ smp2p_mpss_read_slave(uint32_t *val_out, uint32_t *flags_out)
 			ipcc_ring_mpss(IPCC_SIG_SMP2P);
 		}
 	}
+	bool found_slave = false;
 	for (unsigned i = 0; i < item.valid && i < 16u; i++) {
 		if (strncmp(item.entry[i].name, "slave-kernel", 16) == 0) {
 			if (val_out != NULL) {
@@ -513,10 +629,49 @@ smp2p_mpss_read_slave(uint32_t *val_out, uint32_t *flags_out)
 			if (flags_out != NULL) {
 				*flags_out = item.flags;
 			}
-			return true;
+			found_slave = true;
+		} else if (strncmp(item.entry[i].name, "ipa", 16) == 0) {
+			uint32_t ipa_in = item.entry[i].value;
+			if (ipa_in != mpss_smp2p_ipa_in_last) {
+				printf("annibale-modem: SMP2P ipa in=%#x (prev=%#x)\n", ipa_in, mpss_smp2p_ipa_in_last);
+				mpss_smp2p_ipa_in_last = ipa_in;
+				uint32_t ours_sz = 0, ours = smem_find_mpss_item(ITEM_SMP2P_MPSS_OURS, &ours_sz);
+				if (ours != 0 && ours_sz >= 60u) {
+					uint32_t ipa_out = ((ipa_in & 1u) != 0u) ? (annibale_ipa_is_fw_booted() ? 0x3u : 0x1u) : 0u;
+					smem_wr(ours + 56u, ipa_out);
+					(void)smem_rd(ours + 56u);
+					ipcc_ring_mpss(IPCC_SIG_SMP2P);
+					printf("annibale-modem: SMP2P ipa ack -> out=%#x\n", ipa_out);
+				}
+			}
 		}
 	}
-	return false;
+	return found_slave;
+}
+
+static void
+smp2p_dump_mpss_entries(void)
+{
+	static const uint32_t ids[2] = { ITEM_SMP2P_MPSS_OURS, ITEM_SMP2P_MPSS_THEIRS };
+	static const char *const tags[2] = { "OURS", "THEIRS" };
+
+	for (unsigned idx = 0; idx < 2u; idx++) {
+		uint32_t sz = 0, at = smem_find_mpss_item(ids[idx], &sz);
+		struct modem_smp2p_item it;
+		if (at == 0 || sz < sizeof(it)) {
+			printf("annibale-modem: SMP2P_%s missing (at=%#x sz=%u)\n", tags[idx], at, sz);
+			continue;
+		}
+		smem_read_bytes(at, &it, sizeof(it));
+		printf("annibale-modem: SMP2P_%s magic=%#x ver=%#x flags=%#x valid=%u\n",
+		    tags[idx], it.magic, it.version, it.flags, it.valid);
+		for (unsigned k = 0; k < it.valid && k < 16u; k++) {
+			char ename[17];
+			memcpy(ename, it.entry[k].name, 16u);
+			ename[16] = '\0';
+			printf("annibale-modem: SMP2P_%s[%u] '%s'=%#x\n", tags[idx], k, ename, it.entry[k].value);
+		}
+	}
 }
 
 static void
@@ -534,7 +689,7 @@ modem_sanitize_crash_str(const char *raw, uint32_t raw_len, char *out, size_t ou
 			while (j < raw_len && (unsigned char)raw[j] >= '0' && (unsigned char)raw[j] <= '9') {
 				j++;
 			}
-			if (j - i >= 5u) {
+			if (j - i >= 9u) {
 				for (unsigned k = 0; k < 3u && w + 1 < out_cap; k++) {
 					out[w++] = '*';
 				}
@@ -680,6 +835,8 @@ modem_log_tz_diag(void)
 	}
 }
 
+static char mpss_last_crash[256];
+
 static void
 modem_log_crash_reason(void)
 {
@@ -697,6 +854,7 @@ modem_log_crash_reason(void)
 	smem_read_bytes(at, raw, len);
 	modem_sanitize_crash_str(raw, len, clean, sizeof(clean));
 	if (clean[0] != '\0') {
+		strlcpy(mpss_last_crash, clean, sizeof(mpss_last_crash));
 		printf("annibale-modem: MPSS crash reason (SMEM 421): %s\n", clean);
 	}
 }

@@ -31,6 +31,7 @@ vm_offset_t adreno8_log_view[4];               /* the GMU's log, uncached: it wr
 
 vm_offset_t adreno8_hfi_view_table, adreno8_hfi_view_cmd, adreno8_hfi_view_resp, adreno8_hfi_view_debug;
 static const struct adreno8_memory *adreno8_gmu_vrb;
+static const struct adreno8_memory *adreno8_gmu_trace;
 
 bool
 adreno8_block_new(struct adreno8_gpu_block *b, const char *name, uint32_t address, uint32_t size)
@@ -179,8 +180,37 @@ adreno8_gmu_post_mortem(void)
 	    adreno8_rd(adreno8_rscc.base + RSCC_RSC_STATUS), adreno8_rd(adreno8_rscc.base + RSCC_SEQ_BUSY));
 	for (unsigned q = 0; adreno8_hfi_view_table != 0 && q < ADRENO8_HFI_QUEUE_COUNT; q++) {
 		vm_offset_t h = adreno8_hfi_view_table + ADRENO8_HFI_HEADER(q) * 4;
+		uint32_t q_status = adreno8_rd(h);
+		uint32_t q_read = adreno8_rd(h + 40);
+		uint32_t q_write = adreno8_rd(h + 44);
 		printf("adreno8: %u: HFI queue %u status %u, read %u, write %u\n", adreno8_step, q,
-		    adreno8_rd(h), adreno8_rd(h + 40), adreno8_rd(h + 44));
+		    q_status, q_read, q_write);
+		if (q == 2 && adreno8_hfi_view_debug != 0 && q_read < ADRENO8_HFI_QUEUE_DWORDS &&
+		    q_write < ADRENO8_HFI_QUEUE_DWORDS && q_read != q_write) {
+			uint32_t avail = (q_write + ADRENO8_HFI_QUEUE_DWORDS - q_read) % ADRENO8_HFI_QUEUE_DWORDS;
+			uint32_t dump = avail < 32u ? avail : 32u;
+			char ascii[32 * 4 + 1];
+			unsigned apos = 0;
+			printf("adreno8: %u: HFI debug queue 2 dump (%u of %u dwords from %u):\n",
+			    adreno8_step, dump, avail, q_read);
+			for (uint32_t off = 0; off < dump; off += 4) {
+				uint32_t w[4] = {0};
+				uint32_t n = (dump - off) < 4u ? (dump - off) : 4u;
+				char line[64];
+				unsigned lpos = 0;
+				for (uint32_t j = 0; j < n; j++) {
+					w[j] = adreno8_rd(adreno8_hfi_view_debug + 4u * ((q_read + off + j) % ADRENO8_HFI_QUEUE_DWORDS));
+					lpos += (unsigned)snprintf(line + lpos, sizeof(line) - lpos, " %08x", w[j]);
+					for (unsigned b = 0; b < 4 && apos + 1 < sizeof(ascii); b++) {
+						uint8_t ch = (uint8_t)(w[j] >> (b * 8));
+						ascii[apos++] = (ch >= 0x20 && ch <= 0x7e) ? (char)ch : '.';
+					}
+				}
+				printf("adreno8: %u:   dbg[%u]:%s\n", adreno8_step, off, line);
+			}
+			ascii[apos] = '\0';
+			printf("adreno8: %u:   dbg ascii: %s\n", adreno8_step, ascii);
+		}
 	}
 	if (adreno8_log_view[0] == 0 || adreno8_gmu.base == 0) {
 		return;
@@ -351,29 +381,42 @@ static const struct {
 /* gen8_hwsched_gmu_memory_init publishes both buffers before CM3 starts.
  * The shared allocator owns their pages and mappings until cold reset. */
 static bool
+adreno8_gmu_hwsched_memory_init(void)
+{
+	uint32_t *bank, *header;
+
+	if (!adreno8_gmu_vrb || !adreno8_gmu_trace)
+		return false;
+	bank = (uint32_t *)adreno8_gmu_vrb->memory;
+	header = (uint32_t *)adreno8_gmu_trace->memory;
+	memset(bank, 0, adreno8_gmu_vrb->size);
+	memset(header, 0, adreno8_gmu_trace->size);
+	bank[0] = adreno8_gmu_vrb->size / 4;
+	bank[2] = adreno8_gmu_trace->gmu_address;
+	/* gmu_core_trace_header_init host inputs; other fields retain their zero allocation values. */
+	header[1] = 0x40000001; /* drop mode, header version 1 */
+	header[2] = 80; /* buffer threshold in percent */
+	header[3] = adreno8_gmu_trace->size;
+	header[8] = adreno8_gmu_trace->gmu_address; /* low dword of the 64-bit cookie */
+	header[10] = 5; /* trace timeout in milliseconds */
+	header[11] = 1; /* HWSCHED log type */
+	return adreno8_memory_publish(adreno8_gmu_trace, 0, adreno8_gmu_trace->size) &&
+	    adreno8_memory_publish(adreno8_gmu_vrb, 0, adreno8_gmu_vrb->size);
+}
+
+static bool
 adreno8_gmu_hwsched_memory(void)
 {
 	const uint32_t prot = ADRENO8_MEM_READ | ADRENO8_MEM_WRITE | ADRENO8_MEM_PRIV;
 	struct adreno8_memory *vrb = adreno8_gmu_alloc("gmu vrb", 4096, 4096, prot);
 	struct adreno8_memory *trace;
-	uint32_t *bank, *header;
 
 	if (!vrb || !(trace = adreno8_gmu_alloc("gmu trace", 16384, 4096, prot)))
 		return false;
-	bank = (uint32_t *)vrb->memory;
-	header = (uint32_t *)trace->memory;
-	bank[0] = vrb->size / 4;
-	bank[2] = trace->gmu_address;
-	/* gmu_core_trace_header_init host inputs; other fields retain their zero allocation values. */
-	header[1] = 0x40000001; /* drop mode, header version 1 */
-	header[2] = 80; /* buffer threshold in percent */
-	header[3] = trace->size;
-	header[8] = trace->gmu_address; /* low dword of the 64-bit cookie */
-	header[10] = 5; /* trace timeout in milliseconds */
-	header[11] = 1; /* HWSCHED log type */
-	if (!adreno8_memory_publish(trace, 0, 48) || !adreno8_memory_publish(vrb, 0, vrb->size))
-		return false;
 	adreno8_gmu_vrb = vrb;
+	adreno8_gmu_trace = trace;
+	if (!adreno8_gmu_hwsched_memory_init())
+		return false;
 	printf("adreno8: GMU VRB %#x size %#x, trace %#x size %#x published before CM3 start\n",
 	    vrb->gmu_address, vrb->size, trace->gmu_address, trace->size);
 	return true;
@@ -579,7 +622,8 @@ adreno8_step_gmu_start(void)
 	adreno8_put(&adreno8_gmu, "ao interrupt clear", GMU_AO_INTERRUPT_CLR, ~0u);
 	adreno8_put(&adreno8_gmu, "gmu2host interrupt clear", GMU_GMU2HOST_CLR, ~0u);
 
-	if (adreno8_rsc_asleep_at_first) {
+	if (adreno8_rsc_asleep_at_first ||
+	    (adreno8_rscc.base != 0 && (adreno8_rd(adreno8_rscc.base + RSCC_RSC_STATUS) & RSCC_ASLEEP) != 0)) {
 		uint32_t req = adreno8_get(&adreno8_gmu, "rscc control req", GMU_RSCC_CONTROL_REQ);
 
 		adreno8_rsc_woken_by_us = !(req & 2);
@@ -652,22 +696,113 @@ void
 adreno8_gmu_reset_for_recovery(void)
 {
 	if (adreno8_gmu.base != 0) {
+		bool gx_on;
+		uint32_t pwr_clk, cfg_gdscr;
+
+		/* 1. Mask/clear GMU interrupts, veto GEMNOC collapse, drop keepalive. */
 		adreno8_put(&adreno8_gmu, "mask ao interrupts for recovery", GMU_AO_INTERRUPT_MASK, ~0u);
 		adreno8_put(&adreno8_gmu, "mask gmu2host interrupts for recovery", GMU_GMU2HOST_MASK, ~0u);
 		adreno8_put(&adreno8_gmu, "clear ao interrupts for recovery", GMU_AO_INTERRUPT_CLR, ~0u);
 		adreno8_put(&adreno8_gmu, "clear gmu2host interrupts for recovery", GMU_GMU2HOST_CLR, ~0u);
+		adreno8_put(&adreno8_gmu, "veto FALNEXT for recovery", GMU_CX_FALNEXT_INTF, 1u);
+		adreno8_put(&adreno8_gmu, "drop keepalive for recovery", GMU_PWR_COL_KEEPALIVE, 0u);
+		adreno8_settle();
+
+		/* 2. Halt GX side of GBIF while GX is still powered. */
+		gx_on = GMU_PWR_GX_UP(adreno8_rd(adreno8_gmu.base + GMU_PWR_CLK_STATUS));
+		if (gx_on && adreno8_gpu.base != 0) {
+			adreno8_wr(adreno8_gpu.base + GPU_RBBM_GBIF_HALT, 1u);
+			adreno8_settle();
+			if (!adreno8_wait_for(&adreno8_gpu, GPU_RBBM_GBIF_HALT_ACK, 1u, 1u, 100)) {
+				printf("adreno8: recovery warn: RBBM_GBIF_HALT_ACK timeout (%#x)\n",
+				    adreno8_rd(adreno8_gpu.base + GPU_RBBM_GBIF_HALT_ACK));
+			}
+		}
+
+		/* 3. Clear and allow AHB fence, then hold CM3 in reset. */
+		adreno8_put(&adreno8_gmu, "clear ahb fence for recovery", GMU_AHB_FENCE_CLR, 0x7u);
+		adreno8_put(&adreno8_gmu, "allow ahb fence for recovery", GMU_AHB_FENCE_CTRL, 0u);
+		adreno8_settle();
 		adreno8_put(&adreno8_gmu, "hold CM3 in reset for recovery", GMU_CM3_SYSRESET, 1);
 		adreno8_put(&adreno8_gmu, "clear firmware init result for recovery", GMU_FW_INIT_RESULT, 0);
 		adreno8_settle();
+
+		/* 4. Halt CX GBIF client and arbiter channels. */
+		if (adreno8_gpu.base != 0) {
+			adreno8_wr(adreno8_gpu.base + GPU_GBIF_HALT, 1u);
+			adreno8_settle();
+			if (!adreno8_wait_for(&adreno8_gpu, GPU_GBIF_HALT_ACK, 1u, 1u, 100)) {
+				printf("adreno8: recovery warn: GBIF_HALT_ACK client timeout (%#x)\n",
+				    adreno8_rd(adreno8_gpu.base + GPU_GBIF_HALT_ACK));
+			}
+			adreno8_wr(adreno8_gpu.base + GPU_GBIF_HALT, 2u);
+			adreno8_settle();
+			if (!adreno8_wait_for(&adreno8_gpu, GPU_GBIF_HALT_ACK, 2u, 2u, 100)) {
+				printf("adreno8: recovery warn: GBIF_HALT_ACK arb timeout (%#x)\n",
+				    adreno8_rd(adreno8_gpu.base + GPU_GBIF_HALT_ACK));
+			}
+		}
+
+		/* 5. Collapse GX GDSC if GX is still powered. */
+		if (GMU_PWR_GX_UP(adreno8_rd(adreno8_gmu.base + GMU_PWR_CLK_STATUS))) {
+			uint32_t gdscr = adreno8_rd(adreno8_gmu.base + GMU_GX_GDSCR);
+			adreno8_wr(adreno8_gmu.base + GMU_GX_GDSCR, gdscr | GDSC_SW_COLLAPSE);
+			adreno8_settle();
+			(void)adreno8_wait_for(&adreno8_gmu, GMU_GX_CFG_GDSCR,
+			    GDSC_CFG_POWER_DOWN_COMPLETE, GDSC_CFG_POWER_DOWN_COMPLETE, 5);
+			pwr_clk = adreno8_rd(adreno8_gmu.base + GMU_PWR_CLK_STATUS);
+			cfg_gdscr = adreno8_rd(adreno8_gmu.base + GMU_GX_CFG_GDSCR);
+			printf("adreno8: recovery GX collapse pwr_clk=%#x cfg_gdscr=%#x\n",
+			    pwr_clk, cfg_gdscr);
+			if ((gdscr & GDSC_SW_COLLAPSE) == 0u) {
+				adreno8_wr(adreno8_gmu.base + GMU_GX_GDSCR, gdscr);
+				adreno8_settle();
+			}
+		}
+
+		/* 6. Put RSCC to sleep so recovery wake/start runs from a clean state. */
+		if (adreno8_rscc.base != 0 &&
+		    (adreno8_rd(adreno8_rscc.base + RSCC_RSC_STATUS) & RSCC_ASLEEP) == 0) {
+			adreno8_wr(adreno8_gmu.base + GMU_RSCC_CONTROL_REQ, GMU_RSCC_CONTROL_SLEEP);
+			adreno8_settle();
+			if (!adreno8_wait_for(&adreno8_rscc, RSCC_RSC_STATUS, RSCC_ASLEEP, RSCC_ASLEEP, 100)) {
+				printf("adreno8: recovery warn: RSCC sleep timeout (%#x)\n",
+				    adreno8_rd(adreno8_rscc.base + RSCC_RSC_STATUS));
+			}
+			adreno8_wr(adreno8_gmu.base + GMU_RSCC_CONTROL_REQ, 0u);
+			adreno8_settle();
+		}
+
+		/* 7. Release CX GBIF halt (RBBM_GBIF_HALT is cleared by gpu_register_config). */
+		if (adreno8_gpu.base != 0) {
+			adreno8_wr(adreno8_gpu.base + GPU_GBIF_HALT, 0u);
+			adreno8_settle();
+		}
 	}
 	adreno8_fw_loaded = false;
 	adreno8_gmu_runs = false;
 	adreno8_gmu_talks = false;
+	for (unsigned i = 0; i < adreno8_gmu_demand_count; i++) {
+		struct adreno8_gpu_block *b = &adreno8_gmu_demands[i];
+		if (b->memory != 0 && b->size != 0) {
+			uint32_t rounded = (b->size + 0xfffu) & ~0xfffu;
+			memset((void *)b->memory, 0, rounded);
+			adreno8_to_memory(b->memory, rounded);
+		}
+	}
+	for (unsigned p = 0; p < 4; p++) {
+		if (adreno8_log_view[p] != 0) {
+			for (unsigned off = 0; off < 4096; off += 4) {
+				adreno8_wr(adreno8_log_view[p] + off, 0);
+			}
+		}
+	}
+	adreno8_settle();
 	if (adreno8_hfi_view_table != 0) {
 		adreno8_hfi_init_table((uint32_t *)adreno8_hfi_view_table, adreno8_gmu_hfi.address, adreno8_direct_ring);
 		adreno8_settle();
 	}
-	if (adreno8_gmu_vrb != NULL) {
-		(void)adreno8_memory_publish(adreno8_gmu_vrb, 0, adreno8_gmu_vrb->size);
+	if (adreno8_gmu_vrb != NULL && adreno8_gmu_trace != NULL) {
+		(void)adreno8_gmu_hwsched_memory_init();
 	}
 }

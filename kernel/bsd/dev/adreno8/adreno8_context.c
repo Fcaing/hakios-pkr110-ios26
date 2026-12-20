@@ -74,10 +74,18 @@ static struct adreno8_context_slot context_slots[ADRENO8_CONTEXT_SLOTS] = {
 
 static struct adreno8_memory *test_ib, *test_result;
 static bool context_tested, context_failed;
+static char context_last_fail_str[48] = "none";
+
+const char *
+adreno8_context_last_fail(void)
+{
+	return context_last_fail_str;
+}
 
 #define SUBMIT_HISTORY 16u
 struct submit_record {
-	uint32_t context_id, timestamp, count, ib0_addr, ib0_words, ib_last_addr;
+	uint32_t context_id, timestamp, count, ib0_words;
+	uint64_t ib0_addr, ib_last_addr;
 	int pid;
 };
 static struct submit_record submit_history[SUBMIT_HISTORY];
@@ -138,6 +146,7 @@ static bool
 context_fail(const char *what)
 {
 	if (context_failed) return false;
+	strlcpy(context_last_fail_str, what != NULL ? what : "unknown", sizeof(context_last_fail_str));
 	context_failed = true;
 	for (uint32_t i = 0; i < ADRENO8_CONTEXT_SLOTS; i++)
 		context_slots[i].state = CONTEXT_FAILED;
@@ -157,6 +166,7 @@ context_slot_fail(uint32_t slot, const char *what)
 
 	if (s->state == CONTEXT_FAILED)
 		return false;
+	strlcpy(context_last_fail_str, what != NULL ? what : "unknown", sizeof(context_last_fail_str));
 	s->state = CONTEXT_FAILED;
 	s->fault_count++;
 	printf("adreno8: ctx %u (slot %u) %s failed; context isolated while other contexts stay alive\n",
@@ -170,9 +180,14 @@ context_health(void)
 	if (context_failed) return false;
 	if (context_slots[ADRENO8_CONTEXT_SLOT_HIGH].state == CONTEXT_FAILED)
 		return context_fail("slot state");
-	if (!adreno8_gpu_commands_ready() || !adreno8_hwsched_ready() ||
-	    !adreno8_gpu_memory_ready() || adreno8_gpu_faulted())
-		return context_fail("execution prerequisites");
+	if (!adreno8_gpu_commands_ready())
+		return context_fail("gpu_commands_ready");
+	if (!adreno8_hwsched_ready())
+		return context_fail("hwsched_ready");
+	if (!adreno8_gpu_memory_ready())
+		return context_fail("gpu_memory_ready");
+	if (adreno8_gpu_faulted())
+		return context_fail("gpu_faulted");
 	return true;
 }
 
@@ -594,7 +609,7 @@ adreno8_context_submit_slot(uint32_t slot, const uint64_t *addresses, const uint
 	}
 	for (uint32_t i = 0; i < count; i++) {
 		if (!addresses[i] || (addresses[i] & 3) || !words[i] || words[i] > 0xfffff ||
-		    addresses[i] >= (1ULL << 32) || addresses[i] + (uint64_t)words[i] * 4 > (1ULL << 32)) {
+		    addresses[i] >= (1ULL << 39) || addresses[i] + (uint64_t)words[i] * 4 > (1ULL << 39)) {
 			context_slot_fail(slot, "IB range");
 			return 0;
 		}
@@ -634,9 +649,9 @@ adreno8_context_submit_slot(uint32_t slot, const uint64_t *addresses, const uint
 		.context_id = s->id,
 		.timestamp = timestamp,
 		.count = count,
-		.ib0_addr = (uint32_t)addresses[0],
+		.ib0_addr = addresses[0],
 		.ib0_words = words[0],
-		.ib_last_addr = (uint32_t)addresses[count - 1],
+		.ib_last_addr = addresses[count - 1],
 		.pid = proc_selfpid(),
 	};
 	adreno8_wr(adreno8_gmu.base + GMU_HOST2GMU_SET, s->doorbell_bit);
@@ -710,7 +725,7 @@ adreno8_context_describe_inflight(void)
 
 		if (r->timestamp == 0)
 			continue;
-		printf("adreno8: submit ctx %u ts %u pid %d count %u ib0 %#x+%#x ib_last %#x\n",
+		printf("adreno8: submit ctx %u ts %u pid %d count %u ib0 %#llx+%#x ib_last %#llx\n",
 		    r->context_id, r->timestamp, r->pid, r->count, r->ib0_addr, r->ib0_words, r->ib_last_addr);
 	}
 }
@@ -805,9 +820,17 @@ adreno8_context_reset_for_recovery(void)
 		if (s->state == CONTEXT_COLD)
 			continue;
 		s->checked = 0;
+		s->sequence = 0;
 		if (s->queue_view) {
-			adreno8_wr(s->queue_view + 20, 0);
-			adreno8_wr(s->queue_view + 24, 0);
+			for (unsigned j = 0; j < CONTEXT_BYTES / 4u; j++) {
+				adreno8_wr(s->queue_view + j * 4u, 0);
+			}
+			adreno8_wr(s->queue_view + 4, s->queue->gmu_address + CONTEXT_HEADER_WORDS * 4);
+			adreno8_wr(s->queue_view + 8, CONTEXT_QUEUE_WORDS);
+		}
+		if (s->user_record != NULL && s->user_record->memory != 0 && s->user_record->size != 0) {
+			memset((void *)s->user_record->memory, 0, s->user_record->size);
+			(void)adreno8_memory_publish(s->user_record, 0, s->user_record->size);
 		}
 		if (s->timestamp_view) {
 			adreno8_wr(s->timestamp_view + CONTEXT_SOP, s->last);

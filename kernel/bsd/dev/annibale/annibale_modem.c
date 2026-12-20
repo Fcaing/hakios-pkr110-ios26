@@ -46,6 +46,7 @@ extern lck_mtx_t annibale_smem_alloc_lock;
 /* Multi-node QRTR registration (bsd/dev/annibale_qrtr.c) and QMI codecs (bsd/dev/annibale_qmi.c) */
 extern void annibale_qrtr_attach_node(uint32_t peer_node, int (*send)(const void *data, uint32_t length));
 extern int annibale_qrtr_publish(struct annibale_qrtr_port *port, uint32_t service, uint32_t version, uint32_t instance);
+extern int annibale_qrtr_server_find(uint32_t service, uint32_t *node, uint32_t *port);
 extern size_t annibale_qmi_encode_msg(uint8_t *buf, size_t cap, uint8_t flags, uint16_t txn_id,
     uint16_t msg_id, const void *tlvs, uint16_t tlv_len);
 extern const uint8_t *annibale_qmi_find_tlv(const uint8_t *tlvs, size_t tlvs_len, uint8_t type, uint16_t *out_len);
@@ -71,6 +72,28 @@ extern int64_t annibale_tz_pas_auth_reset_detail(uint32_t pas_id, uint64_t *res1
 extern int64_t annibale_tz_assign_mem(uint64_t region_pa, uint64_t region_sz,
     uint32_t peer_vmid, bool shared, uint64_t *res1_out);
 extern bool annibale_aoss_send_msg(const char *msg);
+extern void annibale_ipa_fw_boot(void);
+extern void annibale_ipa_read_regs(void);
+extern void annibale_ipa_read_cfg(void);
+extern void annibale_ipa_qmi_start(void);
+extern void annibale_ipa_read_status(void);
+extern void annibale_ipa_test_smem(void);
+extern void annibale_ipa_qmi_start_nosmem(void);
+extern void annibale_ipa_qmi_start_tlv24(void);
+extern void annibale_ipa_qmi_start_noalloc(void);
+extern void annibale_ipa_qmi_start_e000(void);
+extern void annibale_ipa_diag(void);
+extern void annibale_ipa_fwscan(void);
+extern void annibale_ipa_step_uc_act(void);
+extern void annibale_ipa_step_ap_ep(void);
+extern void annibale_ipa_gsi_ev(void);
+extern void annibale_ipa_gsi_ch(void);
+extern void annibale_ipa_gsi_cmds(void);
+extern bool annibale_ipa_auto_tick(void);
+extern bool annibale_ipa_fast_poll(void);
+extern bool annibale_ipa_is_qmi_ready(void);
+extern void annibale_ipa_tx_icmp(void);
+extern void annibale_ipa_set_p2_cfg(uint32_t preset);
 
 /* ---- SM8750 MPSS hardware addresses & constants (from annibale.dtb & SM8750 map) ------------------ */
 
@@ -148,6 +171,11 @@ extern bool annibale_aoss_send_msg(const char *msg);
 #define QMI_SVC_VOICE                   0x09u
 #define QMI_SVC_UIM                     0x0bu
 #define QMI_SVC_LOC                     0x10u
+#define QMI_SVC_WDA                     0x1au
+#define QMI_SVC_DPM                     0x2fu
+#define QMI_SVC_IMSS                    0x12u
+#define QMI_IMSS_SET_SVC_ENABLE         0x008fu
+#define QMI_IMSS_BIND_SUB               0x0098u
 
 #define QMI_LOC_GET_SUPPORTED_MSGS      0x001eu
 #define QMI_LOC_GET_SUPPORTED_FIELDS    0x001fu
@@ -159,11 +187,19 @@ extern bool annibale_aoss_send_msg(const char *msg);
 #define QMI_WDS_START_NET_IF            0x0020u
 #define QMI_WDS_STOP_NET_IF             0x0021u
 #define QMI_WDS_GET_RUNTIME_SETTINGS    0x002du
+#define QMI_WDS_BIND_SUBSCRIPTION       0x00a1u
+#define QMI_WDS_BIND_MUX_DATA_PORT      0x00a2u
+#define QMI_WDA_SET_DATA_FORMAT         0x0020u
+#define QMI_WDA_GET_DATA_FORMAT         0x0021u
+#define QMI_DPM_OPEN_PORT               0x0020u
+#define QMI_DPM_CLOSE_PORT              0x0021u
 #define QMI_DMS_GET_OPERATING_MODE      0x002du
 #define QMI_DMS_SET_OPERATING_MODE      0x002eu
 #define QMI_NAS_GET_SIGNAL_STRENGTH     0x0020u
 #define QMI_NAS_GET_SERVING_SYSTEM      0x0024u
 #define QMI_NAS_GET_HOME_NETWORK        0x0025u
+#define QMI_NAS_GET_SYS_SEL_PREF        0x0034u
+#define QMI_NAS_GET_SYS_INFO            0x004du
 #define QMI_NAS_GET_SIG_INFO            0x004fu
 #define QMI_NAS_SIG_INFO_IND            0x0051u
 #define QMI_WMS_EVENT_REPORT            0x0001u
@@ -223,8 +259,9 @@ static int sysctl_cellular_sim_state = 0;
 static int sysctl_cellular_rsrp = -140;
 static char sysctl_cellular_rat[16] = "None";
 static char sysctl_cellular_operator[32] = "";
-static char sysctl_modem_loc_status[128] =
-    "dms_mode=255 dms_err=0 uim_card=255 uim_err=255 loc_reg=0 loc_fb=0 loc_err=0 loc_rev=0 loc_sv=0 loc_eng=-1 loc_fix=255";
+static char sysctl_modem_loc_status[160] =
+    "dms_mode=255 dms_err=0 dms_off=0 dms_hw=0 uim_card=255 uim_err=255 loc_reg=0 loc_fb=0 loc_err=0 loc_rev=0 loc_sv=0 loc_eng=-1 loc_fix=255";
+static char sysctl_modem_qmi_slots[256] = "";
 
 SYSCTL_INT(_kern_annibale, OID_AUTO, modem_state, CTLFLAG_RW | CTLFLAG_LOCKED,
     &sysctl_modem_state, 0, "SM8750 MPSS modem state (0=off..6=data_connected)");
@@ -240,6 +277,8 @@ SYSCTL_STRING(_kern_annibale, OID_AUTO, cellular_operator, CTLFLAG_RW | CTLFLAG_
     sysctl_cellular_operator, sizeof(sysctl_cellular_operator), "Cellular operator name");
 SYSCTL_STRING(_kern_annibale, OID_AUTO, modem_loc_status, CTLFLAG_RD | CTLFLAG_LOCKED,
     sysctl_modem_loc_status, sizeof(sysctl_modem_loc_status), "MPSS DMS/UIM/QMI_LOC status (privacy-safe)");
+SYSCTL_STRING(_kern_annibale, OID_AUTO, modem_qmi_slots, CTLFLAG_RD | CTLFLAG_LOCKED,
+    sysctl_modem_qmi_slots, sizeof(sysctl_modem_qmi_slots), "MPSS QMI service slot states (privacy-safe)");
 
 /* ---- Driver state ---------------------------------------------------------------------------------- */
 
@@ -295,7 +334,7 @@ struct qmi_svc_slot {
 
 enum {
 	SLOT_UIM = 0, SLOT_DMS = 1, SLOT_NAS = 2, SLOT_WDS = 3,
-	SLOT_VOICE = 4, SLOT_WMS = 5, SLOT_LOC = 6, SLOT_COUNT = 7,
+	SLOT_VOICE = 4, SLOT_WMS = 5, SLOT_LOC = 6, SLOT_WDA = 7, SLOT_DPM = 8, SLOT_IMSS = 9, SLOT_COUNT = 10,
 };
 
 static struct qmi_svc_slot qmi_slots[SLOT_COUNT] = {
@@ -306,6 +345,9 @@ static struct qmi_svc_slot qmi_slots[SLOT_COUNT] = {
 	[SLOT_VOICE] = { .service_id = QMI_SVC_VOICE },
 	[SLOT_WMS]   = { .service_id = QMI_SVC_WMS },
 	[SLOT_LOC]   = { .service_id = QMI_SVC_LOC },
+	[SLOT_WDA]   = { .service_id = QMI_SVC_WDA },
+	[SLOT_DPM]   = { .service_id = QMI_SVC_DPM },
+	[SLOT_IMSS]  = { .service_id = QMI_SVC_IMSS },
 };
 
 static struct annibale_modem_status modem_status = {
@@ -318,6 +360,13 @@ static struct annibale_modem_status modem_status = {
 
 static uint32_t wds_pkt_handle;
 static bool wds_data_wanted = true;
+static bool dpm_auto_opened;
+static bool dpm_port_ready;
+static bool wda_auto_sent, wda_auto_ok, wds_auto_bound, wds_auto_bound_ok;
+static bool bb_nas_queried;
+static uint8_t imss_q_step;
+static uint32_t imss_q_tick;
+static uint32_t wds_auto_retry_at, wds_auto_tries;
 static uint8_t dms_retry_count;
 static uint32_t modem_tick, dms_retry_at_tick, loc_stop_tick;
 static bool loc_rev_done, loc_reg_sent, loc_reg_ok, loc_min_retried, loc_probe_started, loc_probe_stopped;
@@ -362,14 +411,62 @@ static void modem_format_loc_status(char *out, size_t cap, bool loc_reg, bool lo
 static void
 modem_sync_sysctls(void)
 {
-	sysctl_modem_state = (int)modem_status.state;
-	sysctl_cellular_bars = (int)modem_status.signal_bars;
+	if (modem_bb_arg != 0) {
+		/* Keep legacy annibale-app statusbar hooks passive so native CommCenter drives UI signal/service. */
+		sysctl_modem_state = (int)(modem_status.state > MODEM_STATE_GLINK_UP ?
+		    MODEM_STATE_GLINK_UP : modem_status.state);
+		sysctl_cellular_bars = 0;
+		strlcpy(sysctl_cellular_rat, "None", sizeof(sysctl_cellular_rat));
+		sysctl_cellular_operator[0] = '\0';
+	} else {
+		sysctl_modem_state = (int)modem_status.state;
+		sysctl_cellular_bars = (int)modem_status.signal_bars;
+		strlcpy(sysctl_cellular_rat, modem_status.rat, sizeof(sysctl_cellular_rat));
+		strlcpy(sysctl_cellular_operator, modem_status.operator_name, sizeof(sysctl_cellular_operator));
+	}
 	sysctl_cellular_sim_state = (int)modem_status.sim_state;
 	sysctl_cellular_rsrp = (int)modem_status.rsrp_dbm;
-	strlcpy(sysctl_cellular_rat, modem_status.rat, sizeof(sysctl_cellular_rat));
-	strlcpy(sysctl_cellular_operator, modem_status.operator_name, sizeof(sysctl_cellular_operator));
 	modem_format_loc_status(sysctl_modem_loc_status, sizeof(sysctl_modem_loc_status),
 	    loc_reg_ok, loc_min_retried);
+	snprintf(sysctl_modem_qmi_slots, sizeof(sysctl_modem_qmi_slots),
+	    "uim=%u(%u:%u) dms=%u(%u:%u) nas=%u(%u:%u) wds=%u(%u:%u) voice=%u(%u:%u) wms=%u(%u:%u) loc=%u(%u:%u) wda=%u(%u:%u) dpm=%u(%u:%u) imss=%u(%u:%u)",
+	    qmi_slots[SLOT_UIM].online ? 1u : 0u, qmi_slots[SLOT_UIM].node, qmi_slots[SLOT_UIM].port,
+	    qmi_slots[SLOT_DMS].online ? 1u : 0u, qmi_slots[SLOT_DMS].node, qmi_slots[SLOT_DMS].port,
+	    qmi_slots[SLOT_NAS].online ? 1u : 0u, qmi_slots[SLOT_NAS].node, qmi_slots[SLOT_NAS].port,
+	    qmi_slots[SLOT_WDS].online ? 1u : 0u, qmi_slots[SLOT_WDS].node, qmi_slots[SLOT_WDS].port,
+	    qmi_slots[SLOT_VOICE].online ? 1u : 0u, qmi_slots[SLOT_VOICE].node, qmi_slots[SLOT_VOICE].port,
+	    qmi_slots[SLOT_WMS].online ? 1u : 0u, qmi_slots[SLOT_WMS].node, qmi_slots[SLOT_WMS].port,
+	    qmi_slots[SLOT_LOC].online ? 1u : 0u, qmi_slots[SLOT_LOC].node, qmi_slots[SLOT_LOC].port,
+	    qmi_slots[SLOT_WDA].online ? 1u : 0u, qmi_slots[SLOT_WDA].node, qmi_slots[SLOT_WDA].port,
+	    qmi_slots[SLOT_DPM].online ? 1u : 0u, qmi_slots[SLOT_DPM].node, qmi_slots[SLOT_DPM].port,
+	    qmi_slots[SLOT_IMSS].online ? 1u : 0u, qmi_slots[SLOT_IMSS].node, qmi_slots[SLOT_IMSS].port);
+}
+
+static uint8_t  slot_nas_4d_tlvs[512];
+static uint16_t slot_nas_4d_len;
+
+#define MPSS_RX_PEND_MAX 64u
+struct mpss_rx_pkt {
+	uint8_t  *data;
+	uint32_t  len;
+};
+static struct mpss_rx_pkt mpss_rx_pend[MPSS_RX_PEND_MAX];
+static uint32_t mpss_rx_pend_head, mpss_rx_pend_count;
+
+static void
+mpss_glink_reset_pend_locked(void)
+{
+	while (mpss_rx_pend_count > 0u) {
+		struct mpss_rx_pkt *p = &mpss_rx_pend[mpss_rx_pend_head];
+		if (p->data != NULL && p->len > 0u) {
+			kfree_data(p->data, p->len);
+		}
+		p->data = NULL;
+		p->len = 0u;
+		mpss_rx_pend_head = (mpss_rx_pend_head + 1u) % MPSS_RX_PEND_MAX;
+		mpss_rx_pend_count--;
+	}
+	mpss_rx_pend_head = 0u;
 }
 
 #include "annibale_modem_proxy.inc"
@@ -379,29 +476,93 @@ extern void annibale_tftp_start(uint32_t instance);
 extern void annibale_bb_start(void);
 extern void annibale_bb_poll(void);
 extern int annibale_bb_pending(void);
+extern int annibale_bb_in_call(void);
 extern void annibale_bb_modem_reset(void);
 extern void annibale_bb_report(void);
+extern void annibale_bb_dump_nas(void);
+extern void annibale_bb_req_nas33(uint8_t usage_pref, uint8_t srv_domain, uint16_t mode_pref, uint8_t nr5g_disable);
 extern void annibale_tftp_poll(void (*rx_poll)(void));
 #include "annibale_modem_ssr.inc"
 
+uint64_t annibale_modem_smem_alloc_va(uint32_t item, uint32_t size, volatile void **va_out);
+uint64_t annibale_modem_smem_alloc(uint32_t item, uint32_t size);
+
+uint64_t
+annibale_modem_smem_alloc_va(uint32_t item, uint32_t size, volatile void **va_out)
+{
+	if (va_out != NULL) {
+		*va_out = NULL;
+	}
+	if (smem_base == NULL) {
+		smem_base = (volatile uint32_t *)ml_io_map_unmappable(SM8750_SMEM_PHYS, SM8750_SMEM_SIZE, VM_WIMG_WCOMB);
+	}
+	if (smem_base == NULL || size == 0u) {
+		return 0ULL;
+	}
+	uint32_t off = smem_alloc_mpss_item(item, size);
+	if (off == 0u) {
+		printf("annibale-modem: smem_alloc item=%#x sz=%#x FAILED\n", item, size);
+		return 0ULL;
+	}
+	if (va_out != NULL) {
+		*va_out = (volatile void *)((volatile uint8_t *)smem_base + off);
+	}
+	uint64_t pa = smem_phys_active + (uint64_t)off;
+	printf("annibale-modem: smem_alloc item=%#x sz=%#x phys=%#llx\n", item, size, pa);
+	return pa;
+}
+
+uint64_t
+annibale_modem_smem_alloc(uint32_t item, uint32_t size)
+{
+	return annibale_modem_smem_alloc_va(item, size, NULL);
+}
+
 /* ---- SMEM GLINK IPCRTR transport with MPSS (partition 0 <-> 1) ------------------------------------- */
+
+static void mpss_glink_drain_locked(void);
 
 static int
 mpss_qrtr_send(const void *data, uint32_t length)
 {
 	uint32_t iid = 0;
 	uint8_t *frame;
-	bool sent;
+	bool sent, got_intent;
 
 	lck_mtx_lock(&mpss_glink_lock);
 	if (!mpss_glink.ipcrtr_open) {
 		lck_mtx_unlock(&mpss_glink_lock);
 		return ENOTCONN;
 	}
-	if (!mpss_glink_take_intent(length, &iid)) {
+	got_intent = mpss_glink_take_intent(length, &iid);
+	if (!got_intent) {
+		mpss_glink_drain_locked();
+		got_intent = mpss_glink_take_intent(length, &iid);
+	}
+	if (!got_intent) {
+		uint32_t waits = 0;
 		mpss_glink_write_raw(GLINK_CMD_RX_INTENT_REQ, GLINK_OUR_CID, length, NULL, 0);
-		lck_mtx_unlock(&mpss_glink_lock);
-		return EAGAIN;
+		while (waits < 100u) {
+			waits++;
+			lck_mtx_unlock(&mpss_glink_lock);
+			modem_sleep_ms(2);
+			lck_mtx_lock(&mpss_glink_lock);
+			if (!mpss_glink.ipcrtr_open) {
+				lck_mtx_unlock(&mpss_glink_lock);
+				return ENOTCONN;
+			}
+			mpss_glink_drain_locked();
+			got_intent = mpss_glink_take_intent(length, &iid);
+			if (got_intent) {
+				break;
+			}
+		}
+		printf("annibale-modem: mpss_qrtr_send intent wait=%u len=%u ok=%d\n",
+		    waits, length, got_intent ? 1 : 0);
+		if (!got_intent) {
+			lck_mtx_unlock(&mpss_glink_lock);
+			return EAGAIN;
+		}
 	}
 	frame = kalloc_data(8u + length, Z_WAITOK);
 	if (frame == NULL) {
@@ -416,20 +577,19 @@ mpss_qrtr_send(const void *data, uint32_t length)
 	kfree_data(frame, 8u + length);
 	if (!sent) {
 		mpss_glink_complete_intent(iid, true);
+		printf("annibale-modem: mpss_qrtr_send write_raw failed len=%u\n", length);
 	}
 	lck_mtx_unlock(&mpss_glink_lock);
 	return sent ? 0 : EIO;
 }
 
 static void
-mpss_glink_poll_rx(void)
+mpss_glink_drain_locked(void)
 {
 	uint32_t tail, head;
 	bool stop_loop = false;
 
-	lck_mtx_lock(&mpss_glink_lock);
 	if (!mpss_glink.ready && !mpss_glink_locate_queues()) {
-		lck_mtx_unlock(&mpss_glink_lock);
 		return;
 	}
 	tail = smem_rd(mpss_glink.desc_off + 8u);
@@ -439,7 +599,6 @@ mpss_glink_poll_rx(void)
 			smem_wr(mpss_glink.desc_off + 8u, head);
 			(void)smem_rd(mpss_glink.desc_off + 8u);
 		}
-		lck_mtx_unlock(&mpss_glink_lock);
 		return;
 	}
 	while (!stop_loop && tail != head && tail < mpss_glink.their_q_sz && head < mpss_glink.their_q_sz) {
@@ -624,10 +783,15 @@ mpss_glink_poll_rx(void)
 						mpss_glink_write_raw(GLINK_CMD_INTENT, GLINK_OUR_CID, 1u, pair, sizeof(pair));
 					}
 					if (pkt != NULL) {
-						lck_mtx_unlock(&mpss_glink_lock);
-						annibale_qrtr_input(pkt, pkt_len);
-						kfree_data(pkt, pkt_len);
-						lck_mtx_lock(&mpss_glink_lock);
+						if (mpss_rx_pend_count < MPSS_RX_PEND_MAX) {
+							uint32_t slot = (mpss_rx_pend_head + mpss_rx_pend_count) % MPSS_RX_PEND_MAX;
+							mpss_rx_pend[slot].data = pkt;
+							mpss_rx_pend[slot].len = pkt_len;
+							mpss_rx_pend_count++;
+						} else {
+							kfree_data(pkt, pkt_len);
+							printf("annibale-modem: GLINK rx pending queue full, dropped %u B\n", pkt_len);
+						}
 					}
 				}
 				tail = smem_rd(mpss_glink.desc_off + 8u);
@@ -650,6 +814,26 @@ mpss_glink_poll_rx(void)
 		smem_wr(mpss_glink.desc_off + 8u, tail);
 		(void)smem_rd(mpss_glink.desc_off + 8u);
 		head = smem_rd(mpss_glink.desc_off + 12u);
+	}
+}
+
+static void
+mpss_glink_poll_rx(void)
+{
+	lck_mtx_lock(&mpss_glink_lock);
+	mpss_glink_drain_locked();
+	while (mpss_rx_pend_count > 0u) {
+		uint8_t *pkt = mpss_rx_pend[mpss_rx_pend_head].data;
+		uint32_t pkt_len = mpss_rx_pend[mpss_rx_pend_head].len;
+		mpss_rx_pend[mpss_rx_pend_head].data = NULL;
+		mpss_rx_pend[mpss_rx_pend_head].len = 0;
+		mpss_rx_pend_head = (mpss_rx_pend_head + 1u) % MPSS_RX_PEND_MAX;
+		mpss_rx_pend_count--;
+		lck_mtx_unlock(&mpss_glink_lock);
+		annibale_qrtr_input(pkt, pkt_len);
+		kfree_data(pkt, pkt_len);
+		lck_mtx_lock(&mpss_glink_lock);
+		mpss_glink_drain_locked();
 	}
 	lck_mtx_unlock(&mpss_glink_lock);
 }
@@ -725,7 +909,7 @@ modem_qmi_rx_cb(void *context, uint32_t from_node, uint32_t from_port, const voi
 			uim_requeried_online = true;
 			qmi_slots[SLOT_UIM].queried = false;
 		}
-		if (want_online && modem_bb_arg == 0 && dms_retry_count < 4u) {
+		if (want_online && (modem_bb_arg == 0 || mode == 5u) && dms_retry_count < 4u) {
 			static const uint8_t online_tlv[] = { 0x01, 0x01, 0x00, 0x00 };
 			if (modem_qmi_send(SLOT_DMS, QMI_DMS_SET_OPERATING_MODE, online_tlv, sizeof(online_tlv)) == 0) {
 				dms_retry_count++;
@@ -737,7 +921,12 @@ modem_qmi_rx_cb(void *context, uint32_t from_node, uint32_t from_port, const voi
 		}
 		break;
 	}
-	case SLOT_NAS:
+	case SLOT_NAS: {
+		uint16_t res_len = 0;
+		const uint8_t *res_v = annibale_qmi_find_tlv(tlvs, tlv_len, 0x02, &res_len);
+		uint16_t qres = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[0] | (res_v[1] << 8)) : 0u;
+		uint16_t qerr = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[2] | (res_v[3] << 8)) : 0u;
+
 		if (msg_id == QMI_NAS_GET_SERVING_SYSTEM || msg_id == QMI_NAS_GET_HOME_NETWORK) {
 			uint8_t reg = 0, rat = 0;
 			uint16_t mcc = 0, mnc = 0;
@@ -756,30 +945,118 @@ modem_qmi_rx_cb(void *context, uint32_t from_node, uint32_t from_port, const voi
 				}
 				printf("annibale-modem: QMI NAS reg=%u rat=%s mcc=%u mnc=%u oper=%s\n",
 				    reg, modem_status.rat, modem_status.mcc, modem_status.mnc, modem_status.operator_name);
+			} else {
+				char hx[40];
+				size_t ho = 0;
+				uint16_t lim = tlv_len < 16u ? tlv_len : 16u;
+				for (uint16_t i = 0; i < lim && ho + 3u < sizeof(hx); i++) {
+					snprintf(hx + ho, sizeof(hx) - ho, "%02x", tlvs[i]);
+					ho += 2u;
+				}
+				hx[ho] = '\0';
+				printf("annibale-modem: QMI NAS msg=%#x tlv_len=%u res=%u err=%#x parse_serving=0 hex=%s\n",
+				    msg_id, tlv_len, qres, qerr, hx);
 			}
+		} else if (msg_id == QMI_NAS_GET_SYS_INFO) {
+			static const char hx[] = "0123456789abcdef";
+			uint16_t clen = tlv_len < sizeof(slot_nas_4d_tlvs) ? tlv_len : (uint16_t)sizeof(slot_nas_4d_tlvs);
+			if (clen > 0u) {
+				memcpy(slot_nas_4d_tlvs, tlvs, clen);
+				slot_nas_4d_len = clen;
+			}
+			printf("annibale-modem: QMI NAS sys_info res=%u err=%#x tlv_len=%u\n",
+			    qres, qerr, tlv_len);
+			for (size_t off = 0; off + 3u <= tlv_len; ) {
+				uint8_t tag = tlvs[off];
+				uint16_t vlen = (uint16_t)(tlvs[off + 1u] | (tlvs[off + 2u] << 8));
+				const uint8_t *val = tlvs + off + 3u;
+				if (off + 3u + vlen > tlv_len) {
+					break;
+				}
+				uint16_t lim = vlen < 48u ? vlen : 48u;
+				char hexbuf[48u * 2u + 1u];
+				for (uint16_t i = 0; i < lim; i++) {
+					hexbuf[i * 2u] = hx[(val[i] >> 4) & 0xfu];
+					hexbuf[i * 2u + 1u] = hx[val[i] & 0xfu];
+				}
+				hexbuf[lim * 2u] = '\0';
+				printf("annibale-modem: QMI NAS sys_info tag=0x%02x len=%u hex=%s\n",
+				    tag, vlen, hexbuf);
+				off += 3u + vlen;
+			}
+		} else if (msg_id == QMI_NAS_GET_SYS_SEL_PREF) {
+			uint16_t l11 = 0, l12 = 0, l16 = 0, l17 = 0;
+			const uint8_t *v11 = annibale_qmi_find_tlv(tlvs, tlv_len, 0x11u, &l11);
+			const uint8_t *v12 = annibale_qmi_find_tlv(tlvs, tlv_len, 0x12u, &l12);
+			const uint8_t *v16 = annibale_qmi_find_tlv(tlvs, tlv_len, 0x16u, &l16);
+			const uint8_t *v17 = annibale_qmi_find_tlv(tlvs, tlv_len, 0x17u, &l17);
+			uint16_t mode_pref = (v11 != NULL && l11 >= 2u) ? (uint16_t)(v11[0] | (v11[1] << 8)) : 0xffffu;
+			uint8_t net_sel = (v16 != NULL && l16 >= 1u) ? v16[0] : 0xffu;
+			uint32_t srv_dom = (v17 != NULL && l17 >= 4u) ?
+			    (uint32_t)(v17[0] | (v17[1] << 8) | (v17[2] << 16) | (v17[3] << 24)) : 0xffffffffu;
+			uint64_t band_pref = 0;
+			if (v12 != NULL && l12 >= 8u) {
+				memcpy(&band_pref, v12, 8u);
+			}
+			printf("annibale-modem: QMI NAS sys_sel_pref res=%u err=%#x mode=%#x net_sel=%u srv_dom=%#x band=%#llx\n",
+			    qres, qerr, mode_pref, net_sel, srv_dom, band_pref);
 		} else if (msg_id == QMI_NAS_GET_SIG_INFO || msg_id == QMI_NAS_SIG_INFO_IND ||
 		    msg_id == QMI_NAS_GET_SIGNAL_STRENGTH) {
 			int16_t rsrp = -140;
 			uint8_t bars = 0, rat = 0;
-			if (annibale_qmi_nas_parse_signal(tlvs, tlv_len, &rsrp, &bars, &rat)) {
+			bool ok = annibale_qmi_nas_parse_signal(tlvs, tlv_len, &rsrp, &bars, &rat);
+			if (ok) {
 				modem_status.rsrp_dbm = rsrp;
 				modem_status.signal_bars = bars;
 				if (rat != 0) {
 					strlcpy(modem_status.rat, modem_rat_to_string(rat), sizeof(modem_status.rat));
 				}
 			}
+			printf("annibale-modem: QMI NAS sig msg=%#x ok=%d res=%u err=%#x tlv_len=%u rsrp=%d bars=%u rat=%u\n",
+			    msg_id, ok ? 1 : 0, qres, qerr, tlv_len, rsrp, bars, rat);
 		}
 		break;
-	case SLOT_WDS:
-		if (msg_id == QMI_WDS_START_NET_IF) {
-			uint16_t len = 0;
+	}
+	case SLOT_WDS: {
+		uint16_t res_len = 0;
+		const uint8_t *res_v = annibale_qmi_find_tlv(tlvs, tlv_len, 0x02, &res_len);
+		uint16_t qres = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[0] | (res_v[1] << 8)) : 0u;
+		uint16_t qerr = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[2] | (res_v[3] << 8)) : 0u;
+
+		if (msg_id == QMI_WDS_BIND_MUX_DATA_PORT) {
+			printf("annibale-modem: QMI WDS BIND_MUX res=%u err=%#x tlv_len=%u\n",
+			    qres, qerr, tlv_len);
+			if (qres == 0u) {
+				wds_auto_bound_ok = true;
+				static const uint8_t start_tlvs[] = { 0x19, 0x01, 0x00, 0x04 };
+				int s_err = modem_qmi_send(SLOT_WDS, QMI_WDS_START_NET_IF, start_tlvs, sizeof(start_tlvs));
+				printf("annibale-modem: WDS START_NET_IF sent after BIND_MUX (err=%d)\n", s_err);
+			}
+		} else if (msg_id == QMI_WDS_START_NET_IF) {
+			uint16_t len = 0, cer_len = 0, vcer_len = 0;
 			const uint8_t *v = annibale_qmi_find_tlv(tlvs, tlv_len, 0x01, &len);
+			const uint8_t *cer = annibale_qmi_find_tlv(tlvs, tlv_len, 0x10, &cer_len);
+			const uint8_t *vcer = annibale_qmi_find_tlv(tlvs, tlv_len, 0x11, &vcer_len);
+			uint16_t cer_val = (cer != NULL && cer_len >= 2u) ? (uint16_t)(cer[0] | (cer[1] << 8)) : 0u;
+			uint16_t vtype = (vcer != NULL && vcer_len >= 4u) ? (uint16_t)(vcer[0] | (vcer[1] << 8)) : 0u;
+			uint16_t vreason = (vcer != NULL && vcer_len >= 4u) ? (uint16_t)(vcer[2] | (vcer[3] << 8)) : 0u;
 			if (v != NULL && len >= 4) {
 				memcpy(&wds_pkt_handle, v, 4);
 			}
+			printf("annibale-modem: QMI WDS msg=%#x res=%u err=%#x tlv_len=%u handle=%#x cer=%u vcer=(%u,%u)\n",
+			    msg_id, qres, qerr, tlv_len, wds_pkt_handle, cer_val, vtype, vreason);
+			if (qres == 0u) {
+				static const uint8_t rt_tlvs[] = { 0x10, 0x04, 0x00, 0x10, 0x23, 0x00, 0x00 };
+				(void)modem_qmi_send(SLOT_WDS, QMI_WDS_GET_RUNTIME_SETTINGS, rt_tlvs, sizeof(rt_tlvs));
+			} else if (wds_pkt_handle == 0u && wds_auto_tries < 15u) {
+				wds_auto_retry_at = modem_tick + 120u;
+			}
 		} else if (msg_id == QMI_WDS_GET_RUNTIME_SETTINGS) {
 			uint32_t ip = 0, gw = 0, mask = 0, d1 = 0, d2 = 0, mtu = 1500;
-			if (annibale_qmi_wds_parse_runtime(tlvs, tlv_len, &ip, &gw, &mask, &d1, &d2, &mtu)) {
+			bool ok = annibale_qmi_wds_parse_runtime(tlvs, tlv_len, &ip, &gw, &mask, &d1, &d2, &mtu);
+			printf("annibale-modem: QMI WDS msg=%#x res=%u err=%#x tlv_len=%u handle=%#x ok=%d ip=%#x gw=%#x dns=%#x mtu=%u\n",
+			    msg_id, qres, qerr, tlv_len, wds_pkt_handle, ok ? 1 : 0, ip, gw, d1, mtu);
+			if (ok) {
 				modem_status.ipv4_addr = ip;
 				modem_status.ipv4_gw = gw;
 				modem_status.ipv4_dns1 = d1;
@@ -791,8 +1068,12 @@ modem_qmi_rx_cb(void *context, uint32_t from_node, uint32_t from_port, const voi
 				annibale_ipa_configure_v4(ip, gw, mask, d1, d2, mtu);
 				return;
 			}
+		} else {
+			printf("annibale-modem: QMI WDS msg=%#x res=%u err=%#x tlv_len=%u handle=%#x\n",
+			    msg_id, qres, qerr, tlv_len, wds_pkt_handle);
 		}
 		break;
+	}
 	case SLOT_VOICE:
 		modem_voice_handle_rx(msg_id, tlvs, tlv_len, &modem_status.call_state);
 		break;
@@ -823,6 +1104,58 @@ modem_qmi_rx_cb(void *context, uint32_t from_node, uint32_t from_port, const voi
 			if (modem_qmi_send(SLOT_LOC, QMI_LOC_REG_EVENTS, min_tlvs, sizeof(min_tlvs)) == 0) {
 				printf("annibale-modem: QMI LOC fallback REG_EVENTS mask=0x01\n");
 			}
+		}
+		break;
+	}
+	case SLOT_WDA: {
+		uint16_t res_len = 0;
+		const uint8_t *res_v = annibale_qmi_find_tlv(tlvs, tlv_len, 0x02, &res_len);
+		uint16_t qres = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[0] | (res_v[1] << 8)) : 0u;
+		uint16_t qerr = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[2] | (res_v[3] << 8)) : 0u;
+		char hx[104];
+		size_t ho = 0;
+		uint16_t lim = tlv_len < 48u ? tlv_len : 48u;
+		for (uint16_t i = 0; i < lim && ho + 3u < sizeof(hx); i++) {
+			snprintf(hx + ho, sizeof(hx) - ho, "%02x", tlvs[i]);
+			ho += 2u;
+		}
+		hx[ho] = '\0';
+		if (msg_id == QMI_WDA_SET_DATA_FORMAT && qres == 0u) {
+			wda_auto_ok = true;
+		}
+		printf("annibale-modem: QMI WDA msg=%#x txn=%u res=%u err=%#x tlv_len=%u tlvs=%s\n",
+		    msg_id, txn_id, qres, qerr, tlv_len, hx);
+		break;
+	}
+	case SLOT_DPM: {
+		uint16_t res_len = 0;
+		const uint8_t *res_v = annibale_qmi_find_tlv(tlvs, tlv_len, 0x02, &res_len);
+		uint16_t qres = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[0] | (res_v[1] << 8)) : 0u;
+		uint16_t qerr = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[2] | (res_v[3] << 8)) : 0u;
+		char hx[104];
+		size_t ho = 0;
+		uint16_t lim = tlv_len < 48u ? tlv_len : 48u;
+		for (uint16_t i = 0; i < lim && ho + 3u < sizeof(hx); i++) {
+			snprintf(hx + ho, sizeof(hx) - ho, "%02x", tlvs[i]);
+			ho += 2u;
+		}
+		hx[ho] = '\0';
+		if (msg_id == QMI_DPM_OPEN_PORT && qres == 0) {
+			dpm_port_ready = true;
+		}
+		printf("annibale-modem: QMI DPM msg=%#x txn=%u res=%u err=%#x tlv_len=%u tlvs=%s\n",
+		    msg_id, txn_id, qres, qerr, tlv_len, hx);
+		break;
+	}
+	case SLOT_IMSS: {
+		uint16_t res_len = 0;
+		const uint8_t *res_v = annibale_qmi_find_tlv(tlvs, tlv_len, 0x02, &res_len);
+		uint16_t qres = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[0] | (res_v[1] << 8)) : 0u;
+		uint16_t qerr = (res_v != NULL && res_len >= 4u) ? (uint16_t)(res_v[2] | (res_v[3] << 8)) : 0u;
+		printf("annibale-modem: IMSS step=%u msg=0x%04x res=%u err=0x%x\n",
+		    (unsigned)imss_q_step, msg_id, qres, qerr);
+		if (imss_q_step >= 1u && imss_q_step <= 4u) {
+			imss_q_tick = modem_tick;
 		}
 		break;
 	}
@@ -981,15 +1314,25 @@ modem_worker_thread(__unused void *arg, __unused wait_result_t wres)
 		}
 		lck_mtx_unlock(&modem_lock);
 
+		bool ipa_busy = false;
 		if (is_open) {
 			annibale_qrtr_fresh();
 			annibale_bb_poll();
 			annibale_tftp_poll(mpss_glink_poll_rx);
+			ipa_busy = annibale_ipa_auto_tick();
 		}
-		if (modem_bb_arg != 0 && tick % 400 == 0) {
-			annibale_bb_report();
+		if (modem_bb_arg != 0) {
+			static uint64_t last_bb_report_abs = 0;
+			uint64_t now_abs = mach_absolute_time();
+			uint64_t report_ivl = 0;
+			nanoseconds_to_absolutetime(10ULL * NSEC_PER_SEC, &report_ivl);
+			if (last_bb_report_abs == 0 || (now_abs - last_bb_report_abs) >= report_ivl) {
+				last_bb_report_abs = now_abs;
+				annibale_bb_report();
+			}
 		}
-		modem_sleep_ms(annibale_bb_pending() ? 2 : is_open ? 25 : 200);
+		bool fast_poll = annibale_bb_pending() || ipa_busy || annibale_bb_in_call() || annibale_ipa_fast_poll();
+		modem_sleep_ms(fast_poll ? 1 : is_open ? 25 : 200);
 	}
 	annibale_bb_modem_reset();
 }
@@ -1023,6 +1366,14 @@ modem_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	lck_mtx_unlock(&modem_lock);
 
 	if (uio_resid(uio) == (user_ssize_t)sizeof(snap)) {
+		if (modem_bb_arg != 0) {
+			if (snap.state > MODEM_STATE_GLINK_UP) {
+				snap.state = MODEM_STATE_GLINK_UP;
+			}
+			snap.signal_bars = 0;
+			snap.rat[0] = '\0';
+			snap.operator_name[0] = '\0';
+		}
 		return uiomove((caddr_t)&snap, sizeof(snap), uio);
 	}
 	len = snprintf(line, sizeof(line),
@@ -1031,6 +1382,38 @@ modem_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 	    snap.rat[0] ? snap.rat : "None", snap.operator_name[0] ? snap.operator_name : "None",
 	    snap.mcc, snap.mnc, snap.mtu, snap.call_state, snap.sms_sent, snap.sms_received);
 	return len > 0 ? uiomove(line, (int)min((user_ssize_t)len, uio_resid(uio)), uio) : 0;
+}
+
+static int
+modem_parse_u32_args(const char *s, uint32_t *out, int max_n)
+{
+	int n = 0;
+	while (n < max_n && *s != '\0') {
+		if (*s < '0' || *s > '9') {
+			break;
+		}
+		uint32_t v = 0;
+		while (*s >= '0' && *s <= '9') {
+			v = v * 10u + (uint32_t)(*s - '0');
+			s++;
+		}
+		out[n++] = v;
+		if (*s == '_') {
+			s++;
+		} else {
+			break;
+		}
+	}
+	return n;
+}
+
+static inline void
+modem_put_le32(uint8_t *dst, uint32_t v)
+{
+	dst[0] = (uint8_t)(v & 0xffu);
+	dst[1] = (uint8_t)((v >> 8) & 0xffu);
+	dst[2] = (uint8_t)((v >> 16) & 0xffu);
+	dst[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
 static int
@@ -1053,9 +1436,140 @@ modem_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			qmi_slots[i].queried = false;
 		}
 		modem_qmi_poll_services();
+	} else if (strncmp(cmd, "dpm_open_ctrl_", 14) == 0) {
+		uint32_t args[4] = { 0, 0, 0, 0 };
+		if (modem_parse_u32_args(cmd + 14, args, 4) >= 4 && qmi_slots[SLOT_DPM].online) {
+			uint8_t tlvs[48];
+			size_t off = 0;
+			/* TLV 0x10 ctrl_port_list: count=1, len=10, "DATA5_CNTL", ep_type, iface_id (20 bytes) */
+			static const char cname[] = "DATA5_CNTL";
+			tlvs[off++] = 0x10; tlvs[off++] = 20; tlvs[off++] = 0;
+			tlvs[off++] = 1; tlvs[off++] = 10;
+			memcpy(tlvs + off, cname, 10); off += 10;
+			modem_put_le32(tlvs + off, args[0]); off += 4;
+			modem_put_le32(tlvs + off, args[1]); off += 4;
+			/* TLV 0x11 hw_data_port_list: count=1, ep, iface, rx_ep, tx_ep (17 bytes) */
+			tlvs[off++] = 0x11; tlvs[off++] = 17; tlvs[off++] = 0;
+			tlvs[off++] = 1;
+			modem_put_le32(tlvs + off, args[0]); off += 4;
+			modem_put_le32(tlvs + off, args[1]); off += 4;
+			modem_put_le32(tlvs + off, args[2]); off += 4;
+			modem_put_le32(tlvs + off, args[3]); off += 4;
+			int derr = modem_qmi_send(SLOT_DPM, QMI_DPM_OPEN_PORT, tlvs, off);
+			printf("annibale-modem: manual DPM OPEN_PORT_CTRL(%u,%u,rx=%u,tx=%u) sent (err=%d)\n",
+			    args[0], args[1], args[2], args[3], derr);
+		} else {
+			printf("annibale-modem: DPM OPEN_PORT_CTRL skipped (online=%d)\n",
+			    qmi_slots[SLOT_DPM].online ? 1 : 0);
+		}
+	} else if (strncmp(cmd, "dpm_open_", 9) == 0) {
+		uint32_t args[4] = { 0, 0, 0, 0 };
+		if (modem_parse_u32_args(cmd + 9, args, 4) >= 4 && qmi_slots[SLOT_DPM].online) {
+			uint8_t tlvs[24];
+			size_t off = 0;
+			/* TLV 0x11 hw_data_port_list: count=1, ep, iface, rx_ep, tx_ep (17 bytes) */
+			tlvs[off++] = 0x11; tlvs[off++] = 17; tlvs[off++] = 0;
+			tlvs[off++] = 1;
+			modem_put_le32(tlvs + off, args[0]); off += 4;
+			modem_put_le32(tlvs + off, args[1]); off += 4;
+			modem_put_le32(tlvs + off, args[2]); off += 4;
+			modem_put_le32(tlvs + off, args[3]); off += 4;
+			int derr = modem_qmi_send(SLOT_DPM, QMI_DPM_OPEN_PORT, tlvs, off);
+			printf("annibale-modem: manual DPM OPEN_PORT(%u,%u,rx=%u,tx=%u) sent (err=%d)\n",
+			    args[0], args[1], args[2], args[3], derr);
+		} else {
+			printf("annibale-modem: DPM OPEN_PORT skipped (online=%d)\n",
+			    qmi_slots[SLOT_DPM].online ? 1 : 0);
+		}
+	} else if (strncmp(cmd, "wda_probe", 9) == 0) {
+		if (!qmi_slots[SLOT_WDA].online) {
+			printf("annibale-modem: WDA slot not online\n");
+		} else {
+			static const uint32_t cands[][2] = {
+				{ 4u, 1u }, { 4u, 0u }, { 4u, 8u },
+				{ 5u, 0u }, { 5u, 1u }, { 2u, 1u }, { 4u, 22u },
+			};
+			int e0 = modem_qmi_send(SLOT_WDA, QMI_WDA_GET_DATA_FORMAT, NULL, 0);
+			printf("annibale-modem: wda_probe ep=(0,0) sent (err=%d)\n", e0);
+			for (unsigned ci = 0; ci < sizeof(cands) / sizeof(cands[0]); ci++) {
+				uint8_t ep_tlv[11] = { 0x10u, 0x08u, 0x00u };
+				modem_put_le32(ep_tlv + 3u, cands[ci][0]);
+				modem_put_le32(ep_tlv + 7u, cands[ci][1]);
+				int er = modem_qmi_send(SLOT_WDA, QMI_WDA_GET_DATA_FORMAT, ep_tlv, sizeof(ep_tlv));
+				printf("annibale-modem: wda_probe ep=(%u,%u) sent (err=%d)\n",
+				    cands[ci][0], cands[ci][1], er);
+			}
+		}
+	} else if (strncmp(cmd, "wda_set_", 8) == 0) {
+		uint32_t args[3] = { 0, 0, 0 };
+		if (modem_parse_u32_args(cmd + 8, args, 3) >= 3 && qmi_slots[SLOT_WDA].online) {
+			uint8_t tlvs[64];
+			size_t off = 0;
+			/* 0x11 link_prot=2 (RAW_IP), 0x12 ul_agg=proto, 0x13 dl_agg=proto */
+			static const uint8_t hdr1[] = { 0x11, 4, 0, 2, 0, 0, 0 };
+			memcpy(tlvs + off, hdr1, sizeof(hdr1)); off += sizeof(hdr1);
+			tlvs[off++] = 0x12; tlvs[off++] = 4; tlvs[off++] = 0; modem_put_le32(tlvs + off, args[2]); off += 4;
+			tlvs[off++] = 0x13; tlvs[off++] = 4; tlvs[off++] = 0; modem_put_le32(tlvs + off, args[2]); off += 4;
+			/* 0x15 dl_max_datagrams=1, 0x16 dl_max_size=2048 */
+			tlvs[off++] = 0x15; tlvs[off++] = 4; tlvs[off++] = 0; modem_put_le32(tlvs + off, 1u); off += 4;
+			tlvs[off++] = 0x16; tlvs[off++] = 4; tlvs[off++] = 0; modem_put_le32(tlvs + off, 2048u); off += 4;
+			/* 0x17 ep_id=(ep, iface) */
+			tlvs[off++] = 0x17; tlvs[off++] = 8; tlvs[off++] = 0;
+			modem_put_le32(tlvs + off, args[0]); off += 4;
+			modem_put_le32(tlvs + off, args[1]); off += 4;
+			/* 0x1b ul_max_datagrams=1, 0x1c ul_max_size=2048 */
+			tlvs[off++] = 0x1b; tlvs[off++] = 4; tlvs[off++] = 0; modem_put_le32(tlvs + off, 1u); off += 4;
+			tlvs[off++] = 0x1c; tlvs[off++] = 4; tlvs[off++] = 0; modem_put_le32(tlvs + off, 2048u); off += 4;
+			int err_s = modem_qmi_send(SLOT_WDA, QMI_WDA_SET_DATA_FORMAT, tlvs, off);
+			printf("annibale-modem: manual WDA SET_DATA_FORMAT(%u,%u,proto=%u) sent (err=%d)\n",
+			    args[0], args[1], args[2], err_s);
+		}
+	} else if (strncmp(cmd, "bind_sub", 8) == 0) {
+		static const uint8_t sub_tlv[] = { 0x01, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+		int bs_err = modem_qmi_send(SLOT_WDS, QMI_WDS_BIND_SUBSCRIPTION, sub_tlv, sizeof(sub_tlv));
+		printf("annibale-modem: manual WDS BIND_SUBSCRIPTION(PRIMARY=0) sent (err=%d)\n", bs_err);
+	} else if (strncmp(cmd, "bind_", 5) == 0) {
+		uint32_t args[4] = { 0, 0, 0, 0 };
+		int argc = modem_parse_u32_args(cmd + 5, args, 4);
+		if (argc >= 3 && qmi_slots[SLOT_WDS].online) {
+			uint8_t tlvs[24];
+			size_t off = 0;
+			tlvs[off++] = 0x10; tlvs[off++] = 8; tlvs[off++] = 0;
+			modem_put_le32(tlvs + off, args[0]); off += 4;
+			modem_put_le32(tlvs + off, args[1]); off += 4;
+			tlvs[off++] = 0x11; tlvs[off++] = 1; tlvs[off++] = 0;
+			tlvs[off++] = (uint8_t)(args[2] & 0xffu);
+			if (argc >= 4 && args[3] != 0u) {
+				tlvs[off++] = 0x13; tlvs[off++] = 4; tlvs[off++] = 0;
+				modem_put_le32(tlvs + off, args[3]); off += 4;
+			}
+			int b_err = modem_qmi_send(SLOT_WDS, QMI_WDS_BIND_MUX_DATA_PORT, tlvs, off);
+			printf("annibale-modem: manual WDS BIND_MUX(%u,%u,mux=%u,ct=%u) sent (err=%d)\n",
+			    args[0], args[1], args[2], argc >= 4 ? args[3] : 0u, b_err);
+		}
+	} else if (strncmp(cmd, "start_net_p1", 12) == 0) {
+		static const uint8_t tlvs[] = { 0x19, 0x01, 0x00, 0x04,  0x31, 0x01, 0x00, 0x01 };
+		int s_err = modem_qmi_send(SLOT_WDS, QMI_WDS_START_NET_IF, tlvs, sizeof(tlvs));
+		printf("annibale-modem: manual WDS START_NET_IF(p1) sent (err=%d)\n", s_err);
+	} else if (strncmp(cmd, "start_net", 9) == 0) {
+		static const uint8_t tlvs[] = { 0x19, 0x01, 0x00, 0x04 };
+		int s_err = modem_qmi_send(SLOT_WDS, QMI_WDS_START_NET_IF, tlvs, sizeof(tlvs));
+		printf("annibale-modem: manual WDS START_NET_IF sent (err=%d)\n", s_err);
+	} else if (strncmp(cmd, "rt_get", 6) == 0) {
+		static const uint8_t rt_tlvs[] = { 0x10, 0x04, 0x00, 0x10, 0x23, 0x00, 0x00 };
+		int r_err = modem_qmi_send(SLOT_WDS, QMI_WDS_GET_RUNTIME_SETTINGS, rt_tlvs, sizeof(rt_tlvs));
+		printf("annibale-modem: manual WDS GET_RUNTIME_SETTINGS sent (err=%d)\n", r_err);
 	} else if (strncmp(cmd, "data_up", 7) == 0) {
 		wds_data_wanted = true;
 		qmi_slots[SLOT_WDS].queried = false;
+		if (qmi_slots[SLOT_WDS].online) {
+			static const uint8_t bind_tlvs[] = {
+				0x10, 0x08, 0x00,  0x04, 0x00, 0x00, 0x00,  0x01, 0x00, 0x00, 0x00, /* ep_id=(EMBEDDED=4, iface=1) */
+				0x11, 0x01, 0x00,  0x01,                                           /* mux_id=1 */
+			};
+			int b_err = modem_qmi_send(SLOT_WDS, QMI_WDS_BIND_MUX_DATA_PORT, bind_tlvs, sizeof(bind_tlvs));
+			printf("annibale-modem: manual WDS BIND_MUX_DATA_PORT(4,1,mux=1) sent (err=%d)\n", b_err);
+		}
 		modem_qmi_poll_services();
 	} else if (strncmp(cmd, "data_down", 9) == 0) {
 		wds_data_wanted = false;
@@ -1075,6 +1589,173 @@ modem_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		modem_qmi_send(SLOT_LOC, QMI_LOC_START, loc_start_tlvs, sizeof(loc_start_tlvs));
 	} else if (strncmp(cmd, "gps_stop", 8) == 0) {
 		modem_qmi_send(SLOT_LOC, QMI_LOC_STOP, loc_stop_tlvs, sizeof(loc_stop_tlvs));
+	} else if (strncmp(cmd, "nas_nronly", 10) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_bb_req_nas33(2u, 1u, 0x0040u, 0u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "nas_ltelock", 11) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_bb_req_nas33(2u, 1u, 0x0050u, 0u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "nas_dc", 6) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_bb_req_nas33(2u, 1u, 0x005cu, 0u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "imss_q", 6) == 0) {
+		imss_q_step = 0u;
+		imss_q_tick = 0u;
+		modem_qmi_poll_services();
+	} else if (strncmp(cmd, "nas_vc", 6) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_bb_req_nas33(1u, 2u, 0x005cu, 0u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "online", 6) == 0) {
+		static const uint8_t online_tlv[] = { 0x01, 0x01, 0x00, 0x00 };
+		int s_err = modem_qmi_send(SLOT_DMS, QMI_DMS_SET_OPERATING_MODE, online_tlv, sizeof(online_tlv));
+		printf("annibale-modem: manual DMS SET_OPERATING_MODE(ONLINE) sent (err=%d)\n", s_err);
+		qmi_slots[SLOT_DMS].queried = false;
+		qmi_slots[SLOT_UIM].queried = false;
+		qmi_slots[SLOT_NAS].queried = false;
+	} else if (strncmp(cmd, "ipafw", 5) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_fw_boot();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "iparegs", 7) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_read_regs();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipacfg", 6) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_read_cfg();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "tx_icmp", 7) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_tx_icmp();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "p2_deaggr", 9) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_set_p2_cfg(0u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "p2_single", 9) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_set_p2_cfg(1u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "p2_retain", 9) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_set_p2_cfg(2u);
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipaqmi_nosmem", 13) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_qmi_start_nosmem();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "smemdump", 8) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		smem_dump_toc_and_mpss();
+		smp2p_dump_mpss_entries();
+		modem_log_crash_reason();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipaqmi_e000", 11) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_qmi_start_e000();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipaqmi_noalloc", 14) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_qmi_start_noalloc();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipaqmi24", 8) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_qmi_start_tlv24();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipasmem", 7) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_test_smem();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipaqmi", 6) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_qmi_start();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipastatus", 9) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_read_status();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipadiag", 7) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_diag();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipastep1", 8) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_step_uc_act();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipastep2", 8) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_step_ap_ep();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipagsi_ev", 9) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_gsi_ev();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipagsi_ch", 9) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_gsi_ch();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "ipagsi_cmd", 10) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_gsi_cmds();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "fwscan", 6) == 0) {
+		lck_mtx_unlock(&modem_lock);
+		annibale_ipa_fwscan();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "uim", 3) == 0) {
+		(void)modem_qmi_send(SLOT_DMS, QMI_DMS_GET_OPERATING_MODE, NULL, 0);
+		(void)modem_qmi_send(SLOT_UIM, QMI_UIM_GET_SLOTS_STATUS, NULL, 0);
+		(void)modem_qmi_send(SLOT_UIM, QMI_UIM_GET_CARD_STATUS, NULL, 0);
+		(void)modem_qmi_send(SLOT_NAS, QMI_NAS_GET_SERVING_SYSTEM, NULL, 0);
+		(void)modem_qmi_send(SLOT_NAS, QMI_NAS_GET_SYS_INFO, NULL, 0);
+		(void)modem_qmi_send(SLOT_NAS, QMI_NAS_GET_SYS_SEL_PREF, NULL, 0);
+		(void)modem_qmi_send(SLOT_NAS, QMI_NAS_GET_SIG_INFO, NULL, 0);
+		printf("annibale-modem: mpss_last_crash='%s' crashes=%u\n",
+		    mpss_last_crash[0] ? mpss_last_crash : "none", mpss_crash_count);
+		if (slot_nas_4d_len > 0u) {
+			static const char hx[] = "0123456789abcdef";
+			printf("annibale-modem: saved_4d tlv_len=%u\n", slot_nas_4d_len);
+			for (size_t off = 0; off + 3u <= slot_nas_4d_len; ) {
+				uint8_t tag = slot_nas_4d_tlvs[off];
+				uint16_t vlen = (uint16_t)(slot_nas_4d_tlvs[off + 1u] | (slot_nas_4d_tlvs[off + 2u] << 8));
+				const uint8_t *val = slot_nas_4d_tlvs + off + 3u;
+				if (off + 3u + vlen > slot_nas_4d_len) {
+					break;
+				}
+				uint16_t lim = vlen < 48u ? vlen : 48u;
+				char hexbuf[48u * 2u + 1u];
+				for (uint16_t i = 0; i < lim; i++) {
+					hexbuf[i * 2u] = hx[(val[i] >> 4) & 0xfu];
+					hexbuf[i * 2u + 1u] = hx[val[i] & 0xfu];
+				}
+				hexbuf[lim * 2u] = '\0';
+				printf("annibale-modem: saved_4d tag=0x%02x len=%u hex=%s\n",
+				    tag, vlen, hexbuf);
+				off += 3u + vlen;
+			}
+		}
+		lck_mtx_unlock(&modem_lock);
+		annibale_bb_dump_nas();
+		lck_mtx_lock(&modem_lock);
+	} else if (strncmp(cmd, "qrtr", 4) == 0) {
+		static const uint32_t svcs[] = { 0x01u, 0x02u, 0x03u, 0x05u, 0x09u, 0x0bu, 0x1au, 0x2fu, 0x31u, 0x42u };
+		static const char *const names[] = { "WDS", "DMS", "NAS", "WMS", "VOICE", "UIM", "WDA", "DPM", "IPA", "SERVREG" };
+		char line[256];
+		size_t pos = 0;
+		for (unsigned i = 0; i < sizeof(svcs) / sizeof(svcs[0]) && pos + 24u < sizeof(line); i++) {
+			uint32_t n = 0, p = 0;
+			int f = annibale_qrtr_server_find(svcs[i], &n, &p);
+			int w = snprintf(line + pos, sizeof(line) - pos, "%s%s(0x%x)=%d(%u:%u)",
+			    i ? " " : "", names[i], svcs[i], f, n, p);
+			if (w > 0) {
+				pos += (size_t)w;
+			}
+		}
+		printf("annibale-modem: qrtr %s\n", line);
 	}
 	modem_sync_sysctls();
 	lck_mtx_unlock(&modem_lock);

@@ -705,7 +705,7 @@ ui_draw_menu(int choice, int countdown, int user_interacted)
 #define SPMI_ARB_CORE   ((uintptr_t)0x0c400000ULL)
 #define SPMI_ARB_OBSRV  ((uintptr_t)0x0c440000ULL)
 
-struct spmi_btn { int usable, live, last, down; };
+struct spmi_btn { int usable, live, last, down; uint64_t last_edge; };
 struct spmi_btn_ctx { int pon_ch, pin_ch; struct spmi_btn pwr, vol_up, vol_down; };
 
 static int
@@ -754,26 +754,28 @@ spmi_buttons_init(struct spmi_btn_ctx *ctx)
 		ctx->pwr.usable = 1;
 		ctx->pwr.last = (rt & 0x80u) != 0;
 		ctx->pwr.live = !ctx->pwr.last;
-		ctx->vol_down.usable = 1;
-		ctx->vol_down.last = (rt & 0x40u) != 0;
-		ctx->vol_down.live = !ctx->vol_down.last;
+		/* PKR110 PON resin bit6 (0x40) is KEY_VOLUMEUP */
+		ctx->vol_up.usable = 1;
+		ctx->vol_up.last = (rt & 0x40u) != 0;
+		ctx->vol_up.live = !ctx->vol_up.last;
 	}
 	if (ctx->pin_ch >= 0 && spmi_obsrv_read(ctx->pin_ch, 0x04, id, 2) &&
 	    id[0] == 0x10 && id[1] >= 0x10 && id[1] <= 0x13 &&
 	    spmi_obsrv_read(ctx->pin_ch, 0x40, cfg, 8) &&
 	    (cfg[0] & 3u) == 0 && (cfg[2] & 7u) < 4 && (cfg[6] & 0x80u) != 0 &&
 	    spmi_obsrv_read(ctx->pin_ch, 0x10, &rt, 1)) {
-		ctx->vol_up.usable = 1;
-		ctx->vol_up.last = (rt & 0x01u) == 0;
-		ctx->vol_up.live = !ctx->vol_up.last;
+		/* PKR110 PM8550 GPIO6 (ppid 0x18d, active-low) is KEY_VOLUMEDOWN */
+		ctx->vol_down.usable = 1;
+		ctx->vol_down.last = (rt & 0x01u) == 0;
+		ctx->vol_down.live = !ctx->vol_down.last;
 	}
-	print("menu: spmi buttons pon_ch=%d(usable=%d) pin_ch=%d(usable=%d)\n",
-	    (uint64_t)ctx->pon_ch, (uint64_t)ctx->vol_down.usable,
-	    (uint64_t)ctx->pin_ch, (uint64_t)ctx->vol_up.usable);
+	print("menu: spmi buttons pon_ch=%d(vol_up=%d) pin_ch=%d(vol_down=%d)\n",
+	    (uint64_t)ctx->pon_ch, (uint64_t)ctx->vol_up.usable,
+	    (uint64_t)ctx->pin_ch, (uint64_t)ctx->vol_down.usable);
 }
 
 static int
-spmi_btn_edge(struct spmi_btn *b, int pressed)
+spmi_btn_edge(struct spmi_btn *b, int pressed, uint64_t now, uint64_t lockout_ticks)
 {
 	int steady = (pressed == b->last);
 	b->last = pressed;
@@ -784,7 +786,10 @@ spmi_btn_edge(struct spmi_btn *b, int pressed)
 	}
 	if (pressed == b->down) return 0;
 	b->down = pressed;
-	return pressed ? 1 : 0;
+	if (!pressed) return 0;
+	if (b->last_edge != 0 && (now - b->last_edge) < lockout_ticks) return 0;
+	b->last_edge = now;
+	return 1;
 }
 
 static void
@@ -831,6 +836,7 @@ ui_boot_menu(void)
 	while (!usb_connected && boot_menu_active && ui_now() - start_time < (freq * 3) / 2) {
 		usb_poll_command();
 	}
+	int spmi_any = spmi_btns.pwr.usable || spmi_btns.vol_up.usable || spmi_btns.vol_down.usable;
 	start_time = ui_now();
 	last_spmi_poll = start_time;
 
@@ -846,8 +852,10 @@ ui_boot_menu(void)
 		}
 		if (cin != NULL) {
 			efi_input_key key;
-			efi_status status = cin->read_key_stroke(cin, &key);
-			if (!EFI_ERROR(status)) {
+			if (spmi_any) {
+				for (int k = 0; k < 8 && !EFI_ERROR(cin->read_key_stroke(cin, &key)); k++) {
+				}
+			} else if (!EFI_ERROR(cin->read_key_stroke(cin, &key))) {
 				if (key.scan_code == 0x0001 || key.unicode_char == '+' || key.unicode_char == 'k' || key.unicode_char == '1') {
 					ui_menu_select(&choice, (choice + 2) % 3, countdown, &user_interacted);
 				} else if (key.scan_code == 0x0002 || key.unicode_char == '-' || key.unicode_char == 'j' || key.unicode_char == '2') {
@@ -861,18 +869,20 @@ ui_boot_menu(void)
 		}
 
 		uint64_t now = ui_now();
+		uint64_t lockout_ticks = freq / 5;
+		if (lockout_ticks == 0) lockout_ticks = 1;
 		if (now - last_spmi_poll >= poll_ticks) {
 			last_spmi_poll = now;
 			uint8_t rt = 0;
 			int pwr_edge = 0, up_edge = 0, down_edge = 0;
-			if ((spmi_btns.pwr.usable || spmi_btns.vol_down.usable) &&
+			if ((spmi_btns.pwr.usable || spmi_btns.vol_up.usable) &&
 			    spmi_obsrv_read(spmi_btns.pon_ch, 0x10, &rt, 1)) {
-				pwr_edge = spmi_btn_edge(&spmi_btns.pwr, (rt & 0x80u) != 0);
-				down_edge = spmi_btn_edge(&spmi_btns.vol_down, (rt & 0x40u) != 0);
+				pwr_edge = spmi_btn_edge(&spmi_btns.pwr, (rt & 0x80u) != 0, now, lockout_ticks);
+				up_edge = spmi_btn_edge(&spmi_btns.vol_up, (rt & 0x40u) != 0, now, lockout_ticks);
 			}
-			if (spmi_btns.vol_up.usable &&
+			if (spmi_btns.vol_down.usable &&
 			    spmi_obsrv_read(spmi_btns.pin_ch, 0x10, &rt, 1)) {
-				up_edge = spmi_btn_edge(&spmi_btns.vol_up, (rt & 0x01u) == 0);
+				down_edge = spmi_btn_edge(&spmi_btns.vol_down, (rt & 0x01u) == 0, now, lockout_ticks);
 			}
 			if (up_edge) {
 				ui_menu_select(&choice, (choice + 2) % 3, countdown, &user_interacted);

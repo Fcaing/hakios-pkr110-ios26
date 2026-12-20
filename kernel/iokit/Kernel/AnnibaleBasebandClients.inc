@@ -285,8 +285,29 @@ AppleBasebandPCIUserClient::externalMethod(uint32_t selector, IOExternalMethodAr
 class AppleBasebandPCIControl : public IOService
 {
 	OSDeclareDefaultStructors(AppleBasebandPCIControl);
+public:
+	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(AppleBasebandPCIControl, IOService);
+
+bool
+AppleBasebandPCIControl::start(IOService *provider)
+{
+	if (!IOService::start(provider)) {
+		return false;
+	}
+	OSNumber *bs = OSNumber::withNumber(3ULL, 32);
+	OSNumber *ls = OSNumber::withNumber(0x10000ULL, 32);
+	if (bs != NULL) {
+		setProperty("bootstage", bs);
+		bs->release();
+	}
+	if (ls != NULL) {
+		setProperty("logSnapshotBufferSize", ls);
+		ls->release();
+	}
+	return true;
+}
 
 class AppleBasebandPCIControlUserClient : public IOUserClient
 {
@@ -400,6 +421,16 @@ AppleBasebandUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		name[len] = 0;
 		IOLog("annibale-bb: AppleBaseband client \"%s\"\n", name);
 	}
+	{
+		static uint32_t bb_board_state_logged;
+		if ((selector == BBB_SEL_RESET || selector == BBB_SEL_POWERCYCLE ||
+		     selector == BBB_SEL_SET_BASEBAND_STATE || selector == BBB_SEL_SET_MANAGER_STATE) &&
+		    bb_board_state_logged < 64u) {
+			bb_board_state_logged++;
+			IOLog("annibale-bb: board sel=%u s0=%llu\n", selector,
+			    (unsigned long long)(args->scalarInputCount > 0 ? args->scalarInput[0] : 0));
+		}
+	}
 	IOLockLock(bb_lock);
 	result = bbb_control_call(&bb_board, selector, args->scalarInput, args->scalarInputCount, out, &nout);
 	IOLockUnlock(bb_lock);
@@ -445,7 +476,8 @@ IOReturn
 AppleIPAppenderUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *dispatch,
     OSObject *target, void *reference)
 {
-	static uint32_t seen;
+	static uint64_t seen;
+	static uint64_t accepted_seen;
 
 	(void)dispatch;
 	(void)target;
@@ -453,9 +485,28 @@ AppleIPAppenderUserClient::externalMethod(uint32_t selector, IOExternalMethodArg
 	if (args == NULL) {
 		return kIOReturnBadArgument;
 	}
-	if (selector < 32 && !(__atomic_fetch_or(&seen, 1u << selector, __ATOMIC_RELAXED) & (1u << selector))) {
-		IOLog("annibale-bb: AppleIPAppender selector %u (scalars %u/%u, struct %u/%u) unsupported\n", selector,
-		    args->scalarInputCount, args->scalarOutputCount, args->structureInputSize, args->structureOutputSize);
+	if (selector == 4u || selector == 6u || selector == 16u || selector == 20u) {
+		uint64_t bit = 1ULL << selector;
+		if (!(__atomic_fetch_or(&accepted_seen, bit, __ATOMIC_RELAXED) & bit)) {
+			IOLog("annibale-bb: AppleIPAppender selector %u accepted (stub)\n", selector);
+		}
+		if (selector == 6u) {
+			static const uint8_t zeros[8] = { 0 };
+			uint32_t room = args->structureOutputDescriptor != NULL ?
+			    (uint32_t)args->structureOutputDescriptor->getLength() : args->structureOutputSize;
+			uint32_t n = room < sizeof(zeros) ? room : (uint32_t)sizeof(zeros);
+			if (n > 0) {
+				return bb_copy_out(args, zeros, n);
+			}
+		}
+		return kIOReturnSuccess;
+	}
+	if (selector < 64 && !(__atomic_fetch_or(&seen, 1ULL << selector, __ATOMIC_RELAXED) & (1ULL << selector))) {
+		uint64_t s0 = args->scalarInputCount > 0 ? args->scalarInput[0] : 0;
+		uint64_t s1 = args->scalarInputCount > 1 ? args->scalarInput[1] : 0;
+		IOLog("annibale-bb: AppleIPAppender selector %u (scalars %u/%u, struct %u/%u, s0=%#llx, s1=%#llx) unsupported\n",
+		    selector, args->scalarInputCount, args->scalarOutputCount,
+		    args->structureInputSize, args->structureOutputSize, s0, s1);
 	}
 	return kIOReturnUnsupported;
 }

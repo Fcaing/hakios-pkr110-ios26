@@ -83,10 +83,12 @@ struct adreno8_space_table {
 struct adreno8_gpu_space {
 	const char *name;
 	uint32_t context;
-	/* 4 GiB at 4 KiB granule needs at most 1 L0 + 4 L1 + 2048 L2 = 2053 tables. */
-	struct adreno8_space_table tables[2064];
+#define ADRENO8_SPACE_MAX_TABLES 8400u
+#define ADRENO8_SPACE_MAX_LEAVES 10240u   /* covers 0..20 GiB in 2 MiB leaves */
+	/* 16 GiB external BOs + 4 GiB low range at 4 KiB granule fit within 8400 tables. */
+	struct adreno8_space_table tables[ADRENO8_SPACE_MAX_TABLES];
 	unsigned table_count;
-	uint16_t leaf_slot[2048];                 /* each 2 MB's level-2 table, as its index in tables[] + 1; 0: not looked up yet */
+	uint16_t leaf_slot[ADRENO8_SPACE_MAX_LEAVES]; /* each 2 MB's level-2 table, as its index in tables[] + 1; 0: not looked up yet */
 	unsigned secure_tables;           /* pages already assigned to {HLOS read/write, CP_PIXEL read} */
 	bool is_on;
 };
@@ -139,6 +141,9 @@ struct adreno8_gpu_space {
 #define GMU(n)                  (4u * (n) - 0x37000u)   /* xml dword index -> byte in this window */
 #define GPU_GBIF_CX_CONFIG      0xf000          /* the four QSB sides are the words after it */
 #define GPU_GBIF_HALT           0xf114          /* GEN8_GBIF_HALT, dword 0x3c45 */
+#define GPU_GBIF_HALT_ACK       0xf118          /* GEN8_GBIF_HALT_ACK, dword 0x3c46 */
+#define GPU_RBBM_GBIF_HALT      (4u * 0x00au)
+#define GPU_RBBM_GBIF_HALT_ACK  (4u * 0x00bu)
 #define GPU_GBIF_QSB_SIDE0      0xf00c          /* gen8_0_0_gbif_cx_regs: all four use 0x00071e20 */
 #define GPU_GBIF_QSB_VALUE      0x00071e20
 #define GPU_GBIF_CX_VALUE       0x20023000
@@ -150,7 +155,11 @@ struct adreno8_gpu_space {
 #define GMU_DCACHE_CONFIG       GMU(0x1f401)
 #define GMU_SYS_BUS_CONFIG      GMU(0x1f40f)
 #define GMU_MRC_GBIF_QOS        GMU(0x1f50b)
+#define GMU_PWR_COL_KEEPALIVE   GMU(0x1f7e4)
 #define GMU_PWR_CLK_STATUS      GMU(0x1f7e8)    /* bit 0: the 3D core's supply off; bit 1: its clock off */
+#define GMU_GX_GDSCR            0x31024u        /* 0x03d68024 - 0x03d37000 */
+#define GMU_GX_CFG_GDSCR        0x31028u        /* 0x03d68028 - 0x03d37000 */
+#define GDSC_CFG_POWER_DOWN_COMPLETE (1u << 15)
 #define GMU_PWR_GX_UP(mask)     (((mask) & 3) == 0)
 #define GMU_RPMH_POWER_STATE    GMU(0x1f7e9)
 #define GMU_CX_FAL_INTF         GMU(0x1f7ec)
@@ -182,6 +191,7 @@ struct adreno8_gpu_space {
 #define GMU_AO_INTERRUPT_STATUS GMU(0x23b05)    /* bit 0 watchdog bit, bit 3 fence error, bit 5 bus error */
 #define GMU_AO_INTERRUPT_MASK   GMU(0x23b06)
 #define GMU_RSCC_CONTROL_REQ    GMU(0x23b07)    /* bit 1: ours, for the RSC to wake */
+#define GMU_RSCC_CONTROL_SLEEP  (1u << 0)
 #define GMU_RSCC_CONTROL_ACK    GMU(0x23b08)
 #define GMU_CX_BUSY_STATUS      GMU(0x23b0c)    /* bit 23: GX/CX busy */
 #define GMU_AHB_FENCE_CTRL      GMU(0x23b10)    /* 0: a forbidden access is answered, 1: it fences the bus */
@@ -254,6 +264,7 @@ extern uint32_t adreno8_gmu_from_pll;
 extern bool adreno8_gpu_stall;
 extern bool adreno8_gpu_coherent;
 extern bool adreno8_gpu_recover_enabled;
+extern bool adreno8_recovering;
 extern uint32_t adreno8_step;
 extern uint32_t adreno8_newest_step;
 extern char adreno8_last_write[96];
@@ -435,6 +446,10 @@ bool
 adreno8_step_gx_power(void);
 void
 adreno8_speed_tick(void);
+void
+adreno8_speed_idle_tick(void);
+void
+adreno8_display_power(bool on);
 extern uint64_t adreno8_retired_total;
 void
 adreno8_speed_state(uint32_t *mhz, uint32_t *changes);

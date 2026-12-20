@@ -63,7 +63,7 @@
 #define BBQ_ERR_NOT_SUPPORTED   0x005eu
 
 #define BBQ_CHANNELS            2u      /* 0: qmux1, 1: qmux2 */
-#define BBQ_MAX_CLIENTS         64u
+#define BBQ_MAX_CLIENTS         192u
 
 static inline int
 bbq_private_service(uint32_t service)

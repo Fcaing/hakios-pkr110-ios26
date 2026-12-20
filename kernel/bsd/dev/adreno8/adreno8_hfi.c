@@ -12,6 +12,7 @@
 static unsigned adreno8_hfi_seq;
 static bool adreno8_ordinary_attempted, adreno8_ordinary_started;
 bool adreno8_hfi_tables_sent;
+static void adreno8_speed_boot_mark(void);
 
 static vm_offset_t
 adreno8_queue_header(unsigned queue)
@@ -378,6 +379,8 @@ adreno8_hfi_pump(uint32_t request, bool *ack, unsigned *notices)
 					printf("adreno8: START resource request %u failed (%d words)\n", received_id, words);
 					return false;
 				}
+			} else if (type == 0 && received_id == 155) {
+				/* benign periodic GMU telemetry 0x9b */
 			} else {
 				if (id == 10 && queue == 1) {
 					printf("adreno8: unexpected START response %#x (%d words)\n", resp[0], words);
@@ -670,6 +673,7 @@ adreno8_step_tables(void)
 		printf("adreno8: %u: the bandwidth table is in\n", adreno8_step);
 	}
 	printf("adreno8: %u: THE FIRMWARE HAS ITS ORDERS: %u speeds, %u bandwidth levels\n", adreno8_step, adreno8_gx_count, BW_COUNT);
+	adreno8_speed_boot_mark();
 	adreno8_hfi_tables_sent = true;
 	return true;
 }
@@ -720,20 +724,49 @@ adreno8_step_gx_power(void)
  *    under 60 C; at 75 C, or without a reading, speed 1 at once. The limit goes under the floor.
  * A vote the GMU does not acknowledge ends the changes for the run.
  */
-#define SPEED_TICK_NS           100000000ull
-#define SPEED_UP_PERMILLE       200
+#define SPEED_TICK_NS           20000000ull
+#define SPEED_UP_PERMILLE       180
 #define SPEED_TARGET_PERMILLE   350
 #define SPEED_DOWN_PERMILLE     100
-#define SPEED_DOWN_NS           500000000ull
-#define SPEED_HOT_TENTHS        740
-#define SPEED_COOL_TENTHS       680
-#define SPEED_CUT_TENTHS        840
+#define SPEED_DOWN_NS           600000000ull
+#define SPEED_HOT_TENTHS        860
+#define SPEED_COOL_TENTHS       800
+#define SPEED_CUT_TENTHS        950
 #define SPEED_RISE_TICKS        2
 #define SPEED_DRAIN_US          20000
 
-uint32_t adreno8_speed_floor = 1, adreno8_touch_ms = 350;
+uint32_t adreno8_speed_floor = 1, adreno8_touch_ms = 1200;
+static uint32_t adreno8_boot_ms = 45000;
 static uint32_t adreno8_speed_now = 1, adreno8_speed_changes, adreno8_speed_limit, adreno8_speed_cool_ticks;
-static uint64_t adreno8_speed_ticked, adreno8_speed_busy_seen, adreno8_speed_light_since;
+static uint64_t adreno8_speed_ticked, adreno8_speed_busy_seen, adreno8_speed_light_since, adreno8_boot_at;
+static bool adreno8_panel_off;
+
+static void
+adreno8_speed_boot_mark(void)
+{
+	PE_parse_boot_argn("adreno8_boot_ms", &adreno8_boot_ms, sizeof(adreno8_boot_ms));
+	if (adreno8_boot_at == 0) {
+		adreno8_boot_at = mach_absolute_time();
+	}
+}
+
+void
+adreno8_display_power(bool on)
+{
+	__atomic_store_n(&adreno8_panel_off, !on, __ATOMIC_RELEASE);
+}
+
+static bool
+adreno8_boot_grace_active(uint64_t now)
+{
+	uint64_t age_ns = 0;
+
+	if (__atomic_load_n(&adreno8_panel_off, __ATOMIC_ACQUIRE) || adreno8_boot_at == 0 || now < adreno8_boot_at || adreno8_boot_ms == 0) {
+		return false;
+	}
+	absolutetime_to_nanoseconds(now - adreno8_boot_at, &age_ns);
+	return age_ns < (uint64_t)adreno8_boot_ms * 1000000ULL;
+}
 
 /* For AnnibaleGPU's statistics: the speed voted last (the step 15 vote until a change) and the changes since. */
 void
@@ -748,23 +781,43 @@ adreno8_speed_tick(void)
 {
 	extern bool annibale_perfctl_gpu_interactive_active(uint64_t now);
 	extern bool annibale_gpu_focal_active(uint64_t now);
+	extern uint32_t annibale_cpufreq_batt_therm_level(void);
 	uint64_t now = mach_absolute_time(), since, light, touched, touch_age, permille, busy_ns;
-	uint32_t want = adreno8_speed_now, msg[3], floor, step_floor, load_want;
+	uint32_t want = adreno8_speed_now, msg[3], floor, step_floor, touch_floor, load_want;
+	uint32_t btlvl, bt_cap;
 	int32_t tenths = 0;
-	bool touch_boost, interactive_boost;
+	bool panel_off, boot_grace, touch_boost, interactive_boost;
 
 	if (adreno8_speed_asked <= 1 || adreno8_speed_asked >= adreno8_gx_count || !adreno8_hfi_tables_sent) {
 		return;
 	}
+	panel_off = __atomic_load_n(&adreno8_panel_off, __ATOMIC_ACQUIRE);
+	boot_grace = adreno8_boot_grace_active(now);
 	touched = annibale_cpufreq_touched();
 	absolutetime_to_nanoseconds(now - touched, &touch_age);
-	touch_boost = touched != 0 && touched <= now && touch_age < (uint64_t)adreno8_touch_ms * 1000000;
-	interactive_boost = touch_boost || annibale_perfctl_gpu_interactive_active(now) || annibale_gpu_focal_active(now);
+	touch_boost = !panel_off && touched != 0 && touched <= now && touch_age < (uint64_t)adreno8_touch_ms * 1000000;
+	interactive_boost = !panel_off && (touch_boost || annibale_perfctl_gpu_interactive_active(now) || annibale_gpu_focal_active(now));
+	floor = adreno8_speed_floor < 1 ? 1 : adreno8_speed_floor > adreno8_speed_asked ? adreno8_speed_asked : adreno8_speed_floor;
+	step_floor = MIN(MAX(floor, 4u), adreno8_speed_asked);
+	touch_floor = MIN(MAX(step_floor, 8u), adreno8_speed_asked);
+	btlvl = annibale_cpufreq_batt_therm_level();
+	bt_cap = (btlvl >= 3u) ? 5u : (btlvl == 2u) ? 8u : (btlvl == 1u) ? 11u : adreno8_speed_asked;
+	if (bt_cap > adreno8_speed_asked) {
+		bt_cap = adreno8_speed_asked;
+	}
+	if (boot_grace) {
+		floor = step_floor;
+	}
+	if (adreno8_speed_limit == 0) {
+		adreno8_speed_limit = adreno8_speed_asked;
+	}
 	absolutetime_to_nanoseconds(now - adreno8_speed_ticked, &since);
-	if (adreno8_speed_ticked != 0 && since < SPEED_TICK_NS) {
-		if (!interactive_boost || adreno8_speed_now > 1 || adreno8_speed_limit == 1) {
+	if (adreno8_speed_ticked != 0 && since < SPEED_TICK_NS && !(panel_off && adreno8_speed_now > floor)) {
+		if (!interactive_boost || adreno8_speed_now >= touch_floor || adreno8_speed_limit <= adreno8_speed_now) {
 			return;
 		}
+		permille = 0;
+	} else if (adreno8_speed_ticked != 0 && since < SPEED_TICK_NS && panel_off) {
 		permille = 0;
 	} else {
 		busy_ns = (adreno8_retired_total - adreno8_speed_busy_seen) * 10000 / 192;
@@ -773,11 +826,8 @@ adreno8_speed_tick(void)
 		adreno8_speed_ticked = now;
 		adreno8_speed_busy_seen = adreno8_retired_total;
 	}
-	if (adreno8_speed_limit == 0) {
-		adreno8_speed_limit = adreno8_speed_asked;
-	}
 	if (!annibale_gpu_temperature(&tenths) || tenths >= SPEED_CUT_TENTHS) {
-		adreno8_speed_limit = 1;
+		adreno8_speed_limit = MIN(3u, adreno8_speed_asked);
 		adreno8_speed_cool_ticks = 0;
 	} else if (tenths >= SPEED_HOT_TENTHS) {
 		uint32_t hot_floor = MIN(3u, adreno8_speed_asked);
@@ -790,11 +840,11 @@ adreno8_speed_tick(void)
 		adreno8_speed_limit++;
 		adreno8_speed_cool_ticks = 0;
 	}
-	floor = adreno8_speed_floor < 1 ? 1 : adreno8_speed_floor > adreno8_speed_asked ? adreno8_speed_asked : adreno8_speed_floor;
-	step_floor = MIN(MAX(floor, 3u), adreno8_speed_asked);
+	if (boot_grace && !panel_off && permille >= 150) {
+		interactive_boost = true;
+	}
 	if (permille >= SPEED_UP_PERMILLE || interactive_boost) {
-		uint32_t touch_floor = MIN(MAX(step_floor, 6u), adreno8_speed_asked);
-		load_want = touch_boost ? touch_floor : step_floor;
+		load_want = (touch_boost || permille >= 700) ? touch_floor : step_floor;
 		while (load_want < adreno8_speed_asked &&
 		    (uint64_t)adreno8_gx_hz[load_want] * SPEED_TARGET_PERMILLE < permille * adreno8_gx_hz[1]) {
 			load_want++;
@@ -819,7 +869,13 @@ adreno8_speed_tick(void)
 	} else {
 		adreno8_speed_light_since = 0;
 	}
-	want = MIN(MAX(want, floor), adreno8_speed_limit);
+	if (panel_off) {
+		want = floor;
+		adreno8_speed_light_since = 0;
+	} else {
+		uint32_t eff_lim = MIN(adreno8_speed_limit, bt_cap);
+		want = MIN(MAX(want, floor), eff_lim);
+	}
 	if (want == adreno8_speed_now) {
 		return;
 	}
@@ -839,6 +895,34 @@ adreno8_speed_tick(void)
 	}
 	adreno8_speed_now = want;
 	adreno8_speed_changes++;
+}
+
+/* Only submissions call adreno8_speed_tick(); the processor governor's tick lowers an idle GPU's vote. */
+void
+adreno8_speed_idle_tick(void)
+{
+	uint64_t now = mach_absolute_time(), touched = annibale_cpufreq_touched(), idle, touch_age;
+	bool panel_off = __atomic_load_n(&adreno8_panel_off, __ATOMIC_ACQUIRE);
+	bool boot_grace = adreno8_boot_grace_active(now);
+
+	if (adreno8_speed_now <= 1 || adreno8_speed_ticked == 0 || adreno8_speed_ticked > now) {
+		return;
+	}
+	if (boot_grace && adreno8_speed_now <= MIN(8u, adreno8_speed_asked)) {
+		return;
+	}
+	absolutetime_to_nanoseconds(now - adreno8_speed_ticked, &idle);
+	absolutetime_to_nanoseconds(touched != 0 && touched <= now ? now - touched : now, &touch_age);
+	uint32_t floor = adreno8_speed_floor < 1 ? 1 : adreno8_speed_floor > adreno8_speed_asked ? adreno8_speed_asked : adreno8_speed_floor;
+	if ((panel_off && adreno8_speed_now > floor) || (idle >= SPEED_DOWN_NS && (panel_off || touch_age >= (uint64_t)adreno8_touch_ms * 1000000))) {
+		uint32_t before = adreno8_speed_now;
+
+		adreno8_speed_tick();
+		if (adreno8_speed_now < before) {
+			printf("adreno8: idle GPU speed %u -> %u MHz\n", adreno8_gx_hz[before] / 1000000,
+			    adreno8_gx_hz[adreno8_speed_now] / 1000000);
+		}
+	}
 }
 
 /* ---- step 16: the last look ------------------------------------------------------------------------------------ */

@@ -24,6 +24,9 @@ boot_image_is_loader(const uint8_t *head, uint64_t len)
 	}
 	uint32_t page = *(const uint32_t *)(head + 36);
 	uint32_t version = *(const uint32_t *)(head + 40);
+	if (version == 4) {
+		return len >= 4098u && head[4096] == 0x1f && head[4097] == 0x8b;
+	}
 	if (version != 1 || page < 2048 || page + 2 > len) {
 		return 0;
 	}

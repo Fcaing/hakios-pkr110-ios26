@@ -95,7 +95,7 @@ uint32_t adreno8_skip_steps, adreno8_pause_ms = 2200, adreno8_fine, adreno8_watc
 
 uint32_t adreno8_speed_asked;                  /* adreno8_speed: the speed once drawing, 1 the slowest (adreno8_speed_tick) */
 
-uint32_t adreno8_inflight = 4;                 /* adreno8_inflight (adreno8_context_submit) */
+uint32_t adreno8_inflight = 8;                 /* adreno8_inflight (adreno8_context_submit) */
 
 uint32_t adreno8_gmu_from_pll;                 /* adreno8_gmuclk */
 
@@ -123,8 +123,7 @@ adreno8_say(const char *format, ...)
 	va_end(list);
 	/* printf lands in the loader's log through console_write; write the line
 	   directly only when printf cannot run */
-	if (!ml_get_interrupts_enabled() ||
-	    disable_serial_output || disable_kprintf_output) {
+	if (!ml_get_interrupts_enabled() || disable_serial_output) {
 		loader_log_line(line);
 	} else {
 		printf("%s", line);
@@ -394,9 +393,11 @@ adreno8_init(void)
 	PE_parse_boot_argn("adreno8_gmuclk", &adreno8_gmu_from_pll, sizeof(adreno8_gmu_from_pll));
 	adreno8_gpu8_keep = PE_parse_boot_argn("adreno8_keep", &one, sizeof(one)) && one != 0;
 	one = 0;
-	adreno8_gpu8_ifpc = PE_parse_boot_argn("adreno8_ifpc", &one, sizeof(one)) && one != 0;
+	one = 1;
+	adreno8_gpu8_ifpc = !(PE_parse_boot_argn("adreno8_ifpc", &one, sizeof(one)) && one == 0);
 	one = 0;
-	adreno8_gpu8_preempt = PE_parse_boot_argn("adreno8_preempt", &one, sizeof(one)) && one != 0;
+	one = 1;
+	adreno8_gpu8_preempt = !(PE_parse_boot_argn("adreno8_preempt", &one, sizeof(one)) && one == 0);
 	one = 0;
 	adreno8_gpu8_return = PE_parse_boot_argn("adreno8_return", &one, sizeof(one)) && one != 0;
 	one = 0;
@@ -419,7 +420,8 @@ adreno8_init(void)
 	one = 0;
 	adreno8_gpu_coherent = PE_parse_boot_argn("gpu_coherent", &one, sizeof(one)) && one == 1;
 	one = 0;
-	adreno8_gpu_recover_enabled = PE_parse_boot_argn("gpu_recover", &one, sizeof(one)) && one == 1;
+	one = 1;
+	adreno8_gpu_recover_enabled = !(PE_parse_boot_argn("gpu_recover", &one, sizeof(one)) && one == 0);
 	PE_parse_boot_argn("adreno8_skip", &adreno8_skip_steps, sizeof(adreno8_skip_steps));
 	PE_parse_boot_argn("adreno8_empty_powerup", &empty_powerup, sizeof(empty_powerup));
 	PE_parse_boot_argn("adreno8_raw_nop", &raw_nop, sizeof(raw_nop));
@@ -478,6 +480,7 @@ adreno8_init(void)
 		adreno8_gpu8_block_stop();
 	}
 	printf("adreno8: over; the system goes on starting\n");
+	adreno8_quiet = true;
 	adreno8_init_done = true;
 	if (adreno8_gpu8_return) {
 		printf("adreno8: adreno8_return: the boot goes on from in here, as the POCO X5 Pro's adreno_return does\n");

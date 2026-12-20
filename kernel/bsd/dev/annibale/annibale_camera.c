@@ -55,6 +55,25 @@ static struct annibale_camera_capture cam_capture;
 static lck_grp_t *cam_lock_grp;
 static lck_mtx_t *cam_lock;
 static bool cam_is_open = false;
+static bool cam_hw_powered = false;
+static bool cam_probe_cached = false;
+static uint32_t cam_lazy_power = 1;
+
+static bool cam_hardware_power_up(void);
+
+static bool
+cam_ensure_hw_powered_locked(void)
+{
+	if (cam_hw_powered) {
+		return true;
+	}
+	if (!cam_hardware_power_up()) {
+		return false;
+	}
+	cam_hw_powered = true;
+	cam_probe_cached = true;
+	return true;
+}
 static uint64_t cam_frame_seq = 0;
 static uint32_t current_exposure = 1000;
 static uint32_t current_gain = 256;     /* 1x */
@@ -442,7 +461,12 @@ annibale_cam_open(dev_t dev __unused, int flags __unused, int devtype __unused, 
 		lck_mtx_unlock(cam_lock);
 		return EBUSY;
 	}
-	if (!cam_hardware_power_up()) {
+	if (cam_lazy_power != 0 && cam_probe_cached) {
+		if (!cam_region_alloc()) {
+			lck_mtx_unlock(cam_lock);
+			return EIO;
+		}
+	} else if (!cam_ensure_hw_powered_locked()) {
 		lck_mtx_unlock(cam_lock);
 		return EIO;
 	}
@@ -461,11 +485,14 @@ annibale_cam_close(dev_t dev __unused, int flags __unused, int devtype __unused,
 	if (cam_is_open) {
 		cam_is_open = false;
 		if (!cam_capture_resources_held()) {
-			if (!cam_native_release()) {
+			if (cam_hw_powered && !cam_native_release()) {
 				cam_capture.state = ANNIBALE_CAM_CAPTURE_HELD;
 				cam_capture.error = EIO;
 			} else {
-				cam_hardware_power_down();
+				if (cam_hw_powered) {
+					cam_hardware_power_down();
+					cam_hw_powered = false;
+				}
 				if (cam_profile != NULL) {
 					kfree_data(cam_profile, cam_profile->bytes ? cam_profile->bytes : CAM_NATIVE_PROFILE_BYTES);
 					cam_profile = NULL;
@@ -495,6 +522,10 @@ annibale_cam_read(dev_t dev __unused, struct uio *uio, int ioflag __unused)
 
 	lck_mtx_lock(cam_lock);
 	if (!cam_is_open) {
+		lck_mtx_unlock(cam_lock);
+		return EIO;
+	}
+	if (!cam_ensure_hw_powered_locked()) {
 		lck_mtx_unlock(cam_lock);
 		return EIO;
 	}
@@ -606,10 +637,13 @@ annibale_cam_write(dev_t dev __unused, struct uio *uio, int ioflag __unused)
 				error = cam_profile_validate(profile, cmd.bytes);
 			}
 			lck_mtx_lock(cam_lock);
+			if (error == 0 && !(cam_lazy_power != 0 && cam_probe_cached) && !cam_ensure_hw_powered_locked()) {
+				error = EIO;
+			}
 			if (error == 0) {
 				if (!cam_is_open || cam_capture_resources_held()) {
 					error = EBUSY;
-				} else if (cam_profile != NULL && !cam_native_release()) {
+				} else if (cam_profile != NULL && cam_hw_powered && !cam_native_release()) {
 					cam_capture.state = ANNIBALE_CAM_CAPTURE_HELD;
 					cam_capture.error = EIO;
 					error = EIO;
@@ -629,6 +663,10 @@ annibale_cam_write(dev_t dev __unused, struct uio *uio, int ioflag __unused)
 		}
 
 		lck_mtx_lock(cam_lock);
+		if (!cam_ensure_hw_powered_locked()) {
+			lck_mtx_unlock(cam_lock);
+			return EIO;
+		}
 		if (cam_profile != NULL && cmd.command == ANNIBALE_CAMERA_EXPOSURE) {
 			if (cam_capture_resources_held()) {
 				error = EBUSY;
@@ -693,6 +731,10 @@ annibale_cam_write(dev_t dev __unused, struct uio *uio, int ioflag __unused)
 	buf[prefix_bytes + tail] = '\0';
 
 	lck_mtx_lock(cam_lock);
+	if (!cam_ensure_hw_powered_locked()) {
+		lck_mtx_unlock(cam_lock);
+		return EIO;
+	}
 	if (cam_profile != NULL || cam_hw_mmio != 0) {
 		error = cam_capture_resources_held() ? EBUSY : ENOTSUP;
 		lck_mtx_unlock(cam_lock);
@@ -739,6 +781,10 @@ annibale_cam_ioctl(dev_t dev __unused, u_long cmd, caddr_t data, int flags __unu
 			return EINVAL;
 		}
 		lck_mtx_lock(cam_lock);
+		if (!cam_ensure_hw_powered_locked()) {
+			lck_mtx_unlock(cam_lock);
+			return EIO;
+		}
 		cam_native_capture();
 		memcpy(data, &cam_capture, sizeof(cam_capture));
 		lck_mtx_unlock(cam_lock);
@@ -790,6 +836,10 @@ annibale_cam_ioctl(dev_t dev __unused, u_long cmd, caddr_t data, int flags __unu
 			return EINVAL;
 		}
 		lck_mtx_lock(cam_lock);
+		if (!cam_ensure_hw_powered_locked()) {
+			lck_mtx_unlock(cam_lock);
+			return EIO;
+		}
 		int err = cam_native_eeprom_ioctl(req);
 		lck_mtx_unlock(cam_lock);
 		return err;
@@ -817,16 +867,16 @@ static const struct cdevsw annibale_cam_cdevsw = {
 static void
 annibale_cam_diag_thread(void *param __unused, wait_result_t res __unused)
 {
-	uint32_t after_s = 5;
+	uint32_t after_s = (boot_cam_level >= 5) ? 2 : 5;
 	(void)PE_parse_boot_argn("cam_after", &after_s, sizeof(after_s));
 	delay_for_interval(after_s * 1000u, NSEC_PER_MSEC);
 
 	lck_mtx_lock(cam_lock);
 	bool was_open = cam_is_open;
-	if (!was_open) {
-		(void)cam_hardware_power_up();
+	if (!was_open && !cam_probe_cached) {
+		(void)cam_ensure_hw_powered_locked();
 	}
-	say("cam=%u probe: TITAN_TOP_GDSCR=0x%08x CFG_GDSCR=0x%08x CSID_VER=0x%08x IFE_VER=0x%08x smmu=%u dma=%u wide=0x%04x front=0x%04x\n",
+	say("cam=%u probe: TITAN_TOP_GDSCR=0x%08x CFG_GDSCR=0x%08x CSID_VER=0x%08x IFE_VER=0x%08x smmu=%u dma=%u wide=0x%04x front=0x%04x cached=%u\n",
 	    boot_cam_level,
 	    reg_rd(camcc_base, CAMCC_TITAN_TOP_GDSC),
 	    reg_rd(camcc_base, CAMCC_TITAN_TOP_CFG_GDSCR),
@@ -834,9 +884,10 @@ annibale_cam_diag_thread(void *param __unused, wait_result_t res __unused)
 	    cached_ife_ver,
 	    cam_smmu_slot,
 	    cam_hw_dma_verified ? 1u : 0u,
-	    wide_chip_id, front_chip_id);
-	if (!was_open && boot_cam_level < 5) {
+	    wide_chip_id, front_chip_id, cam_probe_cached ? 1u : 0u);
+	if (!was_open && cam_hw_powered) {
 		cam_hardware_power_down();
+		cam_hw_powered = false;
 	}
 	lck_mtx_unlock(cam_lock);
 	thread_terminate(current_thread());
@@ -1028,6 +1079,7 @@ annibale_camera_return_quiesce(void)
 		    reg_rd(camcc_base, CAMCC_TITAN_TOP_GDSC) | GDSC_SW_COLLAPSE);
 	}
 	cam_is_open = false;
+	cam_hw_powered = false;
 	cam_sensor_streaming = false;
 	cam_ife_lite_clks_on = false;
 	if (cam_capture.state == ANNIBALE_CAM_CAPTURE_RUNNING) {
@@ -1053,6 +1105,7 @@ annibale_camera_init(void)
 	(void)PE_parse_boot_argn("cam_keep_stream", &boot_cam_keep_stream, sizeof(boot_cam_keep_stream));
 	(void)PE_parse_boot_argn("cam_pdaf", &boot_cam_pdaf, sizeof(boot_cam_pdaf));
 	(void)PE_parse_boot_argn("cam_wm_prefetch", &boot_cam_wm_prefetch, sizeof(boot_cam_wm_prefetch));
+	(void)PE_parse_boot_argn("cam_lazy_power", &cam_lazy_power, sizeof(cam_lazy_power));
 	if (PE_parse_boot_argn("cam", &cam_arg, sizeof(cam_arg))) {
 		if (cam_arg == 0) {
 			say("cam=0: camera driver disabled by boot-arg\n");
@@ -1080,7 +1133,7 @@ annibale_camera_init(void)
 		say("warning: failed to allocate cdevsw major for camera\n");
 	}
 
-	if (boot_cam_level >= 1 && boot_cam_level <= 4) {
+	if (boot_cam_level >= 1) {
 		thread_t th;
 		if (kernel_thread_start(annibale_cam_diag_thread, NULL, &th) == KERN_SUCCESS) {
 			thread_deallocate(th);

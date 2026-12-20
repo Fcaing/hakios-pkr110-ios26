@@ -532,6 +532,21 @@ annibale_ufs_part_read(const char *part_name, uint64_t offset, void *buf, uint64
 	return ENOENT;
 }
 
+uint64_t
+annibale_ufs_part_size(const char *part_name)
+{
+	if (!ufs_ready || part_name == NULL) {
+		return 0;
+	}
+	for (uint32_t i = 0; i < ufs_parts; i++) {
+		if ((ufs_page->part[i].flags & BLOCK_PART_UNIT) == 0 &&
+		    strcmp(ufs_page->part[i].name, part_name) == 0) {
+			return ufs_part_bytes(i);
+		}
+	}
+	return 0;
+}
+
 static bool
 ufs_fat83_name(const char *name, char out11[11])
 {

@@ -58,11 +58,16 @@ bool annibale_platform_is_annibale(void);
 void annibale_input_init(void);
 void annibale_virtio_input_init(void);   /* boot-arg virtio_input=1: QEMU's virtio pointer and keyboard */
 void annibale_goodix_init(void);
-void annibale_s3910_init(void);         /* boot-arg touchscreen=1: the phone's Goodix touch screen */
+void annibale_goodix_display_power(bool on);
+void annibale_s3910_init(void);
+void annibale_s3910_display_power(bool on);
+void annibale_touch_display_power(bool on);
+void annibale_cpufreq_display_power(bool on);         /* boot-arg touchscreen=1: the phone's Goodix touch screen */
 void annibale_ufs_init(void);           /* ufs=2 to xnuloader: the phone's storage, read only, through the loader (ufs_shared_pa=) */
 void annibale_ufs_report(const char *when); /* where reading the storage has spent its time so far */
 bool annibale_ufs_dev(dev_t dev);           /* one of the storage's devices */
 int annibale_battery_temperature(void);  /* the battery's temperature in C, -273 while it is not known */
+int annibale_battery_temperature_tenths(void); /* battery temperature in tenths of C, -2730 while unknown */
 /*
  * How the battery is, as the audio DSP's battery manager says (bsd/dev/annibale_adsp.c, with adsp=1):
  * handed to bsd/dev/annibale/annibale_battery_state.c, which keeps it for the sysctls kern.annibale.battery_* and
@@ -108,6 +113,7 @@ bool annibale_wifi_radio_address(uint8_t *address);      /* the radio's own addr
  * The GPU kept on, for iokit/Kernel/AnnibaleGPU.cpp (implemented in bsd/dev/annibale/annibale_gpu_dispatch.c).
  */
 bool annibale_gpu_ready(void);
+bool annibale_gpu_splash_zc_ready(void);
 bool annibale_gpu_parameter(uint32_t which, uint64_t *value);
 /* A GPU address for `size` bytes, 0 when refused; `refusal` then says why (ADRENO8_BO_REFUSE_* of
  * bsd/dev/adreno8/adreno8_bo_private.h, which this header's readers repeat by value). */
@@ -117,6 +123,7 @@ void annibale_gpu_space(uint64_t *used, uint32_t *live, uint64_t *largest, unsig
     uint64_t *lost, uint32_t *refused);
 extern uint32_t gpu_va;                 /* boot-arg gpu_va: 0 as before, 1 describe the addresses, 2 also guard them */
 bool annibale_gpu_map(uint64_t address, uint64_t phys, bool read_only);
+bool annibale_gpu_map_range(uint64_t address, uint64_t phys, uint64_t size, bool read_only);
 /* Commit prior map writes. Failure retains ownership of any entries already installed. */
 bool annibale_gpu_mapped(void);
 /* True only after all requested PTEs are removed and TLB synchronization completes. */
@@ -140,8 +147,10 @@ uint32_t annibale_gpu_retired_for(uint32_t fence);
 bool annibale_gpu_progress(uint64_t *sig);
 void annibale_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7]);
 void annibale_gpu_speed(uint32_t *mhz, uint32_t *changes);      /* the A830's speed and its changes; 0 and 0 elsewhere */
+void annibale_gpu_display_power(bool on);
 void annibale_gpu_report(const char *why);
 bool annibale_gpu_recover(void);
+void annibale_gpu_recover_diag(char *buf, size_t len);
 void annibale_gpu_stop(void);
 #endif
 

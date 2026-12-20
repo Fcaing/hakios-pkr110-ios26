@@ -107,6 +107,7 @@ IOMobileFramebufferUserClient::armVSync(void)
 void
 IOMobileFramebufferUserClient::vsync(void)
 {
+	__atomic_fetch_add(&gFBVSyncTicks, 1, __ATOMIC_RELAXED);
 	OSAsyncReference64 ref;
 	io_user_reference_t args[6];
 	uint64_t now;
@@ -130,6 +131,7 @@ IOMobileFramebufferUserClient::vsync(void)
 	}
 	IOLockUnlock(fLock);
 	if (send) {
+		__atomic_fetch_add(&gFBVSyncNotifications, 1, __ATOMIC_RELAXED);
 		sendAsyncResult64WithOptions(ref, kIOReturnSuccess, args, 6, kIOUserNotifyOptionCanDrop);
 	}
 }
@@ -241,17 +243,53 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		return kIOReturnSuccess;
 	}
 
-	case kFBMethodSwapWait:                         /* a swap is on the screen as soon as it is made */
+	case kFBMethodSwapWait: {
+		uint32_t swapID = args->scalarInputCount > 0 ? (uint32_t) in[0] : 0u;
+		uint32_t flags = args->scalarInputCount > 1 ? (uint32_t) in[1] : 0u;
 		if (gTouchLat) {
 			annibale_tl("tl: w %llu %#llx %#llx at %llu\n", args->scalarInputCount > 0 ? in[0] : 0,
 			    args->scalarInputCount > 1 ? in[1] : 0, args->scalarInputCount > 2 ? in[2] : 0, micros(mach_absolute_time()));
 		}
+		if (swapID != 0u) {
+			return fOwner->swapWait(swapID, flags);
+		}
 		return kIOReturnSuccess;
-	case kFBMethodSwapSignal:
+	}
 	case kFBMethodSwapCancel:
 	case kFBMethodSwapCancelAll:
-	case kFBMethodRequestPowerChange:
+		fOwner->advanceSwapLatchedToCurrent();
+		return kIOReturnSuccess;
+	case kFBMethodSwapSignal:
 	case kFBMethodChangeFrameInfo:
+		return kIOReturnSuccess;
+
+	case kFBMethodRequestPowerChange:
+		if (args->scalarInputCount == 1 && in[0] <= 1) {
+			bool on = (in[0] == 1);
+			annibale_touch_display_power(on);
+			annibale_cpufreq_display_power(on);
+		}
+		if (gFBIdleProbe != 0 && args->scalarInputCount == 1 && in[0] <= 1) {
+			IOLockLock(fOwner->fLock);
+			fOwner->fPowerOffRequested = (in[0] == 0);
+			annibale_tl("fb power: request=%llu last_frame=%u last_at=%llu at=%llu us\n",
+			    in[0], fOwner->fLastFrameRefresh, micros(fOwner->fLastFrame), micros(mach_absolute_time()));
+			if (in[0] == 1) {
+				fOwner->fScreenOffDeadline = 0;
+				if (fOwner->fScreenOffCall != NULL) {
+					thread_call_cancel(fOwner->fScreenOffCall);
+				}
+				if (!flip_resume_probe("selector12")) {
+					IOLockUnlock(fOwner->fLock);
+					return kIOReturnIOError;
+				}
+			} else if (fOwner->fScreenOffCall != NULL) {
+				clock_interval_to_deadline(500, kMillisecondScale, &fOwner->fScreenOffDeadline);
+				thread_call_enter_delayed(fOwner->fScreenOffCall, fOwner->fScreenOffDeadline);
+			}
+			fOwner->fTraceNextPowerLatch = true;
+			IOLockUnlock(fOwner->fLock);
+		}
 		return kIOReturnSuccess;
 
 	case kFBMethodNotifications:                    /* in: callback (0 = off), its argument, type, 0 */
@@ -373,10 +411,30 @@ publishDisplayNode(void)
  */
 
 /* Metal's step 2 reads exactly these two, in this order, off this service (docs/metal.md 1). */
-#define kAcceleratorPluginNameKey      "MetalPluginName"
-#define kAcceleratorPluginClassNameKey "MetalPluginClassName"
+#define kAcceleratorPluginNameKey            "MetalPluginName"
+#define kAcceleratorPluginClassNameKey       "MetalPluginClassName"
+#define kAcceleratorGLESMetalBundleNameKey   "IOGLESMetalBundleName"
+#define kAcceleratorGLESBundleNameKey        "IOGLESBundleName"
+#define kAcceleratorGLESDefaultUseMetalKey   "IOGLESDefaultUseMetal"
+#define kAcceleratorAnnibaleMetalPluginName  "AnnibaleMetal"
+#define kAcceleratorDefaultGLESMetalBundle   "AppleMetalGLRenderer"
 
 static bool gAcceleratorTakesProperties;        /* boot-arg metal=1 */
+
+static bool
+acceleratorKeyIsString(const OSSymbol * key)
+{
+	return key->isEqualTo(kAcceleratorPluginNameKey) ||
+	       key->isEqualTo(kAcceleratorPluginClassNameKey) ||
+	       key->isEqualTo(kAcceleratorGLESMetalBundleNameKey) ||
+	       key->isEqualTo(kAcceleratorGLESBundleNameKey);
+}
+
+static bool
+acceleratorKeyIsBool(const OSSymbol * key)
+{
+	return key->isEqualTo(kAcceleratorGLESDefaultUseMetalKey);
+}
 
 class IOAcceleratorES : public IOService
 {
@@ -425,6 +483,9 @@ IOAcceleratorES::setProperties(OSObject * properties)
 	OSCollectionIterator * keys;
 	OSObject * next;
 	char who[32] = "?";
+	bool hasExplicitGLESMetal = false;
+	bool setAnnibaleMetal = false;
+	bool removedMetalPlugin = false;
 
 	if (!gAcceleratorTakesProperties) {
 		static unsigned said;
@@ -445,36 +506,105 @@ IOAcceleratorES::setProperties(OSObject * properties)
 	proc_selfname(who, sizeof(who));
 	while ((next = keys->getNextObject()) != NULL) {
 		const OSSymbol * key = OSDynamicCast(OSSymbol, next);
+		bool isStrKey;
+		bool isBoolKey;
 
-		if (key == NULL || (!key->isEqualTo(kAcceleratorPluginNameKey) &&
-		    !key->isEqualTo(kAcceleratorPluginClassNameKey))) {
-			IOLog("IOAcceleratorES: refusing what %s sent: only " kAcceleratorPluginNameKey " and "
-			    kAcceleratorPluginClassNameKey " are taken here\n", who);
+		if (key == NULL) {
+			IOLog("IOAcceleratorES: refusing non-symbol key from %s\n", who);
 			keys->release();
 			return kIOReturnUnsupported;
 		}
-		if (OSDynamicCast(OSString, dict->getObject(key)) == NULL) {
-			IOLog("IOAcceleratorES: refusing \"%s\" from %s: Metal reads it as a CFString\n",
-			    key->getCStringNoCopy(), who);
+		isStrKey = acceleratorKeyIsString(key);
+		isBoolKey = acceleratorKeyIsBool(key);
+		if (!isStrKey && !isBoolKey) {
+			IOLog("IOAcceleratorES: refusing \"%s\" from %s: only " kAcceleratorPluginNameKey ", "
+			    kAcceleratorPluginClassNameKey ", " kAcceleratorGLESMetalBundleNameKey ", "
+			    kAcceleratorGLESBundleNameKey " and " kAcceleratorGLESDefaultUseMetalKey
+			    " are taken here\n", key->getCStringNoCopy(), who);
 			keys->release();
-			return kIOReturnBadArgument;
+			return kIOReturnUnsupported;
+		}
+		OSObject * val = dict->getObject(key);
+		if (isStrKey) {
+			OSString * sval = OSDynamicCast(OSString, val);
+
+			if (sval == NULL) {
+				IOLog("IOAcceleratorES: refusing \"%s\" from %s: expected CFString\n",
+				    key->getCStringNoCopy(), who);
+				keys->release();
+				return kIOReturnBadArgument;
+			}
+			if (key->isEqualTo(kAcceleratorGLESMetalBundleNameKey)) {
+				hasExplicitGLESMetal = true;
+			} else if (key->isEqualTo(kAcceleratorPluginNameKey)) {
+				if (sval->getLength() == 0) {
+					removedMetalPlugin = true;
+				} else if (sval->isEqualTo(kAcceleratorAnnibaleMetalPluginName)) {
+					setAnnibaleMetal = true;
+				}
+			}
+		} else {
+			OSBoolean * bval = OSDynamicCast(OSBoolean, val);
+			OSString * sval = OSDynamicCast(OSString, val);
+
+			if (bval == NULL && (sval == NULL || sval->getLength() != 0)) {
+				IOLog("IOAcceleratorES: refusing \"%s\" from %s: expected CFBoolean or empty CFString\n",
+				    key->getCStringNoCopy(), who);
+				keys->release();
+				return kIOReturnBadArgument;
+			}
 		}
 	}
 	keys->reset();
 	while ((next = keys->getNextObject()) != NULL) {
 		const OSSymbol * key = OSDynamicCast(OSSymbol, next);
-		OSString * value = OSDynamicCast(OSString, dict->getObject(key));
+		OSObject * val = dict->getObject(key);
 
-		if (value->getLength() == 0) {
-			removeProperty(key);
-			IOLog("IOAcceleratorES: %s removed by %s\n", key->getCStringNoCopy(), who);
-		} else if (setProperty(key, value)) {
-			IOLog("IOAcceleratorES: %s = %s, set by %s\n", key->getCStringNoCopy(),
-			    value->getCStringNoCopy(), who);
+		if (acceleratorKeyIsBool(key)) {
+			OSBoolean * bval = OSDynamicCast(OSBoolean, val);
+
+			if (bval == NULL) {
+				removeProperty(key);
+				IOLog("IOAcceleratorES: %s removed by %s\n", key->getCStringNoCopy(), who);
+			} else if (setProperty(key, bval)) {
+				IOLog("IOAcceleratorES: %s = %s, set by %s\n", key->getCStringNoCopy(),
+				    bval->getValue() ? "true" : "false", who);
+			} else {
+				IOLog("IOAcceleratorES: %s could not be set\n", key->getCStringNoCopy());
+				keys->release();
+				return kIOReturnNoMemory;
+			}
 		} else {
-			IOLog("IOAcceleratorES: %s could not be set\n", key->getCStringNoCopy());
-			keys->release();
-			return kIOReturnNoMemory;
+			OSString * value = OSDynamicCast(OSString, val);
+
+			if (value->getLength() == 0) {
+				removeProperty(key);
+				IOLog("IOAcceleratorES: %s removed by %s\n", key->getCStringNoCopy(), who);
+			} else if (setProperty(key, value)) {
+				IOLog("IOAcceleratorES: %s = %s, set by %s\n", key->getCStringNoCopy(),
+				    value->getCStringNoCopy(), who);
+			} else {
+				IOLog("IOAcceleratorES: %s could not be set\n", key->getCStringNoCopy());
+				keys->release();
+				return kIOReturnNoMemory;
+			}
+		}
+	}
+	if (!hasExplicitGLESMetal) {
+		if (setAnnibaleMetal) {
+			if (setProperty(kAcceleratorGLESMetalBundleNameKey, kAcceleratorDefaultGLESMetalBundle)) {
+				IOLog("IOAcceleratorES: %s = %s, synced with %s by %s\n",
+				    kAcceleratorGLESMetalBundleNameKey, kAcceleratorDefaultGLESMetalBundle,
+				    kAcceleratorAnnibaleMetalPluginName, who);
+			} else {
+				IOLog("IOAcceleratorES: %s could not be set\n", kAcceleratorGLESMetalBundleNameKey);
+				keys->release();
+				return kIOReturnNoMemory;
+			}
+		} else if (removedMetalPlugin) {
+			removeProperty(kAcceleratorGLESMetalBundleNameKey);
+			IOLog("IOAcceleratorES: %s removed (synced with %s) by %s\n",
+			    kAcceleratorGLESMetalBundleNameKey, kAcceleratorPluginNameKey, who);
 		}
 	}
 	keys->release();
@@ -485,20 +615,23 @@ static void
 publishAccelerator(IOService * provider)
 {
 	IOAcceleratorES * accelerator = OSTypeAlloc(IOAcceleratorES);
-	uint32_t metal = 0, metal_native = 1;
+	uint32_t metal = 0, metal_native = 1, metal_gpu2 = 0;
 
 	gAcceleratorTakesProperties = PE_parse_boot_argn("metal", &metal, sizeof(metal)) && metal != 0;
 	PE_parse_boot_argn("metal_native", &metal_native, sizeof(metal_native));
+	PE_parse_boot_argn("metal_gpu2", &metal_gpu2, sizeof(metal_gpu2));
 	if (accelerator != NULL && accelerator->init() && accelerator->attach(provider)) {
 		accelerator->setName("sgx");
 		if (gAcceleratorTakesProperties && metal_native != 0) {
-			accelerator->setProperty(kAcceleratorPluginNameKey, "AnnibaleMetal");
-			accelerator->setProperty(kAcceleratorPluginClassNameKey, "AnnibaleMetalDevice");
+			accelerator->setProperty(kAcceleratorPluginNameKey, kAcceleratorAnnibaleMetalPluginName);
+			accelerator->setProperty(kAcceleratorPluginClassNameKey,
+			    metal_gpu2 != 0 ? "NativeAdrenoMetalDevice" : "AnnibaleMetalDevice");
+			accelerator->setProperty(kAcceleratorGLESMetalBundleNameKey, kAcceleratorDefaultGLESMetalBundle);
 		}
 		accelerator->registerService();
 		if (gAcceleratorTakesProperties) {
-			IOLog("IOAcceleratorES: metal=%u metal_native=%u: service published\n",
-			    metal, metal_native);
+			IOLog("IOAcceleratorES: metal=%u metal_native=%u metal_gpu2=%u GLES=%s: service published\n",
+			    metal, metal_native, metal_gpu2, kAcceleratorDefaultGLESMetalBundle);
 		}
 	}
 	OSSafeReleaseNULL(accelerator);

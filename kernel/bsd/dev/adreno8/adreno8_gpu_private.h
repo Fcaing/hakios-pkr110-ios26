@@ -104,6 +104,7 @@ struct a8_protect_span { uint32_t reg, start, end, noaccess; };
 #define GEN8_RBBM_GBIF_HALT 0x00a
 #define GEN8_RBBM_GBIF_HALT_ACK 0x00b
 #define GEN8_RBBM_INTERFACE_HANG_INT_CNTL 0x02f
+#define GEN8_RBBM_INT_CLEAR_CMD 0x061
 #define GEN8_RBBM_INT_0_MASK 0x062
 #define GEN8_RBBM_INT_0_STATUS 0x06a
 #define GEN8_RBBM_STATUS 0x012
@@ -515,8 +516,25 @@ bool adreno8_gpu_cp_init(void);
 bool adreno8_gpu_cp_ready(void);
 /* Caller must successfully authenticate PAS 13 before this transition. */
 bool adreno8_gpu_secure_exit(void);
+static inline uint32_t
+adreno8_pm4_scratch64(uint32_t *words, uint32_t capacity, uint64_t address, uint32_t value)
+{
+	if (!words || capacity < 6 || !address || (address & 3))
+		return 0;
+	words[0] = adreno8_pm4_type7(0x3d, 3);
+	words[1] = (uint32_t)address;
+	words[2] = (uint32_t)(address >> 32);
+	words[3] = value;
+	words[4] = adreno8_pm4_type7(0x12, 0); /* CP_WAIT_MEM_WRITES */
+	words[5] = adreno8_pm4_type7(0x26, 0); /* CP_WAIT_FOR_IDLE */
+	return 6;
+}
+
 bool adreno8_gpu_scratch_test(void);
+bool adreno8_gpu_splash_zc_probe(void);
+bool adreno8_gpu_splash_zc_ready(void);
 bool adreno8_gpu_cp_progress(uint64_t *sig);
+const char *adreno8_gpu_last_fail(void);
 void adreno8_gpu_reset_for_recovery(void);
 
 #endif

@@ -154,6 +154,9 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 		goto out;
 	}
 	acq = ioLock(io, kMsmGemSubmit);
+	if (!gGPUReported && !annibale_gpu_ready()) {
+		(void) gpuTryRecoverLocked("faulted before submit");
+	}
 	roomed = mach_absolute_time();
 	/*
 	 * The A830's queue holds adreno8_context_depth() submissions ahead of the GPU. With that many
@@ -208,8 +211,8 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 		}
 		if (b == NULL || cmds[i].nr_relocs != 0 || (cmds[i].size & 3) || (cmds[i].submit_offset & 3) ||
 		    (uint64_t) cmds[i].submit_offset + cmds[i].size > b->size ||
-		    (a830 && (cmds[i].size == 0 || cmds[i].size / 4 > 0xfffff || b->address >= (1ull << 32) ||
-		    address >= (1ull << 32) || cmds[i].size > (1ull << 32) - address))) {
+		    (a830 && (cmds[i].size == 0 || cmds[i].size / 4 > 0xfffff || b->address >= (1ull << 39) ||
+		    address >= (1ull << 39) || cmds[i].size > (1ull << 39) - address))) {
 			IOLog("AnnibaleGPU: command buffer %u of a submission: buffer %u, offset %u, %u bytes, %u relocations: not taken\n",
 			    i, cmds[i].submit_idx, cmds[i].submit_offset, cmds[i].size, cmds[i].nr_relocs);
 			ioUnlock(io, acq);
@@ -243,6 +246,9 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 		if (b == NULL) {
 			continue;
 		}
+		if (b->surface != NULL && b->surface->splashSlot >= 0) {
+			continue;
+		}
 		if (b->surface != NULL) {
 			uint32_t seed = b->surface->shared()->seed;
 
@@ -251,10 +257,12 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 			}
 			b->seed = seed;
 			b->pushed = began;
-		} else if (!b->seen || !gGPUCached) {
+			annibale_gpu_to_memory(b->surface->kpixels, b->size);
+		} else if (b->seen && gGPUCached) {
+			gpuPagesToMemory(b->memory, b->size, false);
+		} else {
 			continue;
 		}
-		annibale_gpu_to_memory(b->kernel, b->size);
 		gGPUStat.flushed += b->size;
 	}
 	annibale_gpu_to_memory(NULL, 0);                 /* (and what was written last is in memory: a barrier) */
@@ -273,18 +281,17 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 	 */
 	slotIsolated = a830 && slot >= 1 && annibale_gpu_ready() && !annibale_gpu_context_healthy(slot);
 	if (request->fence == 0 && !gGPUReported && !slotIsolated) {
-		annibale_gpu_report("the ring is full");
-		gGPUReported = !annibale_gpu_recover();
-		if (!gGPUReported) {
+		if (gpuTryRecoverLocked("the ring is full")) {
 			request->fence = annibale_gpu_submit_slot(slot, addresses, words, count);
 			if (request->fence != 0) {
 				gpuNoteSubmit(fPid);
 			}
 		}
 	}
-	if (request->fence == 0 && !slotIsolated) {
+	if (request->fence == 0 && !slotIsolated && !gGPUReported) {
 		/* The backend may have published commands before the failure. Keep every mapped
 		 * descriptor, including buffers still carrying their previous fence. */
+		strlcpy(gGPULastWhy, "submit returned 0", sizeof(gGPULastWhy));
 		gGPUReported = true;
 	}
 	seg_sub = mach_absolute_time();

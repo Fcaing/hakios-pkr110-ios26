@@ -194,6 +194,7 @@ device_path_print(uint64_t unit, const efi_device_path *dp)
 #define HC_AREA_SIZE       (HC_UCD_OFFSET + HC_SLOTS * HC_UCD_SIZE)
 
 static uint8_t hc_area[HC_AREA_SIZE] __attribute__((aligned(0x2000)));
+static int core0_release_to_xnu;
 static int hc_requested;                /* ufs_native= on the command line */
 static int hc_known;                    /* UEFI's list address is kept here: check it, put it back */
 static uint32_t hc_uefi_lo, hc_uefi_hi;
@@ -461,6 +462,9 @@ block_start(void)
 		bp->lun = units[u].lun;
 		bp->flags = BLOCK_PART_UNIT;
 		block_bios[block_shared.parts++] = units[u].bio;
+	}
+	if (core0_release_to_xnu && nunits > 0 && units[0].bio != NULL && units[0].bio->media->block_size == 4096) {
+		(void)units[0].bio->read_blocks(units[0].bio, units[0].bio->media->media_id, 1, 4096, block_buffer);
 	}
 	/* the kernel's own transfer list: this loader's area, if the controller is as UEFI keeps it */
 	if (hc_known && hc_list_is_uefis() && hc_rd(HC_UTRLDBR) == 0 && (hc_rd(HC_HCE) & 1)) {
@@ -766,6 +770,7 @@ held_irq_mask(void)
 }
 /* LC-IRQ-END */
 
+static int usb_released_to_xnu;
 static int usb_recently_active(void);
 
 static void
@@ -829,7 +834,9 @@ lc_watch_round(const struct kernel_live *live, uint64_t slide, uint64_t started,
 	if (block_enabled) {
 		block_poll();
 	}
-	usb_poll_command();
+	if (!usb_released_to_xnu) {
+		usb_poll_command();
+	}
 	if (block_enabled && hc_list_is_uefis()) {
 		/*
 		 * The pause is spent looking at the kernel's mailbox: with one look a pass, a
@@ -841,7 +848,7 @@ lc_watch_round(const struct kernel_live *live, uint64_t slide, uint64_t started,
 			for (volatile int i = 0; i < 300; i++) {
 			}
 		}
-	} else if (usb_recently_active()) {
+	} else if (!usb_released_to_xnu && usb_recently_active()) {
 		for (volatile int i = 0; i < 2000; i++) {
 		}
 	} else {
@@ -938,6 +945,32 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		uint64_t v = (saved_cntkctl & ~((0xfull << 4) | (1ull << 3))) | (1ull << 2) | (14ull << 4);
 		__asm__ volatile ("msr cntkctl_el1, %0\nisb" : : "r" (v));
 		evnten_on = 1;
+	}
+	if (status == 0 && core0_release_to_xnu) {
+		while (seconds_since(started) < 5) {
+			flush_dcache((uint64_t)(uintptr_t)&other_cpu_stage, (uint64_t)(uintptr_t)&other_cpu_stage + 8);
+			if (other_cpu_stage != 0) {
+				break;
+			}
+			__builtin_arm_yield();
+		}
+		if (other_cpu_stage != 0) {
+			if (evnten_on) {
+				__asm__ volatile ("msr cntkctl_el1, %0\nisb" : : "r" (saved_cntkctl));
+			}
+			/* Mask virtual timer only (never touch CNTP_* as Gunyah traps it); DAIF and GIC group1 already masked. */
+			__asm__ volatile ("msr cntv_ctl_el0, %0\nisb" : : "r" ((uint64_t)2));
+			clean_dcache((uint64_t)(uintptr_t)loader_ctx, (uint64_t)(uintptr_t)loader_ctx + sizeof(loader_ctx));
+			__asm__ volatile ("dsb sy\nisb" ::: "memory");
+			int64_t off_rc = psci_call(PSCI_CPU_OFF, 0, 0, 0);
+			print("core0_off: PSCI_CPU_OFF refused (%d); staying in watch loop\n", (uint64_t)off_rc);
+			if (evnten_on) {
+				uint64_t v = (saved_cntkctl & ~((0xfull << 4) | (1ull << 3))) | (1ull << 2) | (14ull << 4);
+				__asm__ volatile ("msr cntkctl_el1, %0\nisb" : : "r" (v));
+			}
+		} else {
+			print("core0_off: boot cpu did not arrive within 5s; staying in watch loop\n");
+		}
 	}
 	while (status == 0) {
 		/* Storage logging needs firmware interrupts during NOTE_SECONDS on other platforms. */

@@ -32,7 +32,9 @@
 #define RMTFS_SHARED_SIZE               0x00400000u     /* 4 MiB (DTS rmtfs_sharedmem@0) */
 #define MEMSHARE_LOWDMA_SIZE            0x00a00000u     /* 10 MiB in lowdma below RMTFS */
 #define RMTFS_MAX_CALLERS               16u
-#define RMTFS_PART_COUNT                4u
+extern uint64_t annibale_ufs_part_size(const char *part_name);
+
+#define RMTFS_PART_COUNT                7u
 #define MEMSHARE_MAX_CLIENTS            7u
 
 /* ---- WCOMB-safe memory helpers (avoid dc zva in bzero on non-cacheable mappings) -------------------- */
@@ -230,8 +232,6 @@ struct servreg_pd_entry {
 static const struct servreg_pd_entry servreg_pd_table[] = {
 	{ "tms/servreg",     "msm/modem/root_pd",   180u },
 	{ "gps/gps_service", "msm/modem/root_pd",   180u },
-	{ "tms/servreg",     "msm/modem/oem_pd",    180u },
-	{ "oempd/srv1",      "msm/modem/oem_pd",    180u },
 	{ "tms/servreg",     "msm/adsp/root_pd",     74u },
 	{ "tms/servreg",     "msm/adsp/sensor_pd",   74u },
 	{ "tms/servreg",     "msm/adsp/audio_pd",    74u },
@@ -581,11 +581,24 @@ struct rmtfs_part_desc {
 };
 
 static struct rmtfs_part_desc rmtfs_parts[RMTFS_PART_COUNT] = {
-	{ "/boot/modem_fs1", "modem_fs1", "modemst1", 0x00800000u, NULL, false },
-	{ "/boot/modem_fs2", "modem_fs2", "modemst2", 0x00800000u, NULL, false },
-	{ "/boot/modem_fsg", "modem_fsg", "fsg",      0x00800000u, NULL, false },
-	{ "/boot/modem_fsc", "modem_fsc", "fsc",      0x00100000u, NULL, false },
+	{ "/boot/modem_fs1",   "modem_fs1",    "modemst1",       0x00800000u, NULL, false },
+	{ "/boot/modem_fs2",   "modem_fs2",    "modemst2",       0x00800000u, NULL, false },
+	{ "/boot/modem_fsg",   "modem_fsg",    "fsg",            0x00800000u, NULL, false },
+	{ "/boot/modem_fsc",   "modem_fsc",    "fsc",            0x00100000u, NULL, false },
+	{ "/oem/nvbk/static",  "nvbk_static",  "oplusstanvbk_a", 0x01400000u, NULL, false },
+	{ "/oem/nvbk/dynamic", "nvbk_dynamic", "oplusdycnvbk",   0x01400000u, NULL, false },
+	{ "/oem/nvbk/tmp",     "nvbk_tmp",     "mdm1oemnvbktmp", 0x00200000u, NULL, false },
 };
+
+static uint32_t
+rmtfs_part_limit(const struct rmtfs_part_desc *p)
+{
+	uint64_t sz = annibale_ufs_part_size(p->ufs_part);
+	if (sz > 0 && sz < p->max_bytes) {
+		return (uint32_t)sz;
+	}
+	return p->max_bytes;
+}
 
 struct rmtfs_caller {
 	bool     open;
@@ -650,19 +663,20 @@ static bool
 rmtfs_ensure_shadow(struct rmtfs_part_desc *p)
 {
 	vm_offset_t va = 0;
+	uint32_t limit = rmtfs_part_limit(p);
 
 	if (p->shadow != NULL && p->shadow_loaded) {
 		return true;
 	}
 	if (p->shadow == NULL) {
-		if (kmem_alloc(kernel_map, &va, p->max_bytes, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
+		if (kmem_alloc(kernel_map, &va, limit, KMA_KOBJECT | KMA_ZERO | KMA_DATA,
 		    VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
 			return false;
 		}
 		p->shadow = (uint8_t *)va;
 	}
-	for (uint32_t off = 0; off < p->max_bytes; off += 65536u) {
-		uint32_t chunk = (p->max_bytes - off > 65536u) ? 65536u : (p->max_bytes - off);
+	for (uint32_t off = 0; off < limit; off += 65536u) {
+		uint32_t chunk = (limit - off > 65536u) ? 65536u : (limit - off);
 		int err = annibale_ufs_part_read(p->ufs_part, off, p->shadow + off, chunk);
 		if (err != 0) {
 			if (off == 0) {
@@ -673,7 +687,7 @@ rmtfs_ensure_shadow(struct rmtfs_part_desc *p)
 	}
 	p->shadow_loaded = true;
 	printf("annibale-modem: rmtfs RAM write shadow armed for %s (%u KiB; UFS stays read-only)\n",
-	    p->ufs_part, p->max_bytes / 1024u);
+	    p->ufs_part, limit / 1024u);
 	return true;
 }
 
@@ -686,7 +700,13 @@ rmtfs_do_iovec(struct rmtfs_caller *c, bool is_write, uint32_t sector_addr,
 	uint64_t disk_off = (uint64_t)sector_addr * RMTFS_SECTOR_SIZE;
 	uint64_t buf_off;
 
+	static uint32_t rmtfs_oob_logs;
 	if (!modem_dma_arena.rmtfs_assigned || modem_dma_arena.rmtfs_va == 0) {
+		if (rmtfs_oob_logs < 4u) {
+			rmtfs_oob_logs++;
+			printf("annibale-modem: rmtfs iovec OOB (unassigned) part=%s wr=%d sec=%#x poff=%#x nsec=%#x\n",
+			    p->ufs_part, is_write ? 1 : 0, sector_addr, phys_offset, num_sector);
+		}
 		return false;
 	}
 	if (byte_len == 0) {
@@ -698,9 +718,21 @@ rmtfs_do_iovec(struct rmtfs_caller *c, bool is_write, uint32_t sector_addr,
 	} else if (phys_offset < modem_dma_arena.rmtfs_sz) {
 		buf_off = (uint64_t)phys_offset;
 	} else {
+		if (rmtfs_oob_logs < 4u) {
+			rmtfs_oob_logs++;
+			printf("annibale-modem: rmtfs iovec OOB part=%s wr=%d sec=%#x poff=%#x nsec=%#x limit=%#llx arena=(%#llx,%#llx)\n",
+			    p->ufs_part, is_write ? 1 : 0, sector_addr, phys_offset, num_sector,
+			    rmtfs_part_limit(p), modem_dma_arena.rmtfs_pa, modem_dma_arena.rmtfs_sz);
+		}
 		return false;
 	}
-	if (buf_off + byte_len > modem_dma_arena.rmtfs_sz || disk_off + byte_len > p->max_bytes) {
+	if (buf_off + byte_len > modem_dma_arena.rmtfs_sz || disk_off + byte_len > rmtfs_part_limit(p)) {
+		if (rmtfs_oob_logs < 4u) {
+			rmtfs_oob_logs++;
+			printf("annibale-modem: rmtfs iovec OOB part=%s wr=%d sec=%#x poff=%#x nsec=%#x limit=%#llx arena=(%#llx,%#llx)\n",
+			    p->ufs_part, is_write ? 1 : 0, sector_addr, phys_offset, num_sector,
+			    rmtfs_part_limit(p), modem_dma_arena.rmtfs_pa, modem_dma_arena.rmtfs_sz);
+		}
 		return false;
 	}
 	if (is_write) {
@@ -906,8 +938,8 @@ svc_rmtfs_rx(void *context, uint32_t from_node, uint32_t from_port, const void *
 /* ---- QMI_DMS (0x02), QMI_UIM (0x0b), and QMI_LOC (0x10) diagnostic decoders ------------------------- */
 
 static struct {
-	uint8_t  dms_mode, uim_card, uim_err, loc_sv;
-	uint16_t dms_err, loc_err;
+	uint8_t  dms_mode, dms_hw, uim_card, uim_err, loc_sv;
+	uint16_t dms_err, dms_off, loc_err;
 	uint32_t loc_rev, loc_fix;
 	int32_t  loc_eng;
 } modem_loc_diag = {
@@ -918,8 +950,8 @@ static void
 modem_format_loc_status(char *out, size_t cap, bool loc_reg, bool loc_fb)
 {
 	snprintf(out, cap,
-	    "dms_mode=%u dms_err=%u uim_card=%u uim_err=%u loc_reg=%u loc_fb=%u loc_err=%u loc_rev=%u loc_sv=%u loc_eng=%d loc_fix=%u",
-	    modem_loc_diag.dms_mode, modem_loc_diag.dms_err,
+	    "dms_mode=%u dms_err=%u dms_off=%#x dms_hw=%u uim_card=%u uim_err=%u loc_reg=%u loc_fb=%u loc_err=%u loc_rev=%u loc_sv=%u loc_eng=%d loc_fix=%u",
+	    modem_loc_diag.dms_mode, modem_loc_diag.dms_err, modem_loc_diag.dms_off, modem_loc_diag.dms_hw,
 	    modem_loc_diag.uim_card, modem_loc_diag.uim_err,
 	    loc_reg ? 1u : 0u, loc_fb ? 1u : 0u, modem_loc_diag.loc_err,
 	    modem_loc_diag.loc_rev, modem_loc_diag.loc_sv, modem_loc_diag.loc_eng, modem_loc_diag.loc_fix);
@@ -971,6 +1003,8 @@ modem_dms_handle_rx(uint8_t qmi_flags, uint16_t msg_id, const uint8_t *tlvs, uin
 		printf("annibale-modem: QMI DMS operating_mode=%u offline_reason=%#x hw_restr=%u (device_serial=***)\n",
 		    v_mode[0], reason, hw);
 		modem_loc_diag.dms_mode = v_mode[0];
+		modem_loc_diag.dms_off = reason;
+		modem_loc_diag.dms_hw = hw;
 		*mode_out = v_mode[0];
 		*want_online_out = (v_mode[0] != 0u);
 	} else if (msg_id == 0x002eu /* QMI_DMS_SET_OPERATING_MODE */) {

@@ -214,9 +214,9 @@ static const struct supply {
 	{ "ldof2", "card vdd-wlan-io12 (L2F)", 1200, 1200000, 1200000, true },
 	{ "ldob8", "card vdd-wlan-ant-share (L8B)", 2800, 2800000, 2800000, true },
 	{ "smpf5", "card vdd-wlan-dig (S5F)", 954, 876000, 1000000, false },
-	{ "smpd4", "card vdd-wlan-aon (S4D)", 954, 876000, 1036000, false },
-	{ "smpg3", "card vdd-wlan-rfa1 (S3G)", 1866, 1860000, 2000000, false },
-	{ "smpi7", "card vdd-wlan-rfa2 (S7I)", 1316, 1312000, 1340000, false },
+	{ "smpd4", "card vdd-wlan-aon (S4D)", 960, 876000, 1036000, false },
+	{ "smpg3", "card vdd-wlan-rfa1 (S3G)", 1900, 1860000, 2000000, false },
+	{ "smpi7", "card vdd-wlan-rfa2 (S7I)", 1328, 1312000, 1340000, false },
 }, supplies_peach_hi[] = {
 	{ "ldof1", "PHY vdda-phy (L1F)", 880, 880000, 920000, true },
 	{ "ldog3", "PHY vdda-pll (L3G)", 1200, 1200000, 1256000, true },
@@ -286,6 +286,35 @@ supplies_on(const uint32_t *found, uint32_t xo)
 		}
 	}
 	printf("pcie: power: the card's crystal is on\n");
+	{
+		uint32_t clka3 = rpmh_address("clka3");
+		if (clka3 != 0 && ((clka3 >> 16) & 0xf) == CMD_DB_VRM) {
+			uint32_t a3 = clka3 + VRM_CLOCK_ENABLE, d3 = 1;
+			bool ok = rpmh_write(&a3, &d3, 1);
+			printf("pcie: power: clka3 (ln_bb_clk) vote %s\n", ok ? "ok" : "failed");
+		}
+	}
+	if (active_supplies == supplies_peach || active_supplies == supplies_peach_hi) {
+		extern char pcie_gpio_diag[256];
+		uint32_t icc = 0x1000u, mask = 0;
+		(void)PE_parse_boot_argn("pcie_icc", &icc, sizeof(icc));
+		if (icc != 0) {
+			static const char *const icc_names[5] = { "SN4", "SH1", "ACV", "SH0", "MC0" };
+			uint32_t bw = (1u << 30) | (1u << 29) | ((icc & 0x3fffu) << 14) | (icc & 0x3fffu);
+			uint32_t on = (1u << 30) | (1u << 29) | (1u << 14) | 1u;
+			for (unsigned k = 0; k < 5; k++) {
+				uint32_t addr = rpmh_address(icc_names[k]);
+				uint32_t val = (k == 1 || k == 2) ? on : bw;
+				if (addr != 0 && rpmh_write(&addr, &val, 1)) {
+					mask |= (1u << k);
+				}
+			}
+			printf("pcie: power: icc votes (val=%#x) mask=%#x\n", icc, mask);
+		}
+		size_t c = strlen(pcie_gpio_diag);
+		if (c + 1 < sizeof(pcie_gpio_diag))
+			snprintf(pcie_gpio_diag + c, sizeof(pcie_gpio_diag) - c, "|icc=%#x ", mask);
+	}
 	return true;
 }
 
@@ -325,8 +354,17 @@ supplies_on(const uint32_t *found, uint32_t xo)
 static const char *const pdc_messages_peach[] = {
 	"{class: wlan_pdc, ss: rf, res: s5f.m, enable: 1}",
 	"{class: wlan_pdc, ss: rf, res: s5f.v, enable: 1}",
-	"{class: wlan_pdc, ss: rf, res: s5f.v, upval: 876}",
-	"{class: wlan_pdc, ss: rf, res: s5f.v, dwnval: 876}",
+	"{class: wlan_pdc, ss: rf, res: s5f.v, dwnval: 880}",
+	"{class: wlan_pdc, ss: rf, res: s5f.v, upval: 920}",
+	"{class: wlan_pdc, ss: bb, res: s4d.v, enable: 1}",
+	"{class: wlan_pdc, ss: bb, res: s4d.v, dwnval: 880}",
+	"{class: wlan_pdc, ss: bb, res: s4d.v, upval: 920}",
+	"{class: wlan_pdc, ss: rf, res: s7i.v, enable: 1}",
+	"{class: wlan_pdc, ss: rf, res: s7i.v, dwnval: 1312}",
+	"{class: wlan_pdc, ss: rf, res: s7i.v, upval: 1328}",
+	"{class: wlan_pdc, ss: rf, res: s3g.v, enable: 1}",
+	"{class: wlan_pdc, ss: rf, res: s3g.v, dwnval: 1860}",
+	"{class: wlan_pdc, ss: rf, res: s3g.v, upval: 1900}",
 };
 static const char *const pdc_messages_peach_hi[] = {
 	"{class: wlan_pdc, ss: rf, res: s5f.m, enable: 1}",
@@ -449,6 +487,12 @@ aop_pdc(void)
 			break;
 		}
 		taken++;
+	}
+	{
+		extern char pcie_gpio_diag[256];
+		size_t c = strlen(pcie_gpio_diag);
+		if (c + 1 < sizeof(pcie_gpio_diag))
+			snprintf(pcie_gpio_diag + c, sizeof(pcie_gpio_diag) - c, "|aop=%u/%u ", taken, nmsgs);
 	}
 	printf("pcie: power: AOP took %u of the %u WLAN PDC messages\n", taken, nmsgs);
 }
@@ -746,7 +790,17 @@ root_port_setup(void)
 	wr(d + 0x04, rd(d + 0x04) | 0x107);                     /* IO, memory, bus master, SERR */
 	wr(d + 0x10, 0);
 	wr(d + 0x08, (rd(d + 0x08) & 0x0000ffffu) | (0x0604u << 16));   /* class: PCI bridge */
-	wr(d + DBI_LNKCTL2, (rd(d + DBI_LNKCTL2) & ~0xfu) | 1);  /* target speed Gen1, for this first batch */
+	{
+		uint32_t peach = 0, gen = 1;
+		(void)PE_parse_boot_argn("pcie_peach", &peach, sizeof(peach));
+		if (peach != 0)
+			gen = 2;
+		(void)PE_parse_boot_argn("pcie_gen", &gen, sizeof(gen));
+		if (gen < 1 || gen > 3)
+			gen = 1;
+		wr(d + DBI_LNKCTL2, (rd(d + DBI_LNKCTL2) & ~0xfu) | gen);
+		printf("pcie: power: root port target link speed Gen%u (lnkctl2=%#x)\n", gen, rd(d + DBI_LNKCTL2));
+	}
 	wr(d + DBI_RO_WR_EN, rd(d + DBI_RO_WR_EN) & ~1u);
 }
 
@@ -831,12 +885,59 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 			pmic_gpio(&bt_en_pin, false);
 		}
 	}
+	{
+		uint32_t coex_idle = peach ? 1u : 0u;
+		(void)PE_parse_boot_argn("pcie_coexidle", &coex_idle, sizeof(coex_idle));
+		if (coex_idle != 0) {
+			/* nx789j coex_idle: drive WCI-2 coex UART TX (149/151) high, RX (148/150) pull-up before WLAN_EN */
+			wr(PIN_IO(149), PIN_IO_OUT_HIGH);
+			wr(PIN_CTL(149), 1u << 9);
+			wr(PIN_IO(151), PIN_IO_OUT_HIGH);
+			wr(PIN_CTL(151), 1u << 9);
+			wr(PIN_CTL(148), 3u);
+			wr(PIN_CTL(150), 3u);
+			printf("pcie: power: coex_idle applied (gpio149/151 high, gpio148/150 pull-up)\n");
+		}
+	}
+	{
+		extern char pcie_gpio_diag[256];
+		uint32_t swc = 0u;
+		(void)PE_parse_boot_argn("pcie_swctrl", &swc, sizeof(swc));
+		if (swc != 0) {
+			static const unsigned sw_pins[] = { 18, 19 };
+			for (unsigned si = 0; si < 2; si++) {
+				vm_offset_t cfg = PIN_CTL(sw_pins[si]);
+				uint32_t old_ctl = rd(cfg);
+				uint32_t new_ctl = (old_ctl & ~(0xfu << 2 | 1u << 9 | 1u << 12)) | (1u << 2);
+				wr(cfg, new_ctl);
+				uint32_t intr = rd(cfg + 8);
+				if (intr & (1u << 6)) {
+					wr(cfg + 8, intr | (1u << 7));
+				}
+				size_t c = strlen(pcie_gpio_diag);
+				if (c + 1 < sizeof(pcie_gpio_diag))
+					snprintf(pcie_gpio_diag + c, sizeof(pcie_gpio_diag) - c, "|g%u=%#x/%#x", sw_pins[si], rd(cfg), rd(cfg + 8));
+				printf("pcie: power: sw-ctrl gpio%u ctl %#x->%#x intr %#x->%#x%s\n",
+				    sw_pins[si], old_ctl, rd(cfg), intr, rd(cfg + 8), (intr & (1u << 6)) ? "" : " (no PDC)");
+			}
+		} else {
+			size_t c = strlen(pcie_gpio_diag);
+			if (c + 1 < sizeof(pcie_gpio_diag))
+				snprintf(pcie_gpio_diag + c, sizeof(pcie_gpio_diag) - c, "|swc=0");
+		}
+	}
 	wr(PIN_IO(PIN_WLAN_EN), PIN_IO_OUT_HIGH);
 	delay_for_interval(50, NSEC_PER_MSEC);
 	wr(PIN_CTL(PIN_CLKREQ), CTL_CLKREQ_FUNCTION);
 	wr(PIN_CTL(PIN_WAKE), CTL_IN_PULL_UP);
-	printf("pcie: power: the card's enable is high; sw-ctrl pins read %u %u\n",
-	    rd(PIN_IO(18)) & 1, rd(PIN_IO(19)) & 1);
+	{
+		extern char pcie_gpio_diag[256];
+		unsigned p18 = rd(PIN_IO(18)) & 1, p19 = rd(PIN_IO(19)) & 1;
+		size_t c = strlen(pcie_gpio_diag);
+		if (c + 1 < sizeof(pcie_gpio_diag))
+			snprintf(pcie_gpio_diag + c, sizeof(pcie_gpio_diag) - c, "|sw=%u,%u", p18, p19);
+		printf("pcie: power: the card's enable is high; sw-ctrl pins read %u %u\n", p18, p19);
+	}
 	root_port_setup();
 	delay_for_interval(50, NSEC_PER_MSEC);              /* 100 ms from the enable to PERST (PCIE_T_PVPERL_MS) */
 

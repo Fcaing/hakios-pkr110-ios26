@@ -78,9 +78,14 @@ public:
 	struct minisurf_result          info;           /* addresses not filled in */
 	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
 	OSDictionary *                  values;
+	uint32_t                        valuesSerializedSize;
 	uint32_t                        useCount[2];
 	uint32_t                        purgeable;
 	bool                            traced;         /* made by a program of boot-arg surftrace_of: its ports are said too */
+	IOMemoryDescriptor *            splashMem;      /* opt-in DPU splash_region physical descriptor (dadascan_zc=1) */
+	uint64_t                        splashPa;
+	uint32_t                        splashBytes;
+	int32_t                         splashSlot;
 
 	virtual bool
 	init(void) APPLE_KEXT_OVERRIDE
@@ -88,6 +93,11 @@ public:
 		sharedABI = MINISURF_UNCLAIMED;
 		backing = NULL;
 		backingOffset = backingLength = 0;
+		valuesSerializedSize = 0;
+		splashMem = NULL;
+		splashPa = 0;
+		splashBytes = 0;
+		splashSlot = -1;
 		return OSObject::init();
 	}
 	virtual void free(void) APPLE_KEXT_OVERRIDE;
@@ -109,6 +119,7 @@ public:
 		return kpixels + info.offset;
 	}
 	void updateValuesState(void);
+	void syncBulkValuesSize(void);
 };
 
 /*
@@ -137,6 +148,7 @@ void            MiniIOSurfaceDrop(MiniIOSurface * surface);
 mach_port_name_t MiniIOSurfaceMakeSendRight(task_t task, MiniIOSurface * surface);
 IOReturn        MiniIOSurfaceWaitSharedEvent(task_t task, mach_port_name_t portName, uint64_t target, uint64_t timeoutMS);
 IOReturn        MiniIOSurfaceSignalSharedEvent(task_t task, mach_port_name_t portName, uint64_t value);
+void            MiniIOSurfaceSetKernelUse(MiniIOSurface * surface, int delta);
 
 
 #endif /* _IOKIT_MINIIOSURFACE_H */

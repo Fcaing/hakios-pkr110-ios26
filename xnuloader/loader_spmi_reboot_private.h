@@ -5,7 +5,7 @@
 static int
 spmi_reboot_lk_prepare(void)
 {
-	if (SCREEN.base != platform_annibale.fb_base) return 0;
+	if (PLAT != &platform_annibale) return 0;
 	if (*(volatile uint32_t *)(SPMI_ARB_CORE + 0x000) < 0x70000000u) return 0;
 	uint32_t channels = *(volatile uint32_t *)(SPMI_ARB_CORE + 0x004) & 0x7ffu, status = 0;
 	if (channels == 0 || channels > 1024) channels = 1024;

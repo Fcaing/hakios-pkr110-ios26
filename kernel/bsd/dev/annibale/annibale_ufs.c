@@ -142,6 +142,7 @@ static uint64_t ufs_lun_offset[BLOCK_MAX_PARTS];
 static bool ufs_native_mapped;
 static uint32_t ufs_native_luns;                /* how many units are mapped (LUN 0..n-1) */
 static volatile bool ufs_native_on;
+static bool ufs_loader_watching = true;
 static uint64_t ufs_native_fallbacks, ufs_mailbox_refused;
 
 static LCK_GRP_DECLARE(ufs_lck_grp, "annibale-ufs");
@@ -189,6 +190,11 @@ ufs_request(uint32_t op, uint32_t part, uint64_t lba, uint64_t count, uint8_t *d
 	int64_t status;
 
 	if (ufs_dead) {
+		return EIO;
+	}
+	if (!ufs_loader_watching) {
+		ufs_dead = true;
+		ufs_errors++;
 		return EIO;
 	}
 	if (op == BLOCK_OP_READ) {
@@ -530,8 +536,9 @@ ufs_native_map(bool all_units)
 		if (!all_units && (darwin == BLOCK_MAX_PARTS || ufs_page->part[darwin].unit != e->unit)) {
 			continue;
 		}
-		if (e->block_size != 4096 || ufs_read_mailbox(i, 4096, theirs + n * 4096, 4096) != 0 ||
-		    memcmp(theirs + n * 4096, "EFI PART", 8) != 0) {
+		if (e->block_size != 4096 ||
+		    (ufs_loader_watching && (ufs_read_mailbox(i, 4096, theirs + n * 4096, 4096) != 0 ||
+		    memcmp(theirs + n * 4096, "EFI PART", 8) != 0))) {
 			printf("ufs: native: %s: no GPT header to know it by (block size %u)\n", e->name, e->block_size);
 			good = false;
 			break;
@@ -548,14 +555,34 @@ ufs_native_map(bool all_units)
 	if (good && ufs_native_in(true) != 0) {
 		good = false;
 	}
+	if (good && !ufs_loader_watching && n != 0) {
+		uint32_t u0 = (uint32_t)ufs_page->part[units[0]].unit;
+		if (ufshc_read((uint8_t)u0, 4096, theirs, 4096) != 0 || memcmp(theirs, "EFI PART", 8) != 0) {
+			printf("ufs: native (direct 8-core): LUN %u GPT baseline read FAILED\n", u0);
+			good = false;
+		}
+	}
+	if (good && n != 0 && !ufshc_check_link((uint8_t)ufs_page->part[units[0]].unit, theirs, mine)) {
+		loader_return(); /* The link has not been verified for hand-back. */
+		good = false;
+	}
 	for (uint32_t k = 0; good && k < n; k++) {
 		volatile struct loader_block_part *e = &ufs_page->part[units[k]];
 
-		if (ufshc_read((uint8_t)e->unit, 4096, mine, 4096) != 0 || memcmp(mine, theirs + k * 4096, 4096) != 0) {
-			printf("ufs: native: %s: LUN %u's block 1 is NOT what the loader reads as its block 1\n", e->name, e->unit);
-			good = false;
+		if (ufs_loader_watching) {
+			if (ufshc_read((uint8_t)e->unit, 4096, mine, 4096) != 0 || memcmp(mine, theirs + k * 4096, 4096) != 0) {
+				printf("ufs: native: %s: LUN %u's block 1 is NOT what the loader reads as its block 1\n", e->name, e->unit);
+				good = false;
+			} else {
+				printf("ufs: native: %s is LUN %u: its GPT header read both ways is the same\n", e->name, e->unit);
+			}
 		} else {
-			printf("ufs: native: %s is LUN %u: its GPT header read both ways is the same\n", e->name, e->unit);
+			if (ufshc_read((uint8_t)e->unit, 4096, mine, 4096) != 0 || memcmp(mine, "EFI PART", 8) != 0) {
+				printf("ufs: native (direct 8-core): %s: LUN %u GPT header verification FAILED\n", e->name, e->unit);
+				good = false;
+			} else {
+				printf("ufs: native (direct 8-core): %s is LUN %u: GPT header verified\n", e->name, e->unit);
+			}
 		}
 	}
 	if (!good) {
@@ -955,6 +982,11 @@ annibale_ufs_init(void)
 	 * controller for the run, if all is as expected; 2: only look; 3: a dry run -- the list in and
 	 * out again, and in once more for the end of the run to take out, no command sent.
 	 */
+	{
+		uint32_t bootcpu_arg = 0, c0off_arg = 0;
+		bool c0off = PE_parse_boot_argn("c0off", &c0off_arg, sizeof(c0off_arg)) && c0off_arg != 0;
+		ufs_loader_watching = !c0off && PE_parse_boot_argn("bootcpu", &bootcpu_arg, sizeof(bootcpu_arg)) && bootcpu_arg != 0;
+	}
 	check = 0;
 	memset(ufs_lun, 0xff, sizeof(ufs_lun));
 	if (PE_parse_boot_argn("ufs_native", &check, sizeof(check)) && check != 0) {
