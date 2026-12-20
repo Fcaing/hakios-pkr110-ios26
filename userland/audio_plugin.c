@@ -168,6 +168,7 @@ enum {
 	kAudioDevicePropertySafetyOffset = 'saft', kAudioDevicePropertyNominalSampleRate = 'nsrt',
 	kAudioDevicePropertyAvailableNominalSampleRates = 'nsr#', kAudioDevicePropertyIsHidden = 'hidn',
 	kAudioDevicePropertyPreferredChannelsForStereo = 'dch2', kAudioDevicePropertyZeroTimeStampPeriod = 'ring',
+	kAudioDevicePropertyVoiceProcessingSupported = 'pvpr',
 	kAudioDevicePropertyVolumeScalar = 'volm', kAudioDevicePropertyVolumeDecibels = 'vold',
 	kAudioDevicePropertyVolumeRangeDecibels = 'vdb#', kAudioDevicePropertyMute = 'mute',
 	kAudioDevicePropertyDataSource = 'ssrc', kAudioDevicePropertyDataSources = 'ssc#',
@@ -219,6 +220,8 @@ struct device {
 	/* its clock, running while anybody does I/O */
 	unsigned running;               /* how many clients have started I/O */
 	UInt64 anchor;                  /* mach_absolute_time() when the first of them did */
+	UInt64 last_host;               /* mach_absolute_time() corresponding to d->periods */
+	Float64 period_ticks_frac;      /* fractional tick remainder across timestamp periods */
 	UInt64 periods;                 /* whole timestamp periods since */
 	UInt64 seed;                    /* changes whenever StartIO establishes a new time line */
 };
@@ -247,14 +250,22 @@ static struct device devices[] = {
 #define MIC_SOURCE_EXT          'emic'
 #define PROP_VIRTUAL_MASTER_VOL 'vmvc'
 #define MANUFACTURER            CFSTR("annibale")
-/* how often a device says where its clock is, in frames: also the largest I/O buffer the HAL will use */
-#define TIMESTAMP_PERIOD        16384
+/* how often a device says where its clock is, in frames (40 ms @ 48 kHz) */
+#define TIMESTAMP_PERIOD        1920
+#define LATENCY_SPK_DEV         3840u   /* 80 ms: 4 x 20 ms DSP in-flight */
+#define LATENCY_SPK_STR         960u    /* 20 ms prefill / guard */
+#define SAFETY_SPK              480u    /* 10 ms safety offset */
+#define LATENCY_MIC_DEV         1920u   /* 40 ms capture ring buffer */
+#define LATENCY_MIC_STR         480u    /* 10 ms capture period */
+#define SAFETY_MIC              480u    /* 10 ms safety offset */
 
 static AudioServerPlugInHostRef host;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int sink = -1;                   /* /dev/annibale-audio */
 static Float64 ticks_per_frame;
 static UInt64 written, refused;         /* frames since the speaker's I/O started */
+static UInt64 ref_req_frames, ref_got_frames, ref_nonzero_frames;
+static UInt32 ref_seen_mask;
 static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched off */
 static Float32 volume = 1.0f;           /* the speaker's volume control, 0 to 1 (iOS sets it once it routes there) */
 static UInt32 speaker_muted = 0;        /* explicit mute state on OBJECT_SPEAKER */
@@ -613,10 +624,31 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			WORD(d->object);
 			break;
 		case kAudioDevicePropertyClockDomain:
-		case kAudioDevicePropertyLatency:
-		case kAudioDevicePropertySafetyOffset:
 		case kAudioDevicePropertyIsHidden:
 			WORD(0);
+			break;
+		case kAudioDevicePropertyLatency:
+			if (d->object == OBJECT_SPEAKER && scope != kAudioObjectPropertyScopeInput) {
+				WORD(LATENCY_SPK_DEV);
+			} else if (d->object == OBJECT_CODEC && scope != kAudioObjectPropertyScopeOutput) {
+				WORD(LATENCY_MIC_DEV);
+			} else {
+				WORD(0);
+			}
+			break;
+		case kAudioDevicePropertySafetyOffset:
+			if (d->object == OBJECT_SPEAKER && scope != kAudioObjectPropertyScopeInput) {
+				WORD(SAFETY_SPK);
+			} else if (d->object == OBJECT_CODEC && scope != kAudioObjectPropertyScopeOutput) {
+				WORD(SAFETY_MIC);
+			} else {
+				WORD(0);
+			}
+			break;
+		case kAudioDevicePropertyVoiceProcessingSupported:
+			if (d->object == OBJECT_SPEAKER || d->object == OBJECT_CODEC) {
+				WORD(1);
+			}
 			break;
 		case kAudioDevicePropertyDeviceIsAlive:
 			WORD(1);
@@ -721,6 +753,12 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyZeroTimeStampPeriod:
 			WORD(TIMESTAMP_PERIOD);
 			break;
+		case kAudioDevicePropertyClockIsStable:
+			WORD(1);
+			break;
+		case kAudioDevicePropertyClockAlgorithm:
+			WORD(kAudioDeviceClockAlgorithmRaw);
+			break;
 		}
 		if (v.size == 0 && !v.empty && d->object == OBJECT_ACTUATOR) {
 			(void)actuator_device_property(address, &v);
@@ -747,7 +785,8 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			}
 			break;
 		case kAudioStreamPropertyLatency:
-			WORD(0);
+			WORD(object == OBJECT_SPEAKER_OUTPUT ? LATENCY_SPK_STR :
+			    object == OBJECT_CODEC_INPUT ? LATENCY_MIC_STR : 0);
 			break;
 		case kAudioStreamPropertyVirtualFormat:
 		case kAudioStreamPropertyPhysicalFormat:
@@ -1015,6 +1054,10 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
  * give is silence. Said when it starts and stops, with how much came.
  */
 static int mic = -1;
+static pthread_mutex_t mic_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t mic_drain_cond = PTHREAD_COND_INITIALIZER;
+static int mic_active_readers = 0;
+static int mic_closing = 0;
 static UInt64 mic_frames, mic_heard, mic_short;
 static int mic_peak;
 
@@ -1022,25 +1065,43 @@ static void
 codec_open(void)
 {
 	const char *dev_path = "/dev/annibale-mic";
-	mic = open(dev_path, O_RDONLY | O_NONBLOCK);
-	if (mic < 0) {
+	int new_fd = open(dev_path, O_RDONLY | O_NONBLOCK);
+	if (new_fd < 0) {
 		dev_path = ANNIBALE_AUDIO_DEVICE;
-		mic = open(dev_path, O_RDONLY | O_NONBLOCK);
+		new_fd = open(dev_path, O_RDONLY | O_NONBLOCK);
 	}
+	pthread_mutex_lock(&mic_lock);
+	mic_closing = 0;
+	mic = new_fd;
 	mic_frames = mic_heard = mic_short = 0;
 	mic_peak = 0;
-	say("annibale: audio: the microphone is listened to (%s: %s)\n", dev_path, mic < 0 ? strerror(errno) : "open");
+	pthread_mutex_unlock(&mic_lock);
+	say("annibale: audio: the microphone is listened to (%s: %s)\n", dev_path, new_fd < 0 ? strerror(errno) : "open");
 }
 
 static void
 codec_close(void)
 {
-	int old_mic = mic;
+	int old_mic;
+	UInt64 mf, mh, ms;
+	int mp;
 
+	pthread_mutex_lock(&mic_lock);
+	mic_closing = 1;
+	while (mic_active_readers > 0) {
+		pthread_cond_wait(&mic_drain_cond, &mic_lock);
+	}
+	old_mic = mic;
 	mic = -1;
+	mic_closing = 0;
+	mf = mic_frames;
+	mh = mic_heard;
+	ms = mic_short;
+	mp = mic_peak;
+	pthread_mutex_unlock(&mic_lock);
 	say("annibale: audio: the microphone stops: %llu.%02llu s asked for, %llu.%02llu s of it from the kernel (peak %d of 32768), "
-	    "%llu reads short\n", mic_frames / ANNIBALE_AUDIO_RATE, mic_frames % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE,
-	    mic_heard / ANNIBALE_AUDIO_RATE, mic_heard % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE, mic_peak, mic_short);
+	    "%llu reads short\n", mf / ANNIBALE_AUDIO_RATE, mf % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE,
+	    mh / ANNIBALE_AUDIO_RATE, mh % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE, mp, ms);
 	if (old_mic >= 0) {
 		close(old_mic);
 	}
@@ -1049,12 +1110,18 @@ codec_close(void)
 static void
 codec_read(int16_t *samples, UInt32 frames)
 {
-	int fd;
+	int fd = -1;
 	UInt32 have = 0;
+	int local_peak = 0;
 
 	memset(samples, 0, (size_t)frames * 2 * CODEC_INPUT_CHANNELS);
-	pthread_mutex_lock(&lock);
-	fd = mic;
+	pthread_mutex_lock(&mic_lock);
+	if (mic >= 0 && !mic_closing) {
+		fd = mic;
+		mic_active_readers++;
+	}
+	pthread_mutex_unlock(&mic_lock);
+
 	while (fd >= 0 && have < frames) {
 		int16_t mono[512];
 		UInt32 want = frames - have;
@@ -1070,26 +1137,39 @@ codec_read(int16_t *samples, UInt32 frames)
 		UInt32 n = (UInt32)got / 2;
 		for (UInt32 i = 0; i < n; i++) {
 			int v = mono[i] < 0 ? -mono[i] : mono[i];
+			UInt32 base = (have + i) * CODEC_INPUT_CHANNELS;
 
-			samples[(have + i) * CODEC_INPUT_CHANNELS] = mono[i];
-			mic_peak = v > mic_peak ? v : mic_peak;
+			samples[base + 0] = mono[i];
+			samples[base + 1] = mono[i];
+			samples[base + 2] = mono[i];
+			samples[base + 3] = mono[i];
+			local_peak = v > local_peak ? v : local_peak;
 		}
 		have += n;
 		if (n < want) {
 			break;
 		}
 	}
-	pthread_mutex_unlock(&lock);
 
-	if (have > 0 && mic_heard == 0) {
-		say("annibale: audio: the microphone's first samples, %llu.%02llu s after the input started\n",
-		    mic_frames / ANNIBALE_AUDIO_RATE, mic_frames % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE);
+	if (fd >= 0) {
+		pthread_mutex_lock(&mic_lock);
+		if (--mic_active_readers == 0 && mic_closing) {
+			pthread_cond_broadcast(&mic_drain_cond);
+		}
+		if (have > 0 && mic_heard == 0) {
+			say("annibale: audio: the microphone's first samples, %llu.%02llu s after the input started\n",
+			    mic_frames / ANNIBALE_AUDIO_RATE, mic_frames % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE);
+		}
+		if (local_peak > mic_peak) {
+			mic_peak = local_peak;
+		}
+		if (have < frames) {
+			mic_short += mic_heard > 0;
+		}
+		mic_frames += frames;
+		mic_heard += have;
+		pthread_mutex_unlock(&mic_lock);
 	}
-	if (have < frames) {
-		mic_short += mic_heard > 0;
-	}
-	mic_frames += frames;
-	mic_heard += have;
 }
 
 static OSStatus
@@ -1102,11 +1182,17 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 	}
 	pthread_mutex_lock(&lock);
 	if (d->running++ == 0) {
-		d->anchor = mach_absolute_time();
+		UInt64 now = mach_absolute_time();
+		d->anchor = now;
+		d->last_host = now;
+		d->period_ticks_frac = 0.0;
 		d->periods = 0;
 		d->seed++;
 		if (d->object == OBJECT_SPEAKER) {
 			written = refused = 0;
+			__atomic_store_n(&ref_req_frames, 0ULL, __ATOMIC_RELAXED);
+			__atomic_store_n(&ref_got_frames, 0ULL, __ATOMIC_RELAXED);
+			__atomic_store_n(&ref_nonzero_frames, 0ULL, __ATOMIC_RELAXED);
 			say("annibale: audio: playing\n");
 		}
 		if (d->object == OBJECT_CODEC) {
@@ -1130,8 +1216,14 @@ stop_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unus
 		if (d->object == OBJECT_CODEC) {
 			codec_close();
 		} else if (d->object == OBJECT_SPEAKER) {
+			UInt64 r_req = __atomic_load_n(&ref_req_frames, __ATOMIC_RELAXED);
+			UInt64 r_got = __atomic_load_n(&ref_got_frames, __ATOMIC_RELAXED);
+			UInt64 r_nz = __atomic_load_n(&ref_nonzero_frames, __ATOMIC_RELAXED);
 			say("annibale: audio: stopped after %llu.%02llu s (%llu frames not taken by %s)\n", written / ANNIBALE_AUDIO_RATE,
 			    written % ANNIBALE_AUDIO_RATE * 100 / ANNIBALE_AUDIO_RATE, refused, ANNIBALE_AUDIO_DEVICE);
+			if (r_req > 0) {
+				say("annibale: audio: speaker ref stats: req=%llu got=%llu nonzero=%llu\n", r_req, r_got, r_nz);
+			}
 		}
 	}
 	pthread_mutex_unlock(&lock);
@@ -1153,16 +1245,49 @@ get_zero_time_stamp(__unused AudioServerPlugInDriverRef driver, AudioObjectID ob
 	pthread_mutex_lock(&lock);
 	if (d->anchor == 0) {
 		d->anchor = now;
+		d->last_host = now;
+		d->period_ticks_frac = 0.0;
 		d->periods = 0;
-	} else if (now > d->anchor && ticks_per_period > 0.0) {
-		UInt64 elapsed_periods = (UInt64)((Float64)(now - d->anchor) / ticks_per_period);
-		if (elapsed_periods > d->periods) {
-			d->periods = elapsed_periods;
+		if (d->seed == 0) {
+			d->seed = 1;
+		}
+	} else if (now > d->last_host && ticks_per_period > 0.0) {
+		UInt64 dt = now - d->last_host;
+		if ((Float64)dt >= ticks_per_period) {
+			UInt64 steps = (UInt64)((Float64)dt / ticks_per_period);
+			if (steps > 8) {
+				Float64 adv = (Float64)steps * ticks_per_period + d->period_ticks_frac;
+				UInt64 adv_i = (UInt64)adv;
+				if (adv_i > dt) {
+					adv_i = dt;
+					d->period_ticks_frac = 0.0;
+				} else {
+					Float64 nf = adv - (Float64)adv_i;
+					d->period_ticks_frac = (nf >= 0.0 && nf < 1.0) ? nf : 0.0;
+				}
+				d->last_host += adv_i;
+				d->periods += steps;
+			} else {
+				for (UInt64 k = 0; k < steps; k++) {
+					Float64 adv = ticks_per_period + d->period_ticks_frac;
+					UInt64 adv_i = (UInt64)adv;
+					UInt64 rem = (now > d->last_host) ? (now - d->last_host) : 0ULL;
+					if (adv_i > rem) {
+						adv_i = rem;
+						d->period_ticks_frac = 0.0;
+					} else {
+						Float64 nf = adv - (Float64)adv_i;
+						d->period_ticks_frac = (nf >= 0.0 && nf < 1.0) ? nf : 0.0;
+					}
+					d->last_host += adv_i;
+					d->periods++;
+				}
+			}
 		}
 	}
 	*sample_time = (Float64)d->periods * TIMESTAMP_PERIOD;
-	*host_time = d->anchor + (UInt64)((Float64)d->periods * ticks_per_period);
-	*seed = d->seed;
+	*host_time = d->last_host;
+	*seed = d->seed ? d->seed : 1;
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
@@ -1183,6 +1308,57 @@ begin_end_io_operation(__unused AudioServerPlugInDriverRef driver, __unused Audi
 	return 0;
 }
 
+static void
+speaker_ref_read(AudioObjectID stream, int16_t *dst, UInt32 frames, UInt32 ch)
+{
+	UInt32 bit = (stream == OBJECT_SPEAKER_TAP) ? 1u : 2u;
+	if ((__atomic_fetch_or(&ref_seen_mask, bit, __ATOMIC_RELAXED) & bit) == 0u) {
+		say("annibale: audio: speaker ref read active on stream %u (%u ch, %u frames)\n",
+		    (unsigned)stream, (unsigned)ch, (unsigned)frames);
+	}
+	memset(dst, 0, (size_t)frames * 2 * ch);
+	__atomic_add_fetch(&ref_req_frames, (UInt64)frames, __ATOMIC_RELAXED);
+	int fd = __atomic_load_n(&sink, __ATOMIC_RELAXED);
+	if (fd < 0 || frames == 0 || ch == 0) {
+		return;
+	}
+	UInt32 done = 0;
+	UInt64 nz = 0;
+	while (done < frames) {
+		int16_t stereo[512 * ANNIBALE_AUDIO_CHANNELS];
+		UInt32 chunk = frames - done;
+		if (chunk > 512u) {
+			chunk = 512u;
+		}
+		struct annibale_audio_ref req = { .buf = (uint64_t)(uintptr_t)stereo, .frames = chunk, .pad = 0 };
+		if (ioctl(fd, ANNIBALE_AUDIO_READ_REF, &req) < 0 || req.frames == 0) {
+			break;
+		}
+		UInt32 got = req.frames > chunk ? chunk : req.frames;
+		for (UInt32 i = 0; i < got; i++) {
+			int16_t l = stereo[2 * i];
+			int16_t r = stereo[2 * i + 1];
+			dst[(done + i) * ch + 0] = l;
+			if (ch >= 2) {
+				dst[(done + i) * ch + 1] = r;
+			}
+			if (l > 8 || l < -8 || r > 8 || r < -8) {
+				nz++;
+			}
+		}
+		done += got;
+		if (got < chunk) {
+			break;
+		}
+	}
+	if (done > 0) {
+		__atomic_add_fetch(&ref_got_frames, (UInt64)done, __ATOMIC_RELAXED);
+	}
+	if (nz > 0) {
+		__atomic_add_fetch(&ref_nonzero_frames, nz, __ATOMIC_RELAXED);
+	}
+}
+
 static OSStatus
 do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObjectID object, AudioObjectID stream,
     __unused UInt32 client, UInt32 operation, UInt32 frames, __unused const AudioServerPlugInIOCycleInfo *cycle, void *buffer,
@@ -1196,9 +1372,13 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 	if (operation == kAudioServerPlugInIOOperationReadInput && stream == OBJECT_CODEC_INPUT) {
 		codec_read(buffer, frames);
 	} else if (operation == kAudioServerPlugInIOOperationReadInput) {
-		/* the speaker's telemetry/tap inputs and Hawking's input: silence */
 		UInt32 ch = (d->tap != 0 && stream == d->tap) ? d->tap_channels : d->input_channels;
-		memset(buffer, 0, (size_t)frames * 2 * ch);
+		if (stream == OBJECT_SPEAKER_TAP || stream == OBJECT_SPEAKER_INPUT) {
+			speaker_ref_read(stream, (int16_t *)buffer, frames, ch);
+		} else {
+			/* Hawking's input: silence */
+			memset(buffer, 0, (size_t)frames * 2 * ch);
+		}
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_ACTUATOR_OUTPUT) {
 		actuator_write(buffer, frames);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == d->output) {
