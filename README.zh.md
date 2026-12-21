@@ -63,7 +63,7 @@
 
 ## 快速开始
 
-- **编译内核与镜像**：详见 [Documentation/building.md](Documentation/building.md)
+- **Windows 下载源码 ZIP 一键构建**：在 GitHub 点击 `Code -> Download ZIP` 解压后，直接双击根目录的 **`build.cmd`**（或在 PowerShell 执行 `.\build.cmd`）。脚本会自动校验 WSL2、转换 CRLF 换行符，一键编译 `xnuloader`（`loader.efi`、`loader-phone.efi`）、`usbcdc`（`libPkr110UsbCdc.a`）与 XNU 12377.121.6 内核（`mach.development.bcm2837`），若 `inputs/` 中放有设备专有文件还会自动打包 96 MiB AVB 启动镜像，产物输出至 `out\` 并附带 `SHA256SUMS.txt`。详见 [Documentation/building.md](Documentation/building.md)。
 - **安全 RAM-boot 与 `boot_b` 刷写**（严禁触碰 `boot_a` 原厂安卓）：详见 [Documentation/flashing.md](Documentation/flashing.md)
 - **一键安装解密 IPA**（Windows PowerShell，连接 iOS 26 USB）：
   ```powershell

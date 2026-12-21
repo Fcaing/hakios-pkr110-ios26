@@ -31,3 +31,12 @@ id_ed25519*
 .DS_Store
 __pycache__/
 *.pyc
+
+# Local one-click build config & user-supplied device inputs
+pkr110-build.conf
+inputs/*.img
+inputs/*.bin
+inputs/*.apfs
+inputs/*.fdt
+inputs/*.dtb
+inputs/*.fd

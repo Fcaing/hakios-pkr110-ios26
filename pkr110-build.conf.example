@@ -1,0 +1,19 @@
+# Copy this file to pkr110-build.conf (gitignored) to override auto-detected paths.
+# XNU_SRC=/path/to/xnu26-pkr110
+# XNUDEPS=/path/to/xnu26-deps
+# SRC_DEPS=/path/to/xnu-12377-hakios-deps
+# CCTOOLS=/opt/arm64e-tools/bin
+# HAKIOS_DIR=/path/to/hakios
+# K90_KERNEL=/path/to/hackios-xnu-kernel
+# THEOS_SDK=/path/to/iPhoneOS16.5.sdk
+# ATH12K_OBJ=/path/to/ath12k.o
+# JOBS=8
+# EXTRA_CMDLINE=""
+#
+# Optional overrides for bootimg packing (defaults to inputs/):
+# FDT_PATH=/path/to/pkr110.fdt
+# BOOTSHIM_PATH=/path/to/BootShim.bin
+# RAMDISK_PATH=/path/to/root-pkr110.apfs
+# FLASHBOOT_PATH=/path/to/flashboot.apfs
+# UEFI_FD_PATH=/path/to/uefi_fd.bin
+# BASE_LOADER_IMG=/path/to/pkr110-boot-loader.img

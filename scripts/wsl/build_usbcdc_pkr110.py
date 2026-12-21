@@ -2,16 +2,21 @@
 import hashlib
 import json
 import os
-import shutil
 import struct
 import subprocess
 from pathlib import Path
 
-XNU = Path('/root/k90-port/xnu26-pkr110')
-XNUDEPS = Path('/root/k90-port/xnu26-deps')
-MOD = Path('/root/k90-port/usbcdc-pkr110')
-OUT_DIR = XNUDEPS / 'build/usbcdc'
-C_RECORD = XNU / 'BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
+XNU = Path(os.environ.get('XNU_SRC', '/root/k90-port/xnu26-pkr110'))
+XNUDEPS = Path(os.environ.get('XNUDEPS', '/root/k90-port/xnu26-deps'))
+MOD = Path(os.environ.get('USBCDC_DIR', str(Path(__file__).resolve().parents[2] / 'usbcdc')))
+OUT_DIR = Path(os.environ.get('USBCDC_OUT_DIR', str(XNUDEPS / 'build/usbcdc')))
+C_RECORD = Path(os.environ.get(
+    'USBCDC_C_RECORD',
+    str(XNU / 'BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'),
+))
+CCTOOLS = os.environ.get('CCTOOLS', '/opt/arm64e-tools/bin')
+CCTOOLS_LIB = os.environ.get('CCTOOLS_LIB', str(Path(CCTOOLS).parent / 'lib'))
+CLANG_DIR = os.environ.get('XNU_CLANG_DIR', '/usr/lib/llvm-19/bin')
 
 
 def sha256_path(path: Path) -> str:
@@ -83,11 +88,11 @@ def audit_macho(object_path: Path) -> None:
 
 def main() -> int:
     if not C_RECORD.is_file():
-        raise SystemExit(f'Missing osfmk compile record: {C_RECORD}')
+        raise SystemExit(f'Missing osfmk compile record: {C_RECORD} (build kernel osfmk once first)')
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
-    env['PATH'] = f"{XNUDEPS}/host/bin:/usr/lib/llvm-19/bin:/opt/arm64e-tools/bin:" + env.get('PATH', '')
-    env['LD_LIBRARY_PATH'] = '/opt/arm64e-tools/lib:' + env.get('LD_LIBRARY_PATH', '')
+    env['PATH'] = f"{XNUDEPS}/host/bin:{CLANG_DIR}:{CCTOOLS}:" + env.get('PATH', '')
+    env['LD_LIBRARY_PATH'] = f"{CCTOOLS_LIB}:" + env.get('LD_LIBRARY_PATH', '')
     env['LC_ALL'] = 'C'
 
     sources = [
@@ -140,7 +145,7 @@ def main() -> int:
         if req_sym not in defined:
             raise SystemExit(f'Missing symbol {req_sym} in {archive}')
     arch_sha = sha256_path(archive)
-    print(f'PKR110_USBCDC_ARCHIVE_READY sha256={arch_sha} members={len(objs)}')
+    print(f'PKR110_USBCDC_ARCHIVE_READY sha256={arch_sha} members={len(objs)} out={archive}')
     return 0
 
 

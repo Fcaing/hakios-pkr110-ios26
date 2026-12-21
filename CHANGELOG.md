@@ -1,5 +1,10 @@
 # Changelog
 
+## Stage 58i+ (Windows One-Click ZIP Build)
+- Added root **`build.cmd`**, **`scripts/windows/build-pkr110.ps1`**, **`scripts/wsl/pkr110-build.sh`**, and portable **`scripts/wsl/pack_boot_stage58i.py`**.
+- Parameterized `scripts/wsl/build_xnu26_wsl.sh` and `scripts/wsl/build_usbcdc_pkr110.py` via environment variables (`pkr110-build.conf.example` + `inputs/README.md`).
+- Handles GitHub ZIP extracts (no `.git`, Windows CRLF normalization, `Invoke-Wsl` CRLF stripping, ext4 sync, `SHA256SUMS.txt` export to `out\`).
+
 ## Stage 58i (Final Release — Cellular DMS/QRTR Reliability Fix)
 - **`bsd/dev/annibale/annibale_qrtr.c`**:
   - Raised `qrtr_servers` table from 128 to 256 entries and added table-full diagnostic logging.

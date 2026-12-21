@@ -1,45 +1,43 @@
 # Building
 
+## Windows One-Click Build (from GitHub Source ZIP)
+
+1. Download the source archive from GitHub (**Code → Download ZIP**) and extract it anywhere on Windows.
+2. Ensure WSL2 Ubuntu is installed (if not, run `wsl --install -d Ubuntu-24.04` in an Administrator PowerShell and reboot once).
+3. Double-click **`build.cmd`** in the repo root — or run it with options in PowerShell:
+   ```powershell
+   .\build.cmd                       # Build xnuloader + kernel + usbcdc (+ bootimg if inputs/ ready)
+   .\build.cmd -Target check         # Check WSL2 tools, deps & inputs
+   .\build.cmd -Target deps          # Install apt packages & clone pinned upstreams
+   .\build.cmd -Target xnuloader     # Build loader.efi & loader-phone.efi only
+   .\build.cmd -Target usbcdc        # Build libPkr110UsbCdc.a only
+   .\build.cmd -Target kernel        # Build mach.development.bcm2837 only
+   .\build.cmd -Target bootimg       # Pack 96 MiB AVB boot image (requires inputs/)
+   ```
+
+What `build.cmd` does automatically:
+- Syncs the extracted Windows directory into fast WSL Linux ext4 (`<WorkDir>/repo`).
+- Strips Windows CRLF (`\r\n` → `\n`) on all `.sh`, `.py`, `.patch`, and `.conf` files so ZIP downloads never fail in bash/`git apply`.
+- Auto-detects existing local toolchains/deps caches (or honors overrides in `pkr110-build.conf`, copied from `pkr110-build.conf.example`).
+- Compiles `xnuloader` (`loader.efi`, `loader-phone.efi`), `mach.development.bcm2837`, and `libPkr110UsbCdc.a` (relinking the kernel if `libPkr110UsbCdc.a` changes).
+- Packs `standalone-payload-pkr110-stage58i.bin` and `boot-ios-pkr110-stage58i.img` automatically if your legally extracted files are present in `inputs/` (see [inputs/README.md](../inputs/README.md)).
+- Copies all built artifacts and `SHA256SUMS.txt` back to **`<REPO_ROOT>\out\`**.
+
 > [!NOTE]
-> Paths in scripts under `scripts/wsl/` use placeholders (`<WORKSPACE_DIR>`, `<USER_HOME>`). Set up your local workspace and export paths accordingly before building.
+> Compiling `mach.development.bcm2837` requires an ARM64 Mach-O cross-toolchain (`cctools-port` `ld64`), XNU host deps (`SRC_DEPS`, `HAKIOS_DIR`), `iPhoneOS16.5.sdk`, and `ath12k.o` (built from `kernel/patches/ath12k/*.peach`). If these are not yet installed, `build.cmd` still succeeds after building `xnuloader` (`loader.efi` & `loader-phone.efi`) and prints the exact paths to configure in `pkr110-build.conf`.
 
-## Prerequisites
-
-- Ubuntu WSL2 (or Linux x86_64)
-- LLVM/Clang 19 (`/usr/lib/llvm-19/bin`)
-- `cctools-port` ARM64 Mach-O toolchain (`ld64-957.1`, `libtool`, `strip`, `otool`, `nm`)
-- `iPhoneOS16.5.sdk` (XNU build dependencies, `libfirehose_kernel.a`, `libpthread_kext.a`)
-- `libPkr110UsbCdc.a` (built via `scripts/wsl/build_usbcdc_pkr110.py`)
-- `ath12k.o` (built from Linux `ath12k` with `kernel/patches/ath12k/*.peach`)
-- Python 3 (for `mkstandalone.py`, `mkbootimg.py`, `avbtool.py`)
-- Device-specific blobs extracted legally from your own device/firmware (never committed to this repo):
-  - `pkr110.fdt`
-  - `BootShim.bin` and `UEFI FD` (`pkr110Pkg`)
-  - Base APFS ramdisk (`root-pkr110-m4-gpu2-*.apfs`) & `flashboot-*.apfs`
-  - Userland system binaries / dylibs built against your target SDK
-
-## 1. Build XNU 12377 Kernel
+## Manual WSL2 / Linux Build
 
 ```bash
-export XNU_SRC=/path/to/xnu26-pkr110
-bash scripts/wsl/build_xnu26_wsl.sh build
-# Output: $XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
+# Optional overrides
+cp pkr110-build.conf.example pkr110-build.conf
+
+# Run orchestrator directly in WSL/Linux
+bash scripts/wsl/pkr110-build.sh
 ```
 
-## 2. Build `usbcdc` Dual-CDC Library
-
-```bash
-python3 scripts/wsl/build_usbcdc_pkr110.py
-```
-
-## 3. Build `xnuloader`
-
-```bash
-bash xnuloader/build.sh
-```
-
-## 4. Pack Standalone XNUP Container & Android Boot Image v4
-
-Use `xnuloader/mkstandalone.py` (with `--no-lz4`, `--identity v57`, `--memsize 340000000`, and the Stage 58i cmdline from [boot-args.md](boot-args.md)), wrap `BootShim.bin + uefi_fd + container` in gzip + `pkr110.fdt`, run `mkbootimg.py --header_version 4`, and attach a 96 MiB AVB hash footer via `avbtool.py`.
-
-See `scripts/wsl/build_boot_ios_stage57.py` as a complete packing template (verify `len(cmdline) < 934` so the loader's 89-byte prefix stays under 1024 bytes, and confirm `boot_image_is_loader -> 1` before booting).
+Or invoke individual scripts:
+- **XNU 12377 Kernel:** `bash scripts/wsl/build_xnu26_wsl.sh build`
+- **Dual-CDC USB Library:** `python3 scripts/wsl/build_usbcdc_pkr110.py`
+- **`xnuloader`:** `bash xnuloader/build.sh` (and `EXTRA_CFLAGS="-DDIRECT_PHONE_PLAT" bash xnuloader/build.sh`)
+- **Stage 58i Boot Image Packer:** `python3 scripts/wsl/pack_boot_stage58i.py --help`
