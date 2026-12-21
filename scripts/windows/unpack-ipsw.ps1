@@ -10,6 +10,7 @@
 [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding           = [System.Text.Encoding]::UTF8
+$env:WSL_UTF8             = "1"
 $ErrorActionPreference    = "Stop"
 
 if ($Help) {
@@ -53,8 +54,17 @@ function Invoke-Wsl([string]$Command) {
     $wslArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($Distro)) { $wslArgs += @("-d", $Distro) }
     $wslArgs += @("--", "bash", "-lc", $Command)
-    & wsl.exe @wslArgs | Out-Host
-    return [int]$LASTEXITCODE
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & wsl.exe @wslArgs | ForEach-Object {
+            [Console]::Out.WriteLine("$_")
+            [Console]::Out.Flush()
+        }
+        return [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
 }
 
 $wslScript = Convert-ToWslPath (Join-Path $RepoRoot "scripts\wsl\unpack_ipsw_pkr110.sh")
@@ -68,7 +78,7 @@ Write-Host "=== hakios-pkr110-ios26 IPSW 解密解包工具 ==="
 Write-Host "IPSW 文件 : $Ipsw"
 Write-Host "输出目录  : $OutDir"
 
-$rc = Invoke-Wsl "sed -i 's/\r$//' '$wslScript' 2>/dev/null || true; chmod +x '$wslScript' 2>/dev/null || true; bash '$wslScript' --ipsw '$wslIpsw' --out '$wslOut'$extraArgs"
+$rc = Invoke-Wsl "export PYTHONUNBUFFERED=1; sed -i 's/\r$//' '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','mkapfs.py')' 2>/dev/null || true; chmod +x '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' 2>/dev/null || true; bash '$wslScript' --ipsw '$wslIpsw' --out '$wslOut'$extraArgs"
 if ($rc -ne 0) {
     Write-Host "[错误] IPSW 解密/解包失败（退出码 $rc）。" -ForegroundColor Red
     Write-Host "[排查] 1) 请确认 WSL 中 7z 版本 ≥23（支持 APFS）；"

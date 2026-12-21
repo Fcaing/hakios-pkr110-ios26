@@ -31,6 +31,7 @@ namespace Pkr110Launcher
         public string TwrpPath = "";
         public string TwrpUrl = "";
         public bool TwrpBootOnly = true;
+        public bool MakeApfs = true;
         public int IosGib = 64;
         public bool UseRamBoot = true;
 
@@ -157,6 +158,8 @@ namespace Pkr110Launcher
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
+                try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1"; } catch { }
             }
             using (Process proc = new Process())
             {

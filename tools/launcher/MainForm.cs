@@ -23,7 +23,10 @@ namespace Pkr110Launcher
         private TextBox txtRisk;
         private Panel optPanel;
         private RichTextBox logBox;
+        private Label lblProgress;
         private ProgressBar progressBar;
+        private string lastProgressStage = "";
+        private int lastLoggedPct = -10;
         private Button btnRun;
         private Button btnSkip;
         private Button btnPrev;
@@ -141,13 +144,20 @@ namespace Pkr110Launcher
             optPanel = new Panel { Location = new Point(14, 212), Size = new Size(736, 46), BackColor = Color.FromArgb(241, 245, 249), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             topCard.Controls.AddRange(new Control[] { lblTitle, lblRisk, lWhat, txtWhat, lRisk, txtRisk, optPanel });
 
-            progressBar = new ProgressBar { Dock = DockStyle.Top, Height = 10, Style = ProgressBarStyle.Continuous };
+            lblProgress = new Label {
+                Dock = DockStyle.Top, Height = 24, BackColor = Color.FromArgb(226, 232, 240),
+                ForeColor = Color.FromArgb(15, 23, 42), Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 0, 0),
+                Text = "就绪 — 选择左侧步骤并点击右下角按钮开始"
+            };
+            progressBar = new ProgressBar { Dock = DockStyle.Top, Height = 18, Style = ProgressBarStyle.Continuous };
             logBox = new RichTextBox {
                 Dock = DockStyle.Fill, ReadOnly = true, BackColor = Color.FromArgb(15, 23, 42),
                 ForeColor = Color.FromArgb(226, 232, 240), Font = new Font("Consolas", 9f), BorderStyle = BorderStyle.None
             };
             parent.Controls.Add(logBox);
             parent.Controls.Add(progressBar);
+            parent.Controls.Add(lblProgress);
             parent.Controls.Add(topCard);
         }
 
@@ -198,6 +208,37 @@ namespace Pkr110Launcher
                 };
                 optPanel.Controls.Add(bPick); optPanel.Controls.Add(lInfo);
             }
+            else if (id == "unpack")
+            {
+                if (string.IsNullOrEmpty(ctx.IpswPath))
+                {
+                    try
+                    {
+                        string inputsDir = Path.Combine(ctx.RepoRoot, "inputs");
+                        if (Directory.Exists(inputsDir))
+                        {
+                            string[] found = Directory.GetFiles(inputsDir, "*.ipsw");
+                            if (found.Length > 0) ctx.IpswPath = found[0];
+                        }
+                    }
+                    catch { }
+                }
+                Button bPick = new Button { Text = "选择本地 .ipsw", Location = new Point(10, 9), Size = new Size(128, 28) };
+                Label lInfo = new Label {
+                    Text = string.IsNullOrEmpty(ctx.IpswPath) ? "未选择（将自动查找 inputs\\*.ipsw）" : ("IPSW: " + Path.GetFileName(ctx.IpswPath)),
+                    Location = new Point(146, 14), Size = new Size(340, 20), AutoEllipsis = true
+                };
+                CheckBox cbApfs = new CheckBox {
+                    Text = "同时组装 APFS 镜像 (-MakeApfs)", Checked = ctx.MakeApfs,
+                    Location = new Point(494, 12), AutoSize = true
+                };
+                cbApfs.CheckedChanged += delegate { ctx.MakeApfs = cbApfs.Checked; };
+                bPick.Click += delegate {
+                    OpenFileDialog d = new OpenFileDialog { Filter = "iOS 固件 (*.ipsw)|*.ipsw|所有文件 (*.*)|*.*" };
+                    if (d.ShowDialog() == DialogResult.OK) { ctx.IpswPath = d.FileName; lInfo.Text = "IPSW: " + Path.GetFileName(d.FileName); }
+                };
+                optPanel.Controls.AddRange(new Control[] { bPick, lInfo, cbApfs });
+            }
             else if (id == "dl_twrp")
             {
                 Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(10, 9), Size = new Size(148, 28) };
@@ -246,9 +287,47 @@ namespace Pkr110Launcher
 
         private void SetProgress(int pct)
         {
+            SetProgress(pct, null);
+        }
+
+        private void SetProgress(int pct, string statusText)
+        {
             if (IsDisposed) return;
-            if (InvokeRequired) { BeginInvoke(new Action<int>(SetProgress), pct); return; }
-            progressBar.Value = Math.Max(0, Math.Min(100, pct));
+            if (InvokeRequired) { BeginInvoke(new Action<int, string>(SetProgress), pct, statusText); return; }
+            int clamped = Math.Max(0, Math.Min(100, pct));
+            progressBar.Value = clamped;
+            if (statusText != null && lblProgress != null)
+            {
+                lblProgress.Text = string.Format("进度 {0}%  |  {1}", clamped, statusText);
+            }
+        }
+
+        private void HandleProcessOutput(string line)
+        {
+            if (line == null) return;
+            if (line.StartsWith("[PROGRESS] ", StringComparison.Ordinal))
+            {
+                string body = line.Substring(11);
+                int bar = body.IndexOf('|');
+                int pct = 0;
+                string detail = body.Trim();
+                if (bar > 0)
+                {
+                    int.TryParse(body.Substring(0, bar).Trim(), out pct);
+                    detail = body.Substring(bar + 1).Trim();
+                }
+                SetProgress(pct, detail);
+                int colon = detail.IndexOf(':');
+                string stage = colon > 0 ? detail.Substring(0, colon).Trim() : detail;
+                if (stage != lastProgressStage || pct - lastLoggedPct >= 10 || pct == 100)
+                {
+                    lastProgressStage = stage;
+                    lastLoggedPct = pct;
+                    AppendLog(string.Format("[进度 {0}%] {1}", pct, detail));
+                }
+                return;
+            }
+            AppendLog(line);
         }
 
         private void SetBusy(bool flag)
@@ -274,14 +353,16 @@ namespace Pkr110Launcher
             SetBusy(true);
             st.Status = StepStatus.Running;
             RefreshStepList();
-            SetProgress(5);
+            lastProgressStage = "";
+            lastLoggedPct = -10;
+            SetProgress(0, "正在初始化: " + st.Title + " ...");
             Thread th = new Thread(delegate() {
                 bool ok = false;
                 try { ok = ExecuteStep(st); }
                 catch (Exception ex) { AppendLog("[异常] " + ex.Message); }
                 BeginInvoke(new Action(delegate() {
                     st.Status = ok ? StepStatus.Done : StepStatus.Failed;
-                    SetProgress(ok ? 100 : 0);
+                    SetProgress(ok ? 100 : 0, ok ? ("已完成: " + st.Title) : ("执行失败，请查看下方日志: " + st.Title));
                     SetBusy(false);
                     RefreshStepList();
                     SelectStep(currentIdx);
@@ -322,14 +403,21 @@ namespace Pkr110Launcher
                 if (info == null) { AppendLog("[错误] 无法从 api.ipsw.me 查询 23G90，请手动下载后点「选择本地 .ipsw」。"); return false; }
                 string dest = Path.Combine(ctx.RepoRoot, @"inputs\" + info.Name);
                 AppendLog(string.Format("已找到: {0} ({1:0.00} GiB) -> {2}", info.Name, info.SizeBytes / 1073741824.0, dest));
-                NetHelper.DownloadFile(info.Url, dest, delegate(long d, long t) { if (t > 0) SetProgress((int)(d * 100 / t)); }, AppendLog);
+                NetHelper.DownloadFile(info.Url, dest, delegate(long d, long t) {
+                    if (t > 0)
+                    {
+                        int p = (int)(d * 100 / t);
+                        SetProgress(p, string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", info.Name, d / 1048576.0, t / 1048576.0));
+                    }
+                }, AppendLog);
                 ctx.IpswPath = dest;
                 return true;
             }
             if (id == "unpack")
             {
                 string ipswArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\unpack-ipsw.ps1", ipswArg + "-MakeApfs", AppendLog, false) == 0;
+                string apfsArg = ctx.MakeApfs ? "-MakeApfs" : "";
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\unpack-ipsw.ps1", ipswArg + apfsArg, HandleProcessOutput, false) == 0;
             }
             return ExecuteStepPart2(st);
         }
@@ -352,7 +440,13 @@ namespace Pkr110Launcher
                 }
                 else if (File.Exists(url)) { ctx.TwrpPath = url; return true; }
                 string dest = Path.Combine(ctx.RepoRoot, @"inputs\" + destName);
-                NetHelper.DownloadFile(url, dest, delegate(long d, long t) { if (t > 0) SetProgress((int)(d * 100 / t)); }, AppendLog);
+                NetHelper.DownloadFile(url, dest, delegate(long d, long t) {
+                    if (t > 0)
+                    {
+                        int p = (int)(d * 100 / t);
+                        SetProgress(p, string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", destName, d / 1048576.0, t / 1048576.0));
+                    }
+                }, AppendLog);
                 ctx.TwrpPath = dest;
                 return true;
             }

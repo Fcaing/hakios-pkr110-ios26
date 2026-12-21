@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# unpack_ipsw_pkr110.sh — 解密并解包用户自备的 iOS 26 IPSW 文件为 rootfs/cryptex
-# 目录布局，可选调用 scripts/wsl/mkapfs.py 组装 APFS 镜像。
+# unpack_ipsw_pkr110.sh — 高速解密并解包用户自备的 iOS 26 IPSW 文件为 rootfs/cryptex
+# 目录布局（自动在 WSL2 原生 ext4 中零拷贝直读 + 多线程 AEA 解密 + 多线程 7z 解包，
+# 实时输出 [PROGRESS] 百分比/速度/ETA），可选调用 scripts/wsl/mkapfs.py 组装 APFS 镜像。
 #
 # 用法：
-#   unpack_ipsw_pkr110.sh --ipsw 路径 [--out 输出目录] [--make-apfs] [--dry-run]
+#   unpack_ipsw_pkr110.sh --ipsw 路径 [--out 输出目录] [--wsl-work 目录] [--make-apfs] [--keep-dmg] [--dry-run]
 #
 # 说明：仅会访问 IPSW 自身 .aea 头部声明的 Apple 公钥 URL（与 `ipsw fw aea` / aea-key.py
 # 机制一致）。本仓库不分发任何 Apple 固件或受版权保护的二进制文件。
@@ -12,17 +13,27 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IPSW=""
 OUT_DIR=""
+WSL_WORK="${WSL_WORK:-$HOME/pkr110-oneclick/ipsw-unpacked}"
 MAKE_APFS=0
+KEEP_DMG=0
 DRY_RUN=0
 APFS_OUT=""
 IPSW_TOOL_VER="3.1.594"
+export PYTHONUNBUFFERED=1
+
+progress() {
+    local pct="$1"; shift
+    printf '[PROGRESS] %d | %s\n' "$pct" "$*"
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --ipsw)      IPSW="$2"; shift 2 ;;
         --out)       OUT_DIR="$2"; shift 2 ;;
+        --wsl-work)  WSL_WORK="$2"; shift 2 ;;
         --make-apfs) MAKE_APFS=1; shift ;;
         --apfs-out)  APFS_OUT="$2"; shift 2 ;;
+        --keep-dmg)  KEEP_DMG=1; shift ;;
         --dry-run)   DRY_RUN=1; shift ;;
         -h|--help)
             sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
@@ -39,28 +50,23 @@ done
 if [ -z "$OUT_DIR" ]; then
     OUT_DIR="$(dirname "$IPSW")/ipsw-unpacked"
 fi
-if [ -z "$APFS_OUT" ]; then
-    APFS_OUT="$OUT_DIR/root-pkr110.apfs"
-fi
 
-echo "=== pkr110 IPSW 解密与解包 ==="
+echo "=== pkr110 IPSW 高速解密与解包 ==="
 echo "  IPSW 文件 : $IPSW"
 echo "  输出目录  : $OUT_DIR"
 echo "  生成 APFS : $MAKE_APFS"
+echo "  保留 DMG  : $KEEP_DMG"
 echo "  干跑模式  : $DRY_RUN"
 
 if [ "$DRY_RUN" = "1" ]; then
     echo "=== 干跑预览模式（不会下载或解压任何文件） ==="
-    echo "  1. 检查工具: unzip、7z（需 ≥23 版本以支持 APFS）、python3、ipsw（blacktop/ipsw v${IPSW_TOOL_VER}）"
-    echo "  2. 从 $IPSW 解压 BuildManifest.plist -> $OUT_DIR/BuildManifest.plist"
-    echo "  3. 解析 BuildIdentities[0].Manifest 中的 OS、Cryptex1,SystemOS、Cryptex1,AppOS、DeviceTree"
-    echo "  4. 对每个 .aea 载荷调用 'ipsw fw aea' 解密（失败时提示使用 aea-key.py 提取密钥）"
-    echo "  5. 使用 '7z x -y -snl' 解包 DMG/APFS 并还原外部符号链接"
-    echo "  6. 通过 'ipsw img4 im4p extract' 提取 DeviceTree.bin"
+    echo "  1. 优先使用 fast_aea_decrypt.py（ZIP_STORED 零拷贝直读 + 多线程 AEA 解密 + liblzfse）"
+    echo "  2. 若输出位于 /mnt/*，自动在 WSL2 原生 ext4 目录 ($WSL_WORK) 高速解包与组装"
+    echo "  3. 使用 7z x -y -snl -mmt=on -bsp1 多线程解包 DMG/APFS 并实时输出进度"
+    echo "  4. 直接解析 IM4P 提取 DeviceTree.bin（无需下载外部 ipsw CLI）"
     if [ "$MAKE_APFS" = "1" ]; then
-        echo "  7. 调用 mkapfs.py 组装 APFS 镜像: python3 $HERE/mkapfs.py -o $APFS_OUT iOS26Root=$OUT_DIR/rootfs"
+        echo "  5. 调用 mkapfs.py 组装 root-pkr110.apfs 并导出到 Windows 输出目录"
     fi
-    echo "  提示: 仓库已自带验证过的基准配置 userland/etc/var.skel。"
     exit 0
 fi
 
@@ -69,40 +75,82 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 for t in unzip 7z python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "ERROR: 缺少工具 '$t'（请在 WSL 中执行: sudo apt install unzip 7zip python3）" >&2; exit 1; }
+    command -v "$t" >/dev/null 2>&1 || { echo "ERROR: 缺少工具 '$t'（请在 WSL 中执行: sudo apt install unzip 7zip python3 liblzfse1 python3-cryptography）" >&2; exit 1; }
 done
 
+# 若目标输出在 Windows 挂载盘 (/mnt/c 等)，中间工作与解包目录切到原生 WSL2 ext4 以提速 10x~30x
+WIN_EXPORT_DIR=""
+if [[ "$OUT_DIR" =~ ^/mnt/[a-zA-Z]/ ]]; then
+    STAGE_DIR="$WSL_WORK"
+    WIN_EXPORT_DIR="$OUT_DIR"
+    echo "  加速目录  : $STAGE_DIR（WSL2 原生 ext4 高速磁盘）"
+    echo "  导出目录  : $WIN_EXPORT_DIR"
+else
+    STAGE_DIR="$OUT_DIR"
+fi
+mkdir -p "$STAGE_DIR"
+STAGE_DIR="$(cd "$STAGE_DIR" && pwd)"
+
+if [ -z "$APFS_OUT" ]; then
+    APFS_OUT="$STAGE_DIR/root-pkr110.apfs"
+fi
+
+# 检查 IPSW 身份签名，切换了不同 IPSW 时自动重解
+IPSW_SIZE="$(stat -c '%s' "$IPSW")"
+IPSW_ID="$(basename "$IPSW")|${IPSW_SIZE}"
+ID_FILE="$STAGE_DIR/.ipsw-id"
+if [ -f "$ID_FILE" ] && [ "$(cat "$ID_FILE" 2>/dev/null || true)" != "$IPSW_ID" ]; then
+    echo "  [提示] 检测到 IPSW 文件已变更，清理旧解包缓存..."
+    rm -rf "$STAGE_DIR/rootfs" "$STAGE_DIR/cryptex" "$STAGE_DIR/DeviceTree.bin" \
+           "$STAGE_DIR/BuildManifest.plist" "$STAGE_DIR/.done-"* "$STAGE_DIR/root-pkr110.apfs"
+fi
+printf '%s\n' "$IPSW_ID" > "$ID_FILE"
+
+# 检测高速 Python 多线程 AEA 解密路径（python3-cryptography + liblzfse1）
+FAST_AEA=0
+if [ -f "$HERE/fast_aea_decrypt.py" ] && \
+   python3 -c 'import cryptography, ctypes.util; assert ctypes.util.find_library("lzfse")' >/dev/null 2>&1; then
+    FAST_AEA=1
+    echo "  解密引擎  : fast_aea_decrypt.py（多线程 · 零拷贝直读）"
+else
+    echo "  解密引擎  : 回退模式 blacktop/ipsw（建议安装 liblzfse1 python3-cryptography 以启用多线程加速）"
+fi
+
 install_ipsw_tool() {
-    local dst="$OUT_DIR/.tools/ipsw"
+    local dst="$STAGE_DIR/.tools/ipsw"
     if [ -x "$dst" ]; then
         echo "$dst"
         return 0
     fi
-    mkdir -p "$OUT_DIR/.tools"
+    mkdir -p "$STAGE_DIR/.tools"
     local url="https://github.com/blacktop/ipsw/releases/download/v${IPSW_TOOL_VER}/ipsw_${IPSW_TOOL_VER}_linux_x86_64.tar.gz"
     echo "  正在下载 blacktop/ipsw v${IPSW_TOOL_VER} ..." >&2
-    curl -fsSL "$url" -o "$OUT_DIR/.tools/ipsw.tar.gz" || {
-        echo "ERROR: 下载 blacktop/ipsw 失败，请检查网络连接或手动安装 ipsw CLI。" >&2
+    curl -fsSL "$url" -o "$STAGE_DIR/.tools/ipsw.tar.gz" || {
+        echo "ERROR: 下载 blacktop/ipsw 失败，请检查网络连接或安装 liblzfse1 python3-cryptography。" >&2
         return 1
     }
-    tar -xzf "$OUT_DIR/.tools/ipsw.tar.gz" -C "$OUT_DIR/.tools" ipsw
-    rm -f "$OUT_DIR/.tools/ipsw.tar.gz"
+    tar -xzf "$STAGE_DIR/.tools/ipsw.tar.gz" -C "$STAGE_DIR/.tools" ipsw
+    rm -f "$STAGE_DIR/.tools/ipsw.tar.gz"
     chmod +x "$dst"
     echo "$dst"
 }
 
-if command -v ipsw >/dev/null 2>&1; then
-    IPSW_BIN="$(command -v ipsw)"
-else
-    IPSW_BIN="$(install_ipsw_tool)"
+IPSW_BIN=""
+if [ "$FAST_AEA" != "1" ]; then
+    if command -v ipsw >/dev/null 2>&1; then
+        IPSW_BIN="$(command -v ipsw)"
+    else
+        IPSW_BIN="$(install_ipsw_tool)"
+    fi
 fi
 
-WORK="$OUT_DIR/unpack.tmp"
+WORK="$STAGE_DIR/unpack.tmp"
 mkdir -p "$WORK"
 trap 'rm -rf "$WORK"' EXIT
 
-unzip -o -q "$IPSW" BuildManifest.plist -d "$OUT_DIR"
-python3 - "$OUT_DIR/BuildManifest.plist" > "$WORK/parts" <<'PY'
+progress 1 "解析 BuildManifest.plist..."
+unzip -o -q "$IPSW" BuildManifest.plist -d "$STAGE_DIR"
+python3 - "$STAGE_DIR/BuildManifest.plist" > "$WORK/parts" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], "rb") as f:
     m = plistlib.load(f)
@@ -145,67 +193,143 @@ if made:
 PY
 }
 
-fetch_and_decrypt() {
-    local rel="$1"
-    local img="$WORK/$(basename "$rel")"
-    unzip -o -q -j "$IPSW" "$rel" -d "$WORK"
-    if [[ "$img" == *.aea ]]; then
-        echo "  正在解密 AEA 载荷 $(basename "$rel") ..." >&2
-        if ! (cd "$WORK" && "$IPSW_BIN" fw aea "$img" -o "$WORK" >/dev/null 2>&1); then
-            echo "  [提示] ipsw fw aea 失败，尝试通过 aea-key.py 提取密钥..." >&2
-            if command -v aea >/dev/null 2>&1; then
-                local b64key
-                b64key="$(python3 "$HERE/aea-key.py" "$img")"
-                aea decrypt -i "$img" -o "${img%.aea}" -key-value "base64:$b64key"
-            else
-                echo "ERROR: AEA 解密失败，且系统未安装 Apple 'aea' CLI。请检查是否可连通 wkms-public.apple.com。" >&2
-                return 1
-            fi
-        fi
-        rm -f "$img"
-        img="${img%.aea}"
+unpack_payload() {
+    local name="$1" rel="$2" p_dec0="$3" p_dec1="$4" p_ex0="$5" p_ex1="$6"
+    local done_tag="$STAGE_DIR/.done-${name//\//_}"
+    local dest="$STAGE_DIR/$name"
+
+    if [ -f "$done_tag" ] && [ -d "$dest" ]; then
+        echo "  [跳过] $name 已解包（存在 $(basename "$done_tag")）"
+        progress "$p_ex1" "$name 已缓存，跳过解包"
+        return 0
     fi
-    [ -s "$img" ] || { echo "ERROR: 解密后镜像为空: $rel" >&2; return 1; }
-    echo "$img"
+
+    rm -rf "$dest"
+    mkdir -p "$dest"
+    echo "  正在解包 $name <- $rel"
+
+    local base img
+    base="$(basename "$rel")"
+    if [[ "$rel" == *.aea ]]; then
+        img="$WORK/${base%.aea}"
+        if [ "$FAST_AEA" = "1" ]; then
+            python3 -u "$HERE/fast_aea_decrypt.py" decrypt \
+                --ipsw "$IPSW" --member "$rel" -o "$img" \
+                --progress-start "$p_dec0" --progress-end "$p_dec1" \
+                --label "解密 $name"
+        else
+            progress "$p_dec0" "提取 $base ..."
+            unzip -o -q -j "$IPSW" "$rel" -d "$WORK"
+            progress "$(( (p_dec0 + p_dec1) / 2 ))" "调用 ipsw fw aea 解密 $base ..."
+            (cd "$WORK" && "$IPSW_BIN" fw aea "$WORK/$base" -o "$WORK" >/dev/null 2>&1) || {
+                echo "ERROR: AEA 解密失败。请安装 liblzfse1 python3-cryptography 或检查 wkms-public.apple.com 连通性。" >&2
+                return 1
+            }
+            rm -f "$WORK/$base"
+            progress "$p_dec1" "解密 $name 完成"
+        fi
+    else
+        img="$WORK/$base"
+        progress "$p_dec0" "提取 $base ..."
+        unzip -o -q -j "$IPSW" "$rel" -d "$WORK"
+        progress "$p_dec1" "提取 $base 完成"
+    fi
+
+    [ -s "$img" ] || { echo "ERROR: 解密/提取后镜像为空: $rel" >&2; return 1; }
+
+    local logf="$WORK/7z-${name//\//_}.log"
+    python3 -u "$HERE/fast_aea_decrypt.py" run-7z \
+        --archive "$img" --out "$dest" --log "$logf" \
+        --progress-start "$p_ex0" --progress-end "$p_ex1" \
+        --label "解包 $name" || true
+
+    if [ "$KEEP_DMG" = "1" ]; then
+        mv -f "$img" "$STAGE_DIR/$(basename "$img")"
+    else
+        rm -f "$img"
+    fi
+
+    if ! grep -q '^Everything is Ok' "$logf"; then
+        if grep -E '^ERROR' "$logf" | grep -v -e 'link .*was ignored' -e 'Unsupported Method' | grep -q .; then
+            echo "ERROR: 7z 解包失败（请确认 7z 版本 ≥23 支持 APFS）：" >&2
+            grep -E '^ERROR' "$logf" | head -n 20 >&2
+            exit 1
+        fi
+    fi
+
+    restore_links "$dest" "$logf"
+    touch "$done_tag"
+    echo "  完成 $name（体积 $(du -sh "$dest" | cut -f1)）"
 }
+
+# 进度区间分配（确保全局单调递增 0..100）
+if [ "$MAKE_APFS" = "1" ]; then
+    R_D0=2;  R_D1=32; R_E0=32; R_E1=56
+    S_D0=56; S_D1=64; S_E0=64; S_E1=70
+    A_D0=70; A_D1=71; A_E0=71; A_E1=72
+    APFS_P0=72; APFS_P1=92
+    EXP_P0=92; EXP_P1=100
+else
+    R_D0=2;  R_D1=42; R_E0=42; R_E1=74
+    S_D0=74; S_D1=86; S_E0=86; S_E1=97
+    A_D0=97; A_D1=98; A_E0=98; A_E1=99
+    APFS_P0=99; APFS_P1=99
+    EXP_P0=99; EXP_P1=100
+fi
+
+T_ALL_START="$(date +%s)"
 
 while read -r name path; do
     case "$name" in
-        rootfs|cryptex/os|cryptex/app)
-            dest="$OUT_DIR/$name"
-            if [ -f "$dest/.done" ]; then
-                echo "  [跳过] $name 已解包（存在 $dest/.done）"
-                continue
-            fi
-            rm -rf "$dest"
-            echo "  正在解包 $name <- $path"
-            img="$(fetch_and_decrypt "$path")"
-            7z x -y -snl "$img" -o"$dest" > "$WORK/7z.log" 2>&1 || true
-            rm -f "$img"
-            if ! grep -q '^Everything is Ok' "$WORK/7z.log"; then
-                if grep -E '^ERROR' "$WORK/7z.log" | grep -v -e 'link .*was ignored' -e 'Unsupported Method' | grep -q .; then
-                    echo "ERROR: 7z 解包失败（请确认 7z 版本 ≥23 支持 APFS）：" >&2
-                    grep -E '^ERROR' "$WORK/7z.log" | head -n 20 >&2
-                    exit 1
-                fi
-            fi
-            restore_links "$dest" "$WORK/7z.log"
-            touch "$dest/.done"
-            echo "  完成 $name（体积 $(du -sh "$dest" | cut -f1)）"
+        rootfs)
+            unpack_payload "$name" "$path" "$R_D0" "$R_D1" "$R_E0" "$R_E1"
+            ;;
+        cryptex/os)
+            unpack_payload "$name" "$path" "$S_D0" "$S_D1" "$S_E0" "$S_E1"
+            ;;
+        cryptex/app)
+            unpack_payload "$name" "$path" "$A_D0" "$A_D1" "$A_E0" "$A_E1"
             ;;
         devicetree)
-            unzip -o -q -j "$IPSW" "$path" -d "$WORK"
-            "$IPSW_BIN" img4 im4p extract "$WORK/$(basename "$path")" -o "$OUT_DIR/DeviceTree.bin" >/dev/null 2>&1 || true
-            echo "  已提取 DeviceTree.bin"
+            if [ "$FAST_AEA" = "1" ]; then
+                python3 -u "$HERE/fast_aea_decrypt.py" extract-im4p \
+                    --ipsw "$IPSW" --member "$path" -o "$STAGE_DIR/DeviceTree.bin"
+            else
+                unzip -o -q -j "$IPSW" "$path" -d "$WORK"
+                "$IPSW_BIN" img4 im4p extract "$WORK/$(basename "$path")" -o "$STAGE_DIR/DeviceTree.bin" >/dev/null 2>&1 || true
+                echo "  已提取 DeviceTree.bin"
+            fi
             ;;
     esac
 done < "$WORK/parts"
 
-ln -sfn cryptex/os/System/Library/Caches/com.apple.dyld "$OUT_DIR/dyld"
-echo "=== IPSW 解包完成: $OUT_DIR ==="
+ln -sfn cryptex/os/System/Library/Caches/com.apple.dyld "$STAGE_DIR/dyld"
+echo "=== IPSW 解包完成（WSL 原生目录）: $STAGE_DIR ==="
 
 if [ "$MAKE_APFS" = "1" ]; then
     echo "=== 正在调用 mkapfs.py 组装 APFS 镜像 -> $APFS_OUT ==="
-    python3 "$HERE/mkapfs.py" -o "$APFS_OUT" "iOS26Root=$OUT_DIR/rootfs"
+    python3 -u "$HERE/mkapfs.py" --progress-range "$APFS_P0" "$APFS_P1" -o "$APFS_OUT" "iOS26Root=$STAGE_DIR/rootfs"
     ls -lh "$APFS_OUT"
 fi
+
+if [ -n "$WIN_EXPORT_DIR" ]; then
+    cp -f "$STAGE_DIR/BuildManifest.plist" "$WIN_EXPORT_DIR/BuildManifest.plist"
+    [ -f "$STAGE_DIR/DeviceTree.bin" ] && cp -f "$STAGE_DIR/DeviceTree.bin" "$WIN_EXPORT_DIR/DeviceTree.bin"
+    cat > "$WIN_EXPORT_DIR/UNPACK_LOCATION.txt" <<EOF
+wsl_stage_dir=$STAGE_DIR
+ipsw=$IPSW
+ios_version=$ver ($build)
+apfs_generated=$MAKE_APFS
+EOF
+    if [ "$MAKE_APFS" = "1" ] && [ -f "$APFS_OUT" ]; then
+        python3 -u "$HERE/fast_aea_decrypt.py" copy-file "$APFS_OUT" "$WIN_EXPORT_DIR/root-pkr110.apfs" \
+            --progress-start "$EXP_P0" --progress-end "$EXP_P1" --label "导出 root-pkr110.apfs"
+    else
+        progress 100 "全部解包完成（高速目录: $STAGE_DIR）"
+    fi
+else
+    progress 100 "全部解包完成（输出目录: $STAGE_DIR）"
+fi
+
+T_ALL_END="$(date +%s)"
+echo "=== 总耗时: $((T_ALL_END - T_ALL_START)) 秒 ==="

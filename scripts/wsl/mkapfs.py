@@ -17,7 +17,7 @@ input gives the same image byte for byte.
 
 The image is what Apple's newfs_apfs and a single transaction would leave (one checkpoint,
 transaction 1): the container superblock, the checkpoint (its map, the space manager with
-its internal pool, the reaper, the two free queues), the container's object map, and per
+its internal pool, the reaper, the two free queues), the container's object map, and pe
 volume its superblock, object map, file-system tree, extent-reference tree and an empty
 snapshot tree; then the files' data.  What the layout of the space manager has to be is
 taken from linux-apfs/apfsprogs' mkapfs (and checked with its apfsck, which has to find the
@@ -34,6 +34,7 @@ import os
 import stat
 import struct
 import sys
+import time
 import unicodedata
 import zlib
 
@@ -81,11 +82,22 @@ def fletcher64(block):
     words = struct.unpack_from('<%dI' % ((len(block) - 8) // 4), block, 8)
     s1 = s2 = 0
     for w in words:
-        s1 = (s1 + w) % 0xffffffff
-        s2 = (s2 + s1) % 0xffffffff
+        s1 += w
+        s2 += s1
+    s1 %= 0xffffffff
+    s2 %= 0xffffffff
     c1 = 0xffffffff - ((s1 + s2) % 0xffffffff)
     c2 = 0xffffffff - ((s1 + c1) % 0xffffffff)
     return (c2 << 32) | c1
+
+
+def _emit_progress(prange, frac, msg):
+    if not prange:
+        return
+    p0, p1 = prange
+    pct = max(0, min(100, int(round(p0 + (p1 - p0) * max(0.0, min(1.0, frac))))))
+    sys.stdout.write('[PROGRESS] %d | %s\n' % (pct, msg))
+    sys.stdout.flush()
 
 
 def seal(obj, oid, otype, subtype=0):
@@ -119,7 +131,7 @@ def div_up(a, b):
 
 class Node:
     def __init__(self, name, mode, source=None, target=None):
-        self.name = name                # str
+        self.name = name                # st
         self.mode = mode                # st_mode
         self.uid = self.gid = 0
         self.source = source            # a regular file's path on this machine
@@ -194,7 +206,7 @@ class Tree:
         level = self._pack(records, leaf=True)
         self.levels.append(level)
         while len(level) > 1:
-            index = [(node[0][0], b'\0' * 8) for node in level]   # child pointers come later
+            index = [(node[0][0], b'\0' * 8) for node in level]   # child pointers come late
             level = self._pack(index, leaf=False)
             self.levels.append(level)
         return sum(len(lv) for lv in self.levels)
@@ -338,7 +350,7 @@ class Volume:
             node.size = os.path.getsize(node.source)
         forks = iter(())
         if self.compress:
-            # compressed by as many processes as there are processors, taken in the files' order
+            # compressed by as many processes as there are processors, taken in the files' orde
             pool = concurrent.futures.ProcessPoolExecutor()
             forks = pool.map(compressed_fork, [n.source for n in files if n.size > 0 and not self.is_plain(n)],
                              chunksize=16)
@@ -534,7 +546,7 @@ def zlib_rsrc(content):
     return out
 
 
-# ---------------------------------------------------------------------- the container
+# ---------------------------------------------------------------------- the containe
 
 def cpoint_desc_blocks(block_count):
     if block_count < 512 * 1024 // 4:
@@ -577,12 +589,12 @@ def main_fq_node_limit(blocks):
         r = 116 + (blocks - 261281) // 2272
     else:
         r = 512
-    return 3 if r == 2 else r
+    return 3 if r == 2 else 
 
 
 def ip_fq_node_limit(chunks):
     r = 3 * (chunks + 751) // 1127 - 1
-    return 3 if r == 2 else r
+    return 3 if r == 2 else 
 
 
 class Container:
@@ -669,7 +681,7 @@ class Container:
             v.er_tree = Tree(T_BLOCKREF, PHYSICAL, tree_flags=BTREE_PHYSICAL | BTREE_KV_NONALIGNED)
             n_er = v.er_tree.plan(v.extentref_records())
             v.er_addrs = list(range(at, at + n_er))
-            at += n_er
+            at += n_e
             v.snap_bno = at
             at += 1
         self.next_oid = oid
@@ -889,7 +901,14 @@ class Container:
         put(self.desc_base + 1, bytes(nx))
 
         # --- out, in order (holes stay holes in a sparse file); the files' data straight from where it is
-        with open(path, 'wb') as f:
+        total_bytes = sum(sz for v in self.vols for (_, _, sz) in v.data.values())
+        written_bytes = 0
+        t_write = time.monotonic()
+        last_emit = 0.0
+        prange = getattr(self, 'progress_range', None)
+        if prange:
+            _emit_progress(prange, 0.35, 'APFS 组装: 开始写入数据区 (%.0f MB)' % (total_bytes / 1048576.0))
+        with open(path, 'wb', buffering=8 << 20) as f:
             f.truncate(bc * BS)
             for bno in sorted(blocks):
                 f.seek(bno * BS)
@@ -907,9 +926,32 @@ class Container:
                                     raise RuntimeError('%s is shorter than it was' % where)
                                 f.write(chunk)
                                 left -= len(chunk)
+                                written_bytes += len(chunk)
+                                if prange:
+                                    now = time.monotonic()
+                                    if now - last_emit >= 0.4:
+                                        el = max(now - t_write, 0.001)
+                                        mb = written_bytes / 1048576.0
+                                        tmb = total_bytes / 1048576.0
+                                        frac = 0.35 + 0.65 * (written_bytes / float(total_bytes) if total_bytes else 1.0)
+                                        _emit_progress(prange, frac, 'APFS 组装: 写入 %.0f/%.0f MB (%.1f MB/s)' % (mb, tmb, mb / el))
+                                        last_emit = now
                     else:
                         v.spool.seek(where)
-                        f.write(v.spool.read(size))
+                        buf = v.spool.read(size)
+                        f.write(buf)
+                        written_bytes += len(buf)
+                        if prange:
+                            now = time.monotonic()
+                            if now - last_emit >= 0.4:
+                                el = max(now - t_write, 0.001)
+                                mb = written_bytes / 1048576.0
+                                tmb = total_bytes / 1048576.0
+                                frac = 0.35 + 0.65 * (written_bytes / float(total_bytes) if total_bytes else 1.0)
+                                _emit_progress(prange, frac, 'APFS 组装: 写入 %.0f/%.0f MB (%.1f MB/s)' % (mb, tmb, mb / el))
+                                last_emit = now
+        if prange:
+            _emit_progress(prange, 1.0, 'APFS 组装完成: %.0f MB' % (total_bytes / 1048576.0))
         return free_total
 
 
@@ -921,13 +963,17 @@ def main():
     ap.add_argument('--time', type=int, default=1683900000, help='every timestamp, in seconds')
     ap.add_argument('--slack', type=int, default=256, help='free blocks to leave (at least)')
     ap.add_argument('--blocks', type=int, help='the container\'s size in blocks of 4 KiB')
+    ap.add_argument('--progress-range', type=float, nargs=2, metavar=('START', 'END'), default=None,
+                    help='emit [PROGRESS] lines mapped into START..END')
     ap.add_argument('volumes', nargs='+', help='NAME=DIR[,manifest=FILE][,role=data]')
     args = ap.parse_args()
+    prange = tuple(args.progress_range) if args.progress_range else None
     vols = []
     spool = open(args.output + '.spool', 'w+b') if args.compress else None
     for i, spec in enumerate(args.volumes):
         name, _, rest = spec.partition('=')
         parts = rest.split(',')
+        _emit_progress(prange, 0.02, 'APFS 组装: 正在扫描目录树 %s ...' % name)
         root = read_tree(parts[0])
         role = 0
         for opt in parts[1:]:
@@ -938,10 +984,13 @@ def main():
                 role = VOL_ROLE_DATA
             else:
                 ap.error('unknown volume option %s' % opt)
+        _emit_progress(prange, 0.15, 'APFS 组装: 正在规划卷 %s 元数据与 B-Tree ...' % name)
         v = Volume(i, name, root, args.compress, args.time * 1000000000, spool, args.plain)
         v.role = role
         vols.append(v)
     c = Container(vols, args.slack, os.path.basename(args.output), args.blocks)
+    c.progress_range = prange
+    _emit_progress(prange, 0.25, 'APFS 组装: 正在计算空间布局...')
     c.layout()
     free = c.write(args.output)
     if spool is not None:
