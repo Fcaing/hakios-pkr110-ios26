@@ -135,12 +135,12 @@ HTML_CONTENT = r"""<!DOCTYPE html>
     <span class="badge warn">高风险实验项目</span>
   </div>
   <h1 class="title">一加 Ace 5 Pro (pkr110) 移植 iOS 26.6.2<br/>全流程图文操作指南与报错排查手册</h1>
-  <p class="subtitle">hakios-pkr110-ios26 · 全中文命令行 · 一键构建 / GPT 备份缩容 / IPSW 解密 / UEFI 构建 / RAM-boot 与原厂还原</p>
+  <p class="subtitle">hakios-pkr110-ios26 · 单文件中文图形向导 PKR110-iOS26-Tool.exe（10步全流程）+ 独立 restore-stock.cmd</p>
   <div class="meta-grid">
     <div class="meta-cell"><strong>目标机型</strong>OnePlus Ace 5 Pro (pkr110)<br/>骁龙 8 Elite (SM8750)</div>
     <div class="meta-cell"><strong>移植版本</strong>iOS 26.6.2 (23G90)<br/>XNU 12377.121.6 ARM64</div>
     <div class="meta-cell"><strong>开源仓库</strong>github.com/Fcaing/<br/>hakios-pkr110-ios26</div>
-    <div class="meta-cell"><strong>铁律原则</strong>永不动 boot_a 原厂安卓<br/>优先 RAM-boot 无损测试</div>
+    <div class="meta-cell"><strong>铁律原则</strong>永不动真实安卓槽位<br/>优先 RAM-boot 无损测试</div>
   </div>
 </div>
 
@@ -178,10 +178,10 @@ HTML_CONTENT = r"""<!DOCTYPE html>
     <text x="78" y="56" text-anchor="middle" fill="#94a3b8" font-size="8.8">已解锁 Fastboot</text>
     <line x1="142" y1="36" x2="210" y2="36" stroke="#334155" stroke-width="2" marker-end="url(#arr)"/>
     <rect x="212" y="14" width="186" height="44" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
-    <text x="305" y="32" text-anchor="middle" fill="#14532d" font-size="10.2" font-weight="bold">boot_a（Slot A · 原厂保留）</text>
-    <text x="305" y="48" text-anchor="middle" fill="#166534" font-size="8.5">ColorOS 安卓（所有脚本永不修改）</text>
+    <text x="305" y="32" text-anchor="middle" fill="#14532d" font-size="10.2" font-weight="bold">boot_&lt;安卓槽位&gt;（原厂保留）</text>
+    <text x="305" y="48" text-anchor="middle" fill="#166534" font-size="8.5">ColorOS 安卓（a/b 自动识别，永不修改）</text>
     <path d="M 78 72 L 78 130 L 122 130" fill="none" stroke="#0284c7" stroke-width="2" marker-end="url(#arr)"/>
-    <text x="20" y="106" fill="#0369a1" font-size="8.3" font-weight="bold">RAM-boot / boot_b</text>
+    <text x="12" y="106" fill="#0369a1" font-size="8.1" font-weight="bold">RAM-boot / 对侧槽位</text>
     <rect x="124" y="98" width="108" height="62" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
     <text x="178" y="120" text-anchor="middle" fill="#0c4a6e" font-size="10" font-weight="bold">BootShim.bin</text>
     <text x="178" y="135" text-anchor="middle" fill="#0369a1" font-size="8">256 B · ARM64 头</text>
@@ -256,8 +256,8 @@ HTML_CONTENT = r"""<!DOCTYPE html>
 </div>
 
 <div class="page-break"></div>
-<h2><span class="num">02</span>Windows 一键全链路流程图与启动器总览</h2>
-<p>全新 Windows 电脑下载 GitHub 源码 ZIP 并解压到不含中文/空格的路径后，只需按顺序双击或执行根目录下的 9 个中文启动器，即可通过 WSL2 完成从手机只读拉取、GPT 备份缩容、IPSW 解密、内核/UEFI/Userland 全量编译，到 RAM-boot 测试、<code>boot_b</code> 刷写及彻底还原原厂的全流程。</p>
+<h2><span class="num">02</span>单文件图形向导 PKR110-iOS26-Tool.exe 与全链路流程</h2>
+<p>仓库根目录已精简为<strong>两个入口</strong>：<strong><code>PKR110-iOS26-Tool.exe</code></strong>（开源 C# 5 WinForms 10 步集成向导，源码见 <code>tools/launcher/</code>，每一步执行前都会弹窗说明操作内容与风险并取得用户同意）和独立脚本 <strong><code>restore-stock.cmd</code></strong>（彻底退出并恢复原厂 GPT）。所有底层 <code>.ps1</code> / <code>.sh</code> / <code>.py</code> 脚本完整保留在 <code>scripts/</code> 目录下。</p>
 
 <div class="svg-card">
   <svg width="100%" viewBox="0 0 760 148" xmlns="http://www.w3.org/2000/svg">
@@ -292,7 +292,7 @@ HTML_CONTENT = r"""<!DOCTYPE html>
     <line x1="182" y1="113" x2="210" y2="113" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arr2)"/>
     <rect x="212" y="90" width="152" height="46" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
     <text x="288" y="109" text-anchor="middle" fill="#78350f" font-size="9" font-weight="bold">7. flash-bootb.cmd</text>
-    <text x="288" y="124" text-anchor="middle" fill="#92400e" font-size="7.6">仅刷 boot_b（不动 boot_a）</text>
+    <text x="288" y="124" text-anchor="middle" fill="#92400e" font-size="7.4">仅刷对侧槽位（a↔b 自动）</text>
     <line x1="364" y1="113" x2="392" y2="113" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arr2)"/>
     <rect x="394" y="90" width="156" height="46" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.4"/>
     <text x="472" y="109" text-anchor="middle" fill="#0c4a6e" font-size="9" font-weight="bold">switch-android.cmd</text>
@@ -446,17 +446,16 @@ wsl --install -d Ubuntu-24.04            # 若未安装，执行此命令并重�
 </div>
 
 <div class="stage">
-  <div class="sh">阶段 7：可选刷入 boot_b 实现持久化双系统与一键切回安卓</div>
+  <div class="sh">阶段 7：可选刷入当前安卓对侧槽位实现双系统与一键切回安卓</div>
   <ul>
     <li><strong>前置条件：</strong>已在阶段 6 中通过 RAM-boot 实机确认触控、显示、Wi-Fi、蓝牙、蜂窝等基础功能正常。</li>
-    <li><strong>操作命令（手机位于 ABL Fastboot 模式）：</strong></li>
+    <li><strong>操作方式：</strong>在 <code>PKR110-iOS26-Tool.exe</code> 第 10 步勾选「刷入当前安卓对侧槽位」，或在 PowerShell 运行：</li>
   </ul>
-  <pre>.\flash-bootb.cmd                        # 仅刷入 boot_b 并激活 Slot B（切英文输入法输入 YES）
-.\switch-android.cmd                     # 任意时刻在 Fastboot 下一键切回原厂安卓 Slot A</pre>
+  <pre>powershell -ExecutionPolicy Bypass -File scripts\windows\flash-pkr110.ps1 -Mode flash-opposite
+powershell -ExecutionPolicy Bypass -File scripts\windows\flash-pkr110.ps1 -Mode switch-android</pre>
   <ul>
-    <li><strong>预期正常输出：</strong><code>flash-bootb.cmd</code> 依次执行 <code>flash boot_b</code>、<code>set_active b</code>、<code>reboot</code>，完成后打印 <code>[完成] 已刷入 boot_b 并激活槽位 b 重启</code>；原厂 <code>boot_a</code> 分区完全未被触碰。</li>
-    <li><strong>验收标准：</strong>直接重启可自动进入 iOS 26；若想回原厂安卓，进入 Fastboot 双击 <code>switch-android.cmd</code> 即可正常进 ColorOS。</li>
-    <li><strong>失败止损：</strong>万一 <code>boot_b</code> 启动异常，同时按住音量减 + 电源键回 Fastboot，直接双击 <code>switch-android.cmd</code> 即可立刻恢复使用原厂安卓！</li>
+    <li><strong>动态槽位保护：</strong>自动读取 <code>backups\android-slot.txt</code>（或经 ADB/Fastboot 实时检测），<strong>若安卓在 Slot a 则刷入 <code>boot_b</code>；若安卓在 Slot b 则刷入 <code>boot_a</code></strong>（不一定是 B 分区），并硬性拦截任何误覆盖原厂安卓槽位的指令。</li>
+    <li><strong>失败止损：</strong>万一对侧槽位启动异常，同时按住音量减 + 电源键回 Fastboot，点击向导底部「切回原厂安卓」即可立刻恢复原厂安卓！</li>
   </ul>
 </div>
 

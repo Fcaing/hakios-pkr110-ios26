@@ -104,7 +104,7 @@
 
 
 - **All Windows One-Click Launchers** (Chinese CLI + full guide in [Documentation/PKR110-iOS26-Guide.pdf](Documentation/PKR110-iOS26-Guide.pdf)):
-  `pull-phone.cmd`, `backup-gpt.cmd`, `partition-ios.cmd`, `unpack-ipsw.cmd`, `build.cmd` (`-Target userland|uefi|ipsw|bootimg`), `ramboot.cmd`, `flash-bootb.cmd`, `switch-android.cmd`, `restore-stock.cmd`.
+  **`PKR110-iOS26-Tool.exe`** (all-in-one Chinese WinForms 10-step wizard; source in `tools/launcher/`, dynamic opposite-slot `a↔b` flashing & user consent before every step) + standalone **`restore-stock.cmd`** (stock GPT restore).
 - **Risk Notice & Disclaimer:** See [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Credits & License

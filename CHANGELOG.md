@@ -1,5 +1,11 @@
 # 更新日志（CHANGELOG）
 
+## 整合为单文件图形向导 PKR110-iOS26-Tool.exe 与动态对侧槽位刷写
+
+- 新增开源 C# 5 WinForms 10 步向导 `tools/launcher/{NetHelper.cs,StepEngine.cs,MainForm.cs,Program.cs,build-exe.cmd}`，编译生成根目录 `PKR110-iOS26-Tool.exe`（Windows 零依赖运行）。每一步执行前均弹窗说明操作内容与风险并取得用户同意。
+- 升级 `scripts/windows/flash-pkr110.ps1` 支持 **`-Mode flash-opposite`（动态检测 `backups\android-slot.txt` / ADB / Fastboot 真实安卓槽位，`a→b` 或 `b→a`，硬拦截误覆盖安卓槽位）** 与 **`-Mode flash-twrp`**（默认 `-BootOnly` 临时启动或刷入 `recovery_<安卓槽位>`）。
+- 精简根目录：移除 8 个冗余 `.cmd`，仅保留 **`PKR110-iOS26-Tool.exe`** 与独立 **`restore-stock.cmd`**（所有后端脚本保留在 `scripts/` 下）。
+
 ## 集成 TWRP 在线无损 F2FS 缩容工具并更正数据保留说明
 
 - 新增 `scripts/wsl/f2fs_shrink.c`（基于 UniXNU BSD-2-Clause-Patent，调用内核 `F2FS_IOC_RESIZE_FS`）与 `scripts/wsl/build_f2fs_shrink.sh`（主机段对齐自检 + 编译静态 AArch64 ELF）。

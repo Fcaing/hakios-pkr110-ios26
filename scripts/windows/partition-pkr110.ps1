@@ -194,6 +194,14 @@ function Backup-PhoneGpt([string]$TargetDir) {
     $totalBlocks4k = [int64]($totalBytes / $bs)
     $backSkip = $totalBlocks4k - 5L
 
+    $sfx = (& $Adb @SelArgs shell "getprop ro.boot.slot_suffix" 2>$null | Out-String).Trim().ToLower()
+    if ($sfx -eq "_a" -or $sfx -eq "_b") {
+        $aSlot = $sfx.TrimStart("_")
+        $slotFile = Join-Path $RepoRoot "backups\android-slot.txt"
+        New-Item -ItemType Directory -Force -Path (Split-Path $slotFile -Parent) | Out-Null
+        $aSlot | Set-Content -Path $slotFile -Encoding ASCII
+        Write-Host "已记录原厂安卓槽位: Slot $aSlot -> backups\android-slot.txt"
+    }
     Write-Host "=== 正在只读备份 /dev/block/sda GPT（总计 $totalBlocks4k 个 4 KiB 块） ==="
     Save-FileFromAdb "dd if=/dev/block/sda bs=4096 count=6" (Join-Path $TargetDir "gpt-primary.live")
     Save-FileFromAdb "dd if=/dev/block/sda bs=4096 skip=$backSkip count=5" (Join-Path $TargetDir "gpt-backup.live")
@@ -350,7 +358,7 @@ switch ($Mode) {
         & $Adb @SelArgs push $backFile $tmpB | Out-Host
         Invoke-RootShell "dd if=$tmpP of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=$tmpB of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f $tmpP $tmpB" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "写回原厂 GPT 失败！请勿重启并检查连接。" }
-        Write-Host "[完成] 原厂 GPT 已写回（安卓数据保留）。切回 Slot A 重启后，安卓 fs_mgr 或 TWRP Resize File System 即可扩回满容量。" -ForegroundColor Green
+        Write-Host "[完成] 原厂 GPT 已写回（安卓数据保留）。切回原厂安卓槽位（见 backups\android-slot.txt）重启后，安卓 fs_mgr 或 TWRP Resize File System 即可扩回满容量。" -ForegroundColor Green
     }
 }
 exit 0

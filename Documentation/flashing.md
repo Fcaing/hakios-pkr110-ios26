@@ -5,7 +5,12 @@
 > 每次测试新镜像请**务必先用 `ramboot.cmd`（`fastboot boot`）**进行内存无损启动测试，确认稳定后再刷入 `boot_b`。
 > `partition-ios.cmd` 采用 **TWRP + `f2fs-shrink`（`F2FS_IOC_RESIZE_FS`）在线无损缩容**，正常流程**保留安卓应用与数据、无需格式化 `userdata`**；还原原厂 GPT 同样保留安卓数据。但任何 GPT 写入若断电/松线仍可能损坏数据或变砖，请先备份并阅读 [../DISCLAIMER.md](../DISCLAIMER.md)。
 
-## 一、GPT 备份、缩容与还原原厂（Root 安卓）
+## 一、集成向导 `PKR110-iOS26-Tool.exe` 与独立还原 `restore-stock.cmd`
+
+> 仓库根目录已将原 9 个 `.cmd` 启动器整合为 **`PKR110-iOS26-Tool.exe`**（开源 C# WinForms，源码位于 `tools/launcher/`，每步执行前须明确点击同意），仅保留独立 **`restore-stock.cmd`** 用于彻底退出并恢复原厂 GPT。
+> 持久化刷写改为**动态对侧槽位（`flash-opposite`：`a→b`、`b→a` 自动检测并记录至 `backups\android-slot.txt`）**，不一定是 B 分区，永久锁死保护真实原厂安卓槽位。
+
+### GPT 备份、缩容与还原原厂（底层脚本仍可通过 PowerShell 调用）
 
 | 启动器 | 作用 | 安全确认 / 限制 |
 |---|---|---|
@@ -34,7 +39,7 @@
 | 启动器 | 作用 | 分区安全性 |
 |---|---|---|
 | **`ramboot.cmd`** | `fastboot boot` 内存无损启动，等待 28 秒后被动探测 `COM5` `hotd` | **`boot_a` 与 `boot_b` 均不改动** |
-| **`flash-bootb.cmd`** | 仅刷入 `boot_b` 并切换到 `b` 槽位重启（须输入 `YES`） | **永不修改原厂 `boot_a`** |
+| **`flash-bootb.cmd`** | 自动识别原厂安卓槽位（`a` 或 `b`），仅刷入**对侧槽位**并切换启动（须输入 `YES`） | **永不修改真实原厂安卓槽位** |
 | **`switch-android.cmd`** | 在 Fastboot 下执行 `set_active a` 重启回原厂安卓 | 不刷写任何镜像 |
 
 ```powershell

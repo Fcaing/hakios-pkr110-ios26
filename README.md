@@ -66,21 +66,16 @@
 | `wifi/lx/` | LinuxKPI Wi-Fi 7 兼容胶水源码（41 个文件） |
 | `scripts/` | WSL 编译/打包/GPT/IPSW/UEFI 脚本与 Windows 一键启动后端及调试工具 |
 
-## 快速开始（Windows 一键全链路工具）
+## 快速开始（集成图形向导 `.exe` + 独立还原脚本）
 
-在 GitHub 点击 `Code -> Download ZIP` 并解压到不含中文和空格的路径（如 `C:\pkr110-ios26\`），即可使用根目录全部中文一键启动器：
+在 GitHub 点击 `Code -> Download ZIP` 并解压到不含中文和空格的路径（如 `C:\pkr110-ios26\`），根目录已精简为仅两个入口：
 
-| 顺序 | 启动器 | 用途说明 |
-|---|---|---|
-| 1 | **`pull-phone.cmd`** | 100% 只读 Root ADB 拉取 `/sys/firmware/fdt`、当前槽位 `boot/uefi/xbl` 与固件至 `inputs\`（**严禁外传**） |
-| 2 | **`backup-gpt.cmd`** | 100% 只读备份 `sda` 主/备 GPT 与 `persist`/`modemst1`/`modemst2`/`fsg`/`fsc`（附 `SHA256SUMS.txt`） |
-| 3 | **`partition-ios.cmd`** | **TWRP 无损在线缩容** `userdata`（`F2FS_IOC_RESIZE_FS`，保留安卓数据无需格式化）并创建 `darwin`/`darwin_var`/`darwin_nvram`（≥32 GiB 安卓空间，须输入 `I UNDERSTAND DATA LOSS RISK`） |
-| 4 | **`unpack-ipsw.cmd`** | 支持拖放 `.ipsw`，自动解析 `BuildManifest.plist`、解密 `.aea`、7z 解包并可选 `-MakeApfs` 调用 `mkapfs.py` |
-| 5 | **`build.cmd`** | 一键调用 WSL2 编译 `xnuloader`、`ath12k.o`、`usbcdc`、XNU 12377、`-Target userland`、`-Target uefi` 并打包 96 MiB AVB 镜像 |
-| 6 | **`ramboot.cmd`** | 内存无损启动 iOS 26（不动 `boot_a`/`boot_b`），支持拖放 `.img` 与自动下载官方 `platform-tools` |
-| 7 | **`flash-bootb.cmd`** | 仅刷入 `boot_b` 并切换到 `b` 槽位（须输入 `YES`，**永不动 `boot_a` 原厂安卓**） |
-| 8 | **`switch-android.cmd`** | Fastboot 下一键切回原厂安卓 `a` 槽位 |
-| 9 | **`restore-stock.cmd`** | 校验备份后写回原厂 GPT，仅移除 `darwin*` 分区（保留安卓数据无需格式化，须输入 `RESTORE STOCK`） |
+| 根目录入口 | 说明 |
+|---|---|
+| **`PKR110-iOS26-Tool.exe`** | **全中文 10 步图形向导（开源 C# 源码见 `tools/launcher/`）**：自动检查并征得同意后下载缺失环境（`platform-tools`/WSL2 依赖）→ 识别当前安卓槽位并只读备份 GPT → 联网下载并解密 iOS 26.6.2 (23G90) IPSW → 检索/下载匹配当前安卓版本的 TWRP → 提取手机固件与 FDT → 重启进 Fastboot 临时启动或刷入 TWRP → **TWRP 在线无损缩容 `userdata` 并创建 iOS 分区（保留安卓数据）** → 编译 BootShim/Userland/XNU 12377 与 96 MiB 镜像 → 可选 **RAM-boot** 或刷入**当前安卓系统的对侧槽位（`a↔b` 自动识别，不一定是 B 分区）**。每一步执行前都会弹窗说明操作内容与风险，须用户同意才执行。 |
+| **`restore-stock.cmd`** | **独立彻底退出与还原脚本**：校验 `SHA256SUMS.txt` 与 CRC32 后写回原厂主/备 GPT，仅移除 `darwin*` 分区（保留安卓数据无需格式化）。 |
+
+> 重新从源码编译 `.exe`：双击运行 `tools\launcher\build-exe.cmd`（调用 Windows 内置 .NET Framework 4.x `csc.exe`，零额外依赖）。
 
 - **完整保姆级图文指南与报错排查手册**：[Documentation/PKR110-iOS26-Guide.pdf](Documentation/PKR110-iOS26-Guide.pdf)
 - **在线文档入口**：[构建说明](Documentation/building.md) · [刷写与分区安全](Documentation/flashing.md) · [报错排查手册](Documentation/troubleshooting.md) · [风险与免责声明](DISCLAIMER.md)
