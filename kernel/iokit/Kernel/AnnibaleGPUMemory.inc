@@ -638,8 +638,8 @@ AnnibaleGPUUserClient::dropKept(struct gpu_kept * k, struct gpu_garbage * garbag
 	return true;
 }
 
-#define GPU_KEPT_BYTES          (256ull << 20)
-#define GPU_KEPT_SECONDS        30             /* a buffer not asked for again in so long is let go */
+#define GPU_KEPT_BYTES          (640ull << 20)
+#define GPU_KEPT_SECONDS        60             /* a buffer not asked for again in so long is let go */
 #define GPU_BUCKET_TO           (256u << 10)    /* smaller sizes are made in power-of-two buckets, this one and up exact */
 
 /* The size classes of GPU_KEPT_SMALL/MEDIUM/LARGE/HUGE_TARGET and of the statistics' size counters. */
@@ -763,6 +763,269 @@ gpuPagesToMemory(IOMemoryDescriptor * memory, uint64_t size, bool zero)
 	}
 }
 
+
+/*
+ * Background pre-allocator for large GPU buffers (ported from ios-hyper BoardGPU.cpp):
+ * sizes in [1 MiB, 32 MiB] that miss both fKept and gSpares are remembered (up to 6 sizes,
+ * 2 pre-allocated & pre-mapped RW BOs each, capped at 128 MiB). A low-priority thread allocates
+ * wired memory outside gGPULock and maps SMMU ranges in 1 MiB chunks, dropping gGPULock between
+ * chunks so foreground submissions never block. boot-arg gpu_spare=0 disables.
+ */
+#define GPU_SPARE_SIZES         8
+#define GPU_SPARE_EACH          3
+#define GPU_SPARES              (GPU_SPARE_SIZES * GPU_SPARE_EACH)
+#define GPU_SPARE_FROM          (1ull << 20)
+#define GPU_SPARE_TO            (48ull << 20)
+#define GPU_SPARE_BYTES         (192ull << 20)
+#define GPU_SPARE_SECONDS       300
+#define GPU_SPARE_RUN_BYTES     (4ull << 20)    /* map at most 4 MiB per gGPULock hold */
+#define GPU_SPARE_PRIORITY      20
+static TUNABLE(uint32_t, gGPUSpare, "gpu_spare", 1);
+
+struct gpu_spare_size {
+	uint64_t size, last;
+	uint32_t asked;
+};
+struct gpu_spare {
+	IOBufferMemoryDescriptor * memory;
+	uint64_t address, size;
+	bool making;
+};
+static struct gpu_spare_size gSpareSizes[GPU_SPARE_SIZES];
+static struct gpu_spare gSpares[GPU_SPARES];
+static uint64_t gSpareBytes;
+static uint64_t gSpareWakeToken;
+
+/* Under gGPULock: remember a large buffer size that missed both fKept and gSpares. */
+static void
+spareNote(uint64_t size)
+{
+	if (gGPUSpare == 0 || size < GPU_SPARE_FROM || size > GPU_SPARE_TO) {
+		return;
+	}
+	uint64_t now = mach_absolute_time();
+	struct gpu_spare_size * e = NULL;
+	struct gpu_spare_size * least = NULL;
+
+	for (uint32_t i = 0; i < GPU_SPARE_SIZES; i++) {
+		struct gpu_spare_size * s = &gSpareSizes[i];
+		if (s->size == size) {
+			e = s;
+			break;
+		}
+		if (s->size == 0) {
+			if (e == NULL) {
+				e = s;
+			}
+		} else if (least == NULL || s->last < least->last) {
+			least = s;
+		}
+	}
+	if (e == NULL) {
+		e = least;
+	}
+	if (e->size != size) {
+		e->size = size;
+		e->asked = 1;
+	} else if (e->asked < GPU_SPARE_EACH) {
+		e->asked++;
+	}
+	e->last = now;
+	thread_wakeup((event_t)&gSpares);
+}
+
+/* Under gGPULock: take a pre-allocated, pre-mapped RW spare matching size (or up to +25%). */
+static bool
+spareTake(uint64_t size, uint32_t flags, IOBufferMemoryDescriptor ** memOut, uint64_t * addrOut, uint64_t * sizeOut)
+{
+	if (gGPUSpare == 0 || (flags & MSM_BO_GPU_READONLY) != 0 || size < GPU_SPARE_FROM || size > GPU_SPARE_TO) {
+		return false;
+	}
+	struct gpu_spare * best = NULL;
+	for (uint32_t i = 0; i < GPU_SPARES; i++) {
+		struct gpu_spare * s = &gSpares[i];
+		if (s->memory == NULL || s->making) {
+			continue;
+		}
+		if (s->size >= size && s->size - size <= size / 4) {
+			if (best == NULL || s->size < best->size) {
+				best = s;
+			}
+		}
+	}
+	if (best == NULL) {
+		return false;
+	}
+	*memOut = best->memory;
+	*addrOut = best->address;
+	*sizeOut = best->size;
+	best->memory = NULL;
+	gSpareBytes -= best->size;
+	best->size = 0;
+	best->address = 0;
+	gGPUStat.spare_hit++;
+	for (uint32_t i = 0; i < GPU_SPARE_SIZES; i++) {
+		if (gSpareSizes[i].size == *sizeOut) {
+			gSpareSizes[i].last = mach_absolute_time();
+			break;
+		}
+	}
+	thread_wakeup((event_t)&gSpares);
+	return true;
+}
+
+/* Under gGPULock: drop a ready spare buffer. */
+static void
+spareDrop(struct gpu_spare * s)
+{
+	if (s->memory == NULL) {
+		return;
+	}
+	if (annibale_gpu_ready()) {
+		if (!gpuReleaseMapping(s->address, s->size)) {
+			s->memory->retain();
+		}
+	}
+	s->memory->release();
+	s->memory = NULL;
+	gSpareBytes -= s->size;
+	s->size = 0;
+	s->address = 0;
+}
+
+static void
+spareThread(void * parameter __unused, wait_result_t result __unused)
+{
+	IOLockLock(gGPULock);
+	for (;;) {
+		uint64_t now = mach_absolute_time(), old = 0, size = 0, deadline = 0;
+		struct gpu_spare * slot = NULL;
+
+		nanoseconds_to_absolutetime(GPU_SPARE_SECONDS * NSEC_PER_SEC, &old);
+		for (uint32_t i = 0; i < GPU_SPARE_SIZES; i++) {
+			if (gSpareSizes[i].size != 0 && now - gSpareSizes[i].last > old) {
+				bzero(&gSpareSizes[i], sizeof(gSpareSizes[i]));
+			}
+		}
+		for (uint32_t i = 0; i < GPU_SPARES; i++) {
+			bool wanted = false;
+			if (gSpares[i].memory == NULL || gSpares[i].making) {
+				continue;
+			}
+			for (uint32_t j = 0; j < GPU_SPARE_SIZES; j++) {
+				wanted |= (gSpareSizes[j].size == gSpares[i].size);
+			}
+			if (!wanted) {
+				spareDrop(&gSpares[i]);
+			}
+		}
+		for (uint32_t j = 0; size == 0 && j < GPU_SPARE_SIZES && !gGPUReported && annibale_gpu_ready(); j++) {
+			struct gpu_spare_size * e = &gSpareSizes[j];
+			uint32_t have = 0;
+			if (e->size == 0 || gSpareBytes + e->size > GPU_SPARE_BYTES) {
+				continue;
+			}
+			for (uint32_t i = 0; i < GPU_SPARES; i++) {
+				have += (gSpares[i].memory != NULL || gSpares[i].making) && gSpares[i].size == e->size;
+			}
+			if (have < MIN(e->asked, (uint32_t)GPU_SPARE_EACH)) {
+				size = e->size;
+			}
+		}
+		for (uint32_t i = 0; size != 0 && slot == NULL && i < GPU_SPARES; i++) {
+			if (gSpares[i].memory == NULL && !gSpares[i].making) {
+				slot = &gSpares[i];
+			}
+		}
+		if (slot == NULL) {
+			clock_interval_to_deadline(30, NSEC_PER_SEC, &deadline);
+			(void)IOLockSleepDeadline(gGPULock, &gSpares, deadline, THREAD_UNINT);
+			continue;
+		}
+		slot->making = true;
+		slot->size = size;
+		gSpareBytes += size;
+		IOLockUnlock(gGPULock);
+
+		IOBufferMemoryDescriptor * memory = IOBufferMemoryDescriptor::inTaskWithOptions(
+		    TASK_NULL, kIODirectionInOut | kIOMemoryPageable | kIOMemoryPurgeable |
+		    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t)size, PAGE_SIZE);
+		bool mapped = (memory != NULL && memory->prepare() == kIOReturnSuccess);
+		if (mapped && !gGPUCoherent) {
+			gpuPagesToMemory(memory, size, false);
+		}
+		uint64_t address = 0;
+		uint32_t refusal = 0;
+
+		IOLockLock(gGPULock);
+		if (mapped && (gGPUReported || !annibale_gpu_ready() ||
+		    (address = annibale_gpu_address(size, &refusal)) == 0)) {
+			mapped = false;
+		}
+		uint64_t mapped_in_hold = 0;
+		for (uint64_t offset = 0; mapped && offset < size; ) {
+			IOByteCount segLen = 0;
+			addr64_t phys = memory->getPhysicalSegment(offset, &segLen, kIOMemoryMapperNone);
+			uint64_t span = (uint64_t)(segLen & ~(IOByteCount)4095);
+			if (phys == 0 || (phys & 4095) != 0 || span < 4096) {
+				mapped = false;
+				break;
+			}
+			if (span > size - offset) {
+				span = size - offset;
+			}
+			if (span > GPU_SPARE_RUN_BYTES) {
+				span = GPU_SPARE_RUN_BYTES;
+			}
+			mapped = annibale_gpu_map_range(address + offset, phys, span, false);
+			offset += span;
+			mapped_in_hold += span;
+			if (mapped && mapped_in_hold >= GPU_SPARE_RUN_BYTES && offset < size) {
+				mapped_in_hold = 0;
+				IOLockUnlock(gGPULock);
+				IOLockLock(gGPULock);
+				mapped = !gGPUReported && annibale_gpu_ready();
+			}
+		}
+		if (mapped) {
+			mapped = annibale_gpu_mapped();
+		}
+		if (mapped) {
+			slot->memory = memory;
+			slot->address = address;
+			gGPUStat.spare_made++;
+		} else {
+			if (address != 0 && annibale_gpu_ready()) {
+				if (!gpuReleaseMapping(address, size) && memory != NULL) {
+					memory->retain();
+				}
+			}
+			OSSafeReleaseNULL(memory);
+			slot->size = 0;
+			slot->address = 0;
+			gSpareBytes -= size;
+			slot->making = false;
+			clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
+			(void)IOLockSleepDeadline(gGPULock, &gSpareWakeToken, deadline, THREAD_UNINT);
+			continue;
+		}
+		slot->making = false;
+	}
+}
+
+extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t continuation, void *parameter, integer_t priority, thread_t *new_thread);
+static void
+spareStart(void)
+{
+	thread_t thread;
+	if (gGPUSpare != 0 &&
+	    kernel_thread_start_priority((thread_continue_t)spareThread, NULL, GPU_SPARE_PRIORITY, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+		IOLog("AnnibaleGPU: buffers made ahead: sizes of %llu to %llu MB, %u of each, %llu MB at most (gpu_spare=1)\n",
+		    GPU_SPARE_FROM >> 20, GPU_SPARE_TO >> 20, GPU_SPARE_EACH, GPU_SPARE_BYTES >> 20);
+	}
+}
+
 IOReturn
 AnnibaleGPUUserClient::gemNew(struct msm_gem_new * request, uint64_t * iova, struct gpu_io_stat * io)
 {
@@ -874,6 +1137,48 @@ AnnibaleGPUUserClient::gemNew(struct msm_gem_new * request, uint64_t * iova, str
 				zeroMem->release();
 			}
 			return kIOReturnSuccess;
+		}
+	}
+	/* Try background pre-allocated/pre-mapped RW spare before allocating synchronously. */
+	{
+		IOBufferMemoryDescriptor * spMem = NULL;
+		uint64_t spAddr = 0, spSize = 0;
+		if (spareTake(size, request->flags, &spMem, &spAddr, &spSize)) {
+			struct gpu_buffer * sb = NULL;
+			for (uint32_t n = 0; n < GPU_BUFFERS; n++) {
+				uint32_t h = (fNextBuffer + n) % GPU_BUFFERS;
+				if (fBuffers[h].memory == NULL) {
+					sb = &fBuffers[h];
+					bzero(sb, sizeof(*sb));
+					sb->address = spAddr;
+					sb->size = spSize;
+					sb->flags = request->flags;
+					sb->pooled = true;
+					spMem->retain();
+					__atomic_store_n(&sb->memory, spMem, __ATOMIC_RELEASE);
+					fNextBuffer = h + 1;
+					fBufferCount++;
+					fBufferBytes += spSize;
+					request->handle = h + 1;
+					if (iova) *iova = spAddr;
+					break;
+				}
+			}
+			if (sb != NULL) {
+				ioUnlock(io, acq);
+				gpuGarbageFlush(&garbage);
+				(void)spMem->setOwnership(fTask, kIOMemoryLedgerTagGraphics, VM_LEDGER_FLAG_FROM_KERNEL);
+				spMem->release();
+				return kIOReturnSuccess;
+			}
+			/* No free buffer handle: return spare back safely. */
+			if (!gpuReleaseMapping(spAddr, spSize)) {
+				spMem->retain();
+			}
+			spMem->release();
+		}
+		if ((request->flags & MSM_BO_GPU_READONLY) == 0) {
+			spareNote(size);
 		}
 	}
 	ioUnlock(io, acq);

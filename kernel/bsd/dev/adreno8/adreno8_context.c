@@ -38,7 +38,7 @@
  * a wait for a timestamp fails only after the end-of-pipe timestamp has stood still this long.
  * A real hang is reported by the GMU (HFI 150) and ends the wait through the completion poll. */
 #define CONTEXT_STALL_NS 30000000000ULL
-#define CONTEXT_INFLIGHT_MAX 8u
+#define CONTEXT_INFLIGHT_MAX 16u
 #define CONTEXT_CONSUME_NS 20000000ULL
 #define CONTEXT_CHECK_NS 1000000ull /* 1 ms */
 
@@ -82,7 +82,7 @@ adreno8_context_last_fail(void)
 	return context_last_fail_str;
 }
 
-#define SUBMIT_HISTORY 16u
+#define SUBMIT_HISTORY 32u
 struct submit_record {
 	uint32_t context_id, timestamp, count, ib0_words;
 	uint64_t ib0_addr, ib_last_addr;
@@ -589,8 +589,8 @@ adreno8_context_drained(const char *what, uint32_t limit_us)
 uint32_t
 adreno8_context_submit_slot(uint32_t slot, const uint64_t *addresses, const uint32_t *words, uint32_t count)
 {
-	uint32_t msg[8 + ADRENO8_CONTEXT_MAX_IBS * 3] = {0};
-	uint32_t write, length, aligned, timestamp, depth;
+	uint32_t msg[8 + ADRENO8_CONTEXT_MAX_IBS * 3];
+	uint32_t depth, last_ts = 0;
 
 	if (slot >= context_slot_count()) {
 		context_fail("slot index");
@@ -602,8 +602,11 @@ adreno8_context_submit_slot(uint32_t slot, const uint64_t *addresses, const uint
 		return 0;
 
 	/* Validate before registration or queue publication. IB_PRIV stays clear;
-	 * the HFI descriptor encodes each IB length in bytes. */
-	if (!addresses || !words || !count || count > ADRENO8_CONTEXT_MAX_IBS) {
+	 * the HFI descriptor encodes each IB length in bytes. Each HFI 130 packet
+	 * carries at most ADRENO8_CONTEXT_MAX_IBS (82) IBs because its 8-bit length
+	 * field caps at 255 dwords; larger submissions are split into sequential
+	 * FIFO packets on the same context slot. */
+	if (!addresses || !words || !count || count > ADRENO8_CONTEXT_SUBMIT_MAX_IBS) {
 		context_slot_fail(slot, "IB count");
 		return 0;
 	}
@@ -617,45 +620,58 @@ adreno8_context_submit_slot(uint32_t slot, const uint64_t *addresses, const uint
 	/* Up to `depth` submissions are outstanding per slot: Mesa records and submits the next batch
 	 * while the GPU executes earlier ones. With `depth` outstanding, the oldest retires first. */
 	depth = adreno8_context_depth();
-	if (!context_register_slot(slot) || (s->last >= depth && !context_wait_slot(slot, s->last - depth + 1)))
+	if (!context_register_slot(slot))
 		return 0;
-	length = 8 + count * 3;
-	aligned = (length + 3) & ~3u;
-	if (!context_room(s, slot, aligned, &write)) return 0;
-	timestamp = s->last + 1;
-	if (!timestamp || (adreno8_gpu8_preempt && timestamp > CONTEXT_FENCE_TS_MASK)) timestamp = 1;
-	s->sequence = (s->sequence + 1) & 0xfff;
-	msg[0] = 130u | length << 8 | s->sequence << 20;
-	msg[1] = s->id;
-	msg[2] = CONTEXT_NOTIFY;
-	msg[3] = timestamp;
-	msg[6] = count;
-	for (uint32_t i = 0; i < count; i++) {
-		msg[8 + i * 3] = (uint32_t)addresses[i];
-		msg[9 + i * 3] = (uint32_t)(addresses[i] >> 32);
-		msg[10 + i * 3] = words[i] * 4;
+	for (uint32_t off = 0; off < count; ) {
+		uint32_t chunk = count - off;
+		if (chunk > ADRENO8_CONTEXT_MAX_IBS)
+			chunk = ADRENO8_CONTEXT_MAX_IBS;
+		if (s->last >= depth && !context_wait_slot(slot, s->last - depth + 1))
+			return 0;
+		uint32_t length = 8 + chunk * 3;
+		uint32_t aligned = (length + 3) & ~3u;
+		uint32_t write;
+		if (!context_room(s, slot, aligned, &write))
+			return 0;
+		uint32_t timestamp = s->last + 1;
+		if (!timestamp || (adreno8_gpu8_preempt && timestamp > CONTEXT_FENCE_TS_MASK))
+			timestamp = 1;
+		s->sequence = (s->sequence + 1) & 0xfff;
+		memset(msg, 0, sizeof(msg));
+		msg[0] = 130u | length << 8 | s->sequence << 20;
+		msg[1] = s->id;
+		msg[2] = CONTEXT_NOTIFY;
+		msg[3] = timestamp;
+		msg[6] = chunk;
+		for (uint32_t i = 0; i < chunk; i++) {
+			msg[8 + i * 3] = (uint32_t)addresses[off + i];
+			msg[9 + i * 3] = (uint32_t)(addresses[off + i] >> 32);
+			msg[10 + i * 3] = words[off + i] * 4;
+		}
+		adreno8_reset_required = true;
+		for (uint32_t i = 0; i < aligned; i++) {
+			adreno8_wr(s->queue_view + CONTEXT_HEADER_WORDS * 4 + write * 4,
+			    i < length ? msg[i] : 0xfafafafa);
+			write = (write + 1) % CONTEXT_QUEUE_WORDS;
+		}
+		adreno8_settle();
+		adreno8_wr(s->queue_view + 24, write);
+		adreno8_settle();
+		s->last = timestamp;
+		submit_history[submit_history_next++ % SUBMIT_HISTORY] = (struct submit_record){
+			.context_id = s->id,
+			.timestamp = timestamp,
+			.count = chunk,
+			.ib0_addr = addresses[off],
+			.ib0_words = words[off],
+			.ib_last_addr = addresses[off + chunk - 1],
+			.pid = proc_selfpid(),
+		};
+		adreno8_wr(adreno8_gmu.base + GMU_HOST2GMU_SET, s->doorbell_bit);
+		last_ts = timestamp;
+		off += chunk;
 	}
-	adreno8_reset_required = true;
-	for (uint32_t i = 0; i < aligned; i++) {
-		adreno8_wr(s->queue_view + CONTEXT_HEADER_WORDS * 4 + write * 4,
-		    i < length ? msg[i] : 0xfafafafa);
-		write = (write + 1) % CONTEXT_QUEUE_WORDS;
-	}
-	adreno8_settle();
-	adreno8_wr(s->queue_view + 24, write);
-	adreno8_settle();
-	s->last = timestamp;
-	submit_history[submit_history_next++ % SUBMIT_HISTORY] = (struct submit_record){
-		.context_id = s->id,
-		.timestamp = timestamp,
-		.count = count,
-		.ib0_addr = addresses[0],
-		.ib0_words = words[0],
-		.ib_last_addr = addresses[count - 1],
-		.pid = proc_selfpid(),
-	};
-	adreno8_wr(adreno8_gmu.base + GMU_HOST2GMU_SET, s->doorbell_bit);
-	return context_encode_fence(slot, timestamp);
+	return context_encode_fence(slot, last_ts);
 }
 
 uint32_t

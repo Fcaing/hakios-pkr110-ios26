@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-IPA_PATH = Path("/mnt/c/Users/Administrator/Downloads/抖音.com.ss.iphone.ugc.Aweme.(38.8.0).ipa")
+IPA_PATH = Path("<USER_HOME>")
 OUT_ROOT = Path("/root/k90-port/root-m4-staging/share/aweme-metal")
 TRN_FW_PATH = Path("/root/k90-port/root-m4-staging/fw/trn_processor_air2.metallib")
 

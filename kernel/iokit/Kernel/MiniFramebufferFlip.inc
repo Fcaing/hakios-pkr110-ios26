@@ -31,6 +31,7 @@ static TUNABLE(uint32_t, gFlip, "fb_flip", 0);
 /* fb_idle_probe=1 exposes readback, 2 permits manual pauses, and 3 follows screen power requests. */
 static TUNABLE(uint32_t, gFBIdleProbe, "fb_idle_probe", 0);
 static uint32_t gFBIdleProbeIntf;
+static uint32_t gFBScanLastHeight, gFBScanLastLine, gFBScanLastWrLine, gFBScanLastSync;
 static TUNABLE(uint32_t, gScanZc, "dadascan_zc", 0);
 static TUNABLE(uint32_t, gScanZcSlotsCfg, "dadascan_zc_slots", 3);
 extern "C" bool annibale_gpu_splash_zc_ready(void);
@@ -52,6 +53,8 @@ extern "C" bool annibale_gpu_splash_zc_ready(void);
 #define FLIP_INTF_FRAME_COUNT   0xac
 #define FLIP_INTF_TEAR_COUNT    0x298
 #define FLIP_INTF_TEAR_VSYNC    0x288
+#define FLIP_INTF_TEAR_HEIGHT   0x28c
+#define FLIP_INTF_TEAR_WR_LINE  0x2b0
 #define FLIP_INTF_AUTOREFRESH   0x2b4
 #define FLIP_AUTOREFRESH_ENABLE (1u << 31)
 #define FLIP_EXTERNAL_TE        (1u << 20)
@@ -268,11 +271,15 @@ flip_look(uint64_t fb)
 	flip_look_intfs();
 }
 
+static bool flip_scan_te_sample(uint32_t * frame_out, uint32_t * line_out, uint32_t * height_out);
+
 static void
 flip_note_taken(void)
 {
+	uint32_t _te_f = 0, _te_l = 0, _te_h = 0;
 	flip.taken = mach_absolute_time();
 	flip.taken_frame = flip.intf >= 1 && flip.intf <= 2 ? flip_rd(FLIP_INTF(flip.intf) + FLIP_INTF_FRAME_COUNT) : 0;
+	(void)flip_scan_te_sample(&_te_f, &_te_l, &_te_h);
 	flip.taken_valid = true;
 	if (flipZc.ready && !__atomic_load_n(&flipZc.on_panel, __ATOMIC_ACQUIRE)) {
 		__atomic_store_n(&flipZc.boot_fb_free, true, __ATOMIC_RELEASE);
@@ -290,12 +297,9 @@ flip_taken(uint32_t limit_us, bool may_sleep)
 			flip_note_taken();
 			return true;
 		}
-		if (may_sleep && waited >= 2000) {
-			step = 1000;
-			IOSleep(1);
-		} else if (may_sleep && waited >= 400) {
-			step = 250;
-			assert_wait_timeout((event_t)&flip, THREAD_UNINT, 250, NSEC_PER_USEC);
+		if (may_sleep && waited >= 400) {
+			step = 200;
+			assert_wait_timeout((event_t)&flip, THREAD_UNINT, 200, NSEC_PER_USEC);
 			thread_block(THREAD_CONTINUE_NULL);
 		} else {
 			step = 50;
@@ -826,6 +830,39 @@ flip_point_zc_slot(int slot, uint32_t w, uint32_t h, uint32_t stride, uint32_t f
  * for the loader's screen and screenshots and for the next kernel. Other processors are stopped by
  * then; nothing here sleeps.
  */
+static bool
+flip_scan_te_sample(uint32_t * frame_out, uint32_t * line_out, uint32_t * height_out)
+{
+	if (!flip.ready || flip.mdss == 0 || flip.dispcc == 0 || flip.intf < 1 || flip.intf > 2) {
+		return false;
+	}
+	uint32_t gdsc = *(volatile uint32_t *)(flip.dispcc + FLIP_DISP_GDSCR);
+	uint32_t ahb = *(volatile uint32_t *)(flip.dispcc + FLIP_DISP_AHB_CBCR);
+	uint32_t mdp = *(volatile uint32_t *)(flip.dispcc + FLIP_DISP_MDP_CBCR);
+	if ((gdsc >> 31) == 0 || ((ahb | mdp) >> 31) != 0) {
+		return false;
+	}
+	uint32_t base = FLIP_INTF(flip.intf);
+	uint32_t frame = flip_rd(base + FLIP_INTF_FRAME_COUNT);
+	uint32_t tear = flip_rd(base + FLIP_INTF_TEAR_COUNT);
+	uint32_t sync = flip_rd(base + FLIP_INTF_TEAR_VSYNC);
+	uint32_t height = flip_rd(base + FLIP_INTF_TEAR_HEIGHT);
+	uint32_t wr_line = flip_rd(base + FLIP_INTF_TEAR_WR_LINE);
+	uint32_t te_line = tear & 0xffffu;
+	__atomic_store_n(&gFBScanLastHeight, height, __ATOMIC_RELAXED);
+	__atomic_store_n(&gFBScanLastLine, te_line, __ATOMIC_RELAXED);
+	__atomic_store_n(&gFBScanLastWrLine, wr_line, __ATOMIC_RELAXED);
+	__atomic_store_n(&gFBScanLastSync, sync, __ATOMIC_RELAXED);
+	/* Only phase-lock when hardware TE height is a sane single-frame line wrap ceiling. */
+	if (height < 2000u || height > 12000u || te_line >= height) {
+		return false;
+	}
+	*frame_out = frame;
+	*line_out = te_line;
+	*height_out = height;
+	return true;
+}
+
 static bool
 flip_restore_autorefresh(void)
 {

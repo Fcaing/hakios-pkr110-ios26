@@ -11,7 +11,7 @@ HEADER = struct.Struct('<8s22I32s')
 POWER = struct.Struct('<3I')
 REGISTER = struct.Struct('<HHBBBBI')
 
-FRONT_BIN = Path('/mnt/c/Users/Administrator/.gemini/antigravity/brain/885926d2-9498-4f53-8206-30a2251bf423/scratch/pkr110-android-dump/camera/com.qti.sensormodule.hummerFront.bin')
+FRONT_BIN = Path('<USER_HOME>')
 OUT_TAB = Path('/root/k90-port/root-m4-staging/fw/camera-ov20b-front-mode4.tab')
 
 TARGET_BYTES = 6440  # Required by camera_test & libannibale-media.dylib (ANNIBALE_CAMERA_FRONT_PROFILE_BYTES)

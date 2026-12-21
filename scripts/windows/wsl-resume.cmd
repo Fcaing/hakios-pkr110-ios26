@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
-set HANDOFF=C:\Users\Administrator\Documents\deepseek-harness\default-workspace\hakios-pkr110-handoff
+set HANDOFF=<WORKSPACE_DIR>
 set DISTRO=%HANDOFF%\env\wsl\distro
 
 net session >nul 2>&1
@@ -32,7 +32,7 @@ wsl --list --verbose
 echo ============================================
 echo  4/4  换清华源 + 还原环境（要联网，10-30 分钟）
 echo ============================================
-wsl -d Ubuntu-24.04 -u root bash -lc "sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; s|http://ports.ubuntu.com/ubuntu-ports|https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; grep -h URIs /etc/apt/sources.list.d/ubuntu.sources | head -4; bash /mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/env/install/install-wsl.sh"
+wsl -d Ubuntu-24.04 -u root bash -lc "sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g; s|http://ports.ubuntu.com/ubuntu-ports|https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null; grep -h URIs /etc/apt/sources.list.d/ubuntu.sources | head -4; bash <WORKSPACE_DIR>/env/install/install-wsl.sh"
 
 echo ============================================
 echo  DONE

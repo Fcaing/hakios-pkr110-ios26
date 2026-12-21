@@ -59,7 +59,7 @@ static struct annibale_qrtr_port qrtr_ports[256];
 static struct {
 	uint32_t service, instance, node, port;
 	bool there;
-} qrtr_servers[128];
+} qrtr_servers[256];
 #define QRTR_MAX_LOCAL_SERVERS  16
 static struct {
 	uint32_t service, instance, port;
@@ -281,6 +281,10 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 			qrtr_servers[found].port = control->words[3];
 		}
 		lck_mtx_unlock(&qrtr_lock);
+		if (found < 0) {
+			printf("qrtr: server table full, dropped svc %#x at node %u port %u\n",
+			    control->words[0], control->words[2], control->words[3]);
+		}
 		printf("qrtr: a service: %u (%#x), version %u, instance %u, at node %u port %u\n", control->words[0],
 		    control->words[0], control->words[1] & 0xff, control->words[1] >> 8, control->words[2], control->words[3]);
 		qrtr_tell(control->words[0], control->words[1], control->words[2], control->words[3], true);
@@ -730,6 +734,20 @@ annibale_qrtr_attach_node(uint32_t peer_node, int (*send)(const void *data, uint
 		printf("qrtr: attached node %u; HELLO to it: %s (err=%d)\n",
 		    peer_node, err == 0 ? "SENT" : "DEFERRED", err);
 	}
+}
+
+int
+annibale_qrtr_query_node(uint32_t peer_node, uint32_t service, uint32_t instance)
+{
+	struct qrtr_control lk = {
+		.command = QRTR_NEW_LOOKUP,
+		.words = { service, instance, 0u, 0u },
+	};
+
+	if (service == 0u) {
+		return EINVAL;
+	}
+	return qrtr_out_packet(QRTR_NEW_LOOKUP, QRTR_CONTROL, peer_node, QRTR_CONTROL, &lk, sizeof(lk));
 }
 
 void

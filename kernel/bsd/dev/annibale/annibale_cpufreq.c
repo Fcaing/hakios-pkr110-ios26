@@ -84,7 +84,7 @@ extern bool ml_cpu_idle_time(int cpu_id, uint64_t *idle);
 #define BOOST_MHZ_D0            2227            /* ~2227 MHz Gold touch boost for Stage 3.6 cold launch */
 #define BOOST_MHZ_D1            2745            /* ~2745 MHz Prime touch boost for Stage 3.6 cold launch */
 #define CEILING_MHZ_D0          3320            /* ~3321 MHz Gold ceiling (full SM8750 OPP bin) */
-#define CEILING_MHZ_D1          4090            /* ~4089 MHz Prime ceiling (full SM8750 OPP bin) */
+#define CEILING_MHZ_D1          3514            /* ~3513 MHz Prime ceiling (avoids 4.09 GHz 103C spikes) */
 #define BUSY_TARGET             800             /* thousandths */
 #define REPORT_MS               30000
 
@@ -135,12 +135,12 @@ SYSCTL_DECL(_kern_annibale);
 
 static bool cpufreq_panel_off;
 
-static int hard_j_trip_tenths = 1000;
-static int hard_j_rel_tenths  = 880;
+static int hard_j_trip_tenths = 1060;
+static int hard_j_rel_tenths  = 930;
 static int hard_b_trip_tenths = 480;
 static int hard_b_rel_tenths  = 450;
-static int hard_cap_d0_mhz    = 1556;
-static int hard_cap_d1_mhz    = 1402;
+static int hard_cap_d0_mhz    = 2227;
+static int hard_cap_d1_mhz    = 2246;
 static int hard_clamped       = 0;
 static int hard_trips         = 0;
 static int batt_therm_en      = 1;
@@ -218,17 +218,17 @@ batt_therm_update(int batt_t, bool batt_valid)
 	int prev = os_atomic_load(&batt_therm_lvl, relaxed);
 	int lvl = prev;
 
-	if (lvl < 3 && batt_t >= 460) {
+	if (lvl < 3 && batt_t >= 500) {
 		lvl = 3;
-	} else if (lvl < 2 && batt_t >= 440) {
+	} else if (lvl < 2 && batt_t >= 475) {
 		lvl = 2;
-	} else if (lvl < 1 && batt_t >= 410) {
+	} else if (lvl < 1 && batt_t >= 450) {
 		lvl = 1;
-	} else if (lvl == 3 && batt_t <= 445) {
+	} else if (lvl == 3 && batt_t <= 480) {
 		lvl = 2;
-	} else if (lvl == 2 && batt_t <= 425) {
+	} else if (lvl == 2 && batt_t <= 455) {
 		lvl = 1;
-	} else if (lvl == 1 && batt_t <= 395) {
+	} else if (lvl == 1 && batt_t <= 430) {
 		lvl = 0;
 	}
 	if (lvl != prev) {
@@ -631,10 +631,10 @@ batt_therm_cap_idx(uint32_t d, int btlvl)
 		return perf_level_cap_for_mhz(d, d == 0u ? 1556 : 1690);
 	}
 	if (btlvl == 2) {
-		return perf_level_cap_for_mhz(d, d == 0u ? 1997 : 2439);
+		return perf_level_cap_for_mhz(d, d == 0u ? 2228 : 2650);
 	}
 	if (btlvl == 1) {
-		return perf_level_cap_for_mhz(d, d == 0u ? 2400 : 3284);
+		return perf_level_cap_for_mhz(d, d == 0u ? 2746 : 3284);
 	}
 	return perf_domain[d].ceiling;
 }
@@ -677,7 +677,7 @@ perf_want(uint32_t d, uint32_t busy, uint32_t busy_sum, uint64_t now, uint64_t b
 	const int32_t dom_hot = (d == 0u) ? 880 : 900;
 	const int32_t dom_steep = (d == 0u) ? 960 : 960;
 	const int32_t dom_rel = (d == 0u) ? 820 : 840;
-	const int32_t dom_cut = (d == 0u) ? 980 : 1000;
+	const int32_t dom_cut = (d == 0u) ? 1000 : 1040;
 	bool was_hot = pd->hot;
 
 	pd->hot = !valid || t >= dom_hot;
@@ -688,8 +688,11 @@ perf_want(uint32_t d, uint32_t busy, uint32_t busy_sum, uint64_t now, uint64_t b
 	 * Wave 52 per-domain thermal isolation: d0 (Perf) and d1 (Prime) manage independent step
 	 * thresholds so localized Prime spikes do not starve cool Perf cores.
 	 */
-	if (!valid || t >= dom_cut) {
+	if (!valid || t >= 1060) {
 		pd->limit = pd->hot_floor;
+		pd->cool_ticks = 0;
+	} else if (t >= dom_cut) {
+		pd->limit = pd->limit > pd->hot_floor + 3u ? pd->limit - 3u : pd->hot_floor;
 		pd->cool_ticks = 0;
 	} else if (d == 1u && t >= dom_steep) {
 		pd->limit = pd->limit > pd->hot_floor + 1u ? pd->limit - 2u : pd->hot_floor;
@@ -973,8 +976,15 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 		int j_rel  = os_atomic_load(&hard_j_rel_tenths, relaxed);
 		int b_trip = os_atomic_load(&hard_b_trip_tenths, relaxed);
 		int b_rel  = os_atomic_load(&hard_b_rel_tenths, relaxed);
+		static uint32_t hard_j_hot_ticks = 0;
+		if (any_j_valid && max_j_tenths > j_trip) {
+			hard_j_hot_ticks++;
+		} else {
+			hard_j_hot_ticks = 0;
+		}
 		int clamped_now = os_atomic_load(&hard_clamped, relaxed);
-		bool trip_now = (any_j_valid && max_j_tenths > j_trip) || (batt_valid && batt_t > b_trip);
+		bool batt_trip_now = batt_valid && batt_t > b_trip;
+		bool trip_now = (hard_j_hot_ticks >= 5u) || batt_trip_now;
 		bool can_release = (!any_j_valid || max_j_tenths < j_rel) && (!batt_valid || batt_t < b_rel);
 
 		if (!clamped_now && trip_now) {
@@ -1099,7 +1109,7 @@ governor_thread(void *arg __unused, wait_result_t wr __unused)
 			} else if (busy[0] >= 250u || busy[1] >= 250u) {
 				ddr_idle_ticks = 0;
 				cpufreq_ddr_vote(ddr_mid_ib);
-			} else if (++ddr_idle_ticks >= 10u) {
+			} else if (++ddr_idle_ticks >= 25u) {
 				cpufreq_ddr_vote(ddr_idle_ib);
 			}
 		}

@@ -10,7 +10,7 @@ BS = 4096
 APFS_GUID = uuid.UUID("7c3457ef-0000-11aa-aa11-00306543ecac")
 NVRAM_GUID = uuid.UUID("7bf9472d-0d95-5e78-921b-9dcd5f9c61fa")
 
-BK_DIR = Path("/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/phone/gpt-backup-20261202")
+BK_DIR = Path("<WORKSPACE_DIR>/phone/gpt-backup-20261202")
 prim_raw = bytearray((BK_DIR / "gpt-primary.live").read_bytes())
 back_raw = bytearray((BK_DIR / "gpt-backup.live").read_bytes())
 

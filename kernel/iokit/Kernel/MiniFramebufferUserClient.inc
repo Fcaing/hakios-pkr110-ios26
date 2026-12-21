@@ -97,6 +97,41 @@ IOMobileFramebufferUserClient::armVSync(void)
 	if (fVSyncTime <= now || fVSyncTime > now + 2 * period) {
 		fVSyncTime = now + period;
 	}
+	if (gScan != 0) {
+		uint32_t te_frame = 0, te_line = 0, te_height = 0;
+		if (flip_scan_te_sample(&te_frame, &te_line, &te_height)) {
+			if (fHaveTe && (te_frame != fLastTeFrame || te_line != fLastTeLine)) {
+				uint64_t elapsed = ((uint64_t)period * (uint64_t)te_line) / (uint64_t)te_height;
+				uint64_t next_te = (now >= elapsed ? now - elapsed : 0) + period;
+				while (next_te <= now) {
+					next_te += period;
+				}
+				int64_t p = (int64_t)period;
+				int64_t err = (int64_t)(next_te - fVSyncTime);
+				while (err > p / 2) {
+					err -= p;
+				}
+				while (err <= -p / 2) {
+					err += p;
+				}
+				int64_t slew = err / 8;
+				int64_t cap = p / 16;
+				if (slew > cap) {
+					slew = cap;
+				} else if (slew < -cap) {
+					slew = -cap;
+				}
+				if (slew != 0 && (int64_t)fVSyncTime + slew > (int64_t)now + p / 4) {
+					fVSyncTime = (uint64_t)((int64_t)fVSyncTime + slew);
+					__atomic_fetch_add(&gFBScanSlews, 1, __ATOMIC_RELAXED);
+				}
+				__atomic_fetch_add(&gFBScanLocks, 1, __ATOMIC_RELAXED);
+			}
+			fLastTeFrame = te_frame;
+			fLastTeLine = te_line;
+			fHaveTe = true;
+		}
+	}
 	thread_call_enter_delayed(fVSyncCall, fVSyncTime);
 }
 

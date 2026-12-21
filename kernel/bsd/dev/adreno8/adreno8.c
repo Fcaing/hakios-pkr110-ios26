@@ -95,7 +95,7 @@ uint32_t adreno8_skip_steps, adreno8_pause_ms = 2200, adreno8_fine, adreno8_watc
 
 uint32_t adreno8_speed_asked;                  /* adreno8_speed: the speed once drawing, 1 the slowest (adreno8_speed_tick) */
 
-uint32_t adreno8_inflight = 8;                 /* adreno8_inflight (adreno8_context_submit) */
+uint32_t adreno8_inflight = 16;                 /* adreno8_inflight (adreno8_context_submit) */
 
 uint32_t adreno8_gmu_from_pll;                 /* adreno8_gmuclk */
 

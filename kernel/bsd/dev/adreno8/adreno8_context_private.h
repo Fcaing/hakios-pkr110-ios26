@@ -3,6 +3,7 @@
 #define _DEV_ADRENO8_CONTEXT_PRIVATE_H
 
 #define ADRENO8_CONTEXT_MAX_IBS 82u
+#define ADRENO8_CONTEXT_SUBMIT_MAX_IBS 256u
 
 /* OOB and command initialization stay owned by adreno8_gpu.c. */
 bool adreno8_gpu_commands_ready(void);

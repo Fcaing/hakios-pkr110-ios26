@@ -169,7 +169,9 @@ static TUNABLE(uint32_t, gOnTheBeat, "fb_beat", 1);
 static TUNABLE(uint32_t, gThreads, "fb_threads", 3);
 static TUNABLE(uint32_t, gRows, "fb_rows", 1);           /* draw only the rows that changed: see dirtyBand() */
 #define SWAP_QUEUE              2                       /* frames that may wait for the panel at most (fb_queue) */
-static TUNABLE(uint32_t, gQueue, "fb_queue", 1);
+static TUNABLE(uint32_t, gQueue, "fb_queue", 2);
+static TUNABLE(uint32_t, gScan, "fb_scan", 1);
+static uint64_t gFBScanLocks, gFBScanSlews;
 static TUNABLE(uint32_t, gClearOnPresent, "fb_clear_on_present", 0);
 static TUNABLE(uint32_t, gFBHwLayers, "fb_hw_layers", 1);
 static TUNABLE(uint32_t, gScanZcPipe, "dadascan_zc_pipe", 2);
@@ -681,7 +683,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	if (flipZc.ready && fRetireLock != NULL) {
 		thread_t rth;
 		if (kernel_thread_start_priority((thread_continue_t) &IOMobileFramebuffer::latchReaperMain,
-		    this, 85, &rth) == KERN_SUCCESS) {
+		    this, 92, &rth) == KERN_SUCCESS) {
 			thread_set_thread_name(rth, "frames to the panel: zc reaper");
 			thread_deallocate(rth);
 			fRetireStarted = true;
@@ -712,9 +714,13 @@ IOMobileFramebuffer::start(IOService * provider)
 		IORegistryEntry * prod = IORegistryEntry::fromPath("/product", gIODTPlane);
 		if (prod != NULL) {
 			uint32_t subtype = 2796u;
+			uint32_t large = 1u;
+			uint32_t corner[2] = { 55u, 1u };
 			prod->setProperty("artwork-device-subtype", &subtype, sizeof(subtype));
+			prod->setProperty("large-format-phone", &large, sizeof(large));
+			prod->setProperty("display-corner-radius", corner, sizeof(corner));
 			prod->release();
-			IOLog("MiniIOMobileFramebuffer: /product artwork-device-subtype set to %u for 1290x2796\n", subtype);
+			IOLog("MiniIOMobileFramebuffer: /product artwork-device-subtype set to %u, large-format-phone set to %u, display-corner-radius set to %u for 1290x2796\n", subtype, large, corner[0]);
 		}
 	}
 	fColumn = IONewZero(uint32_t, fPanelWidth);
@@ -1705,6 +1711,9 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	thread_call_t           fVSyncCall;
 	uint64_t                fVSyncCount;
 	uint64_t                fVSyncTime;             /* when the refresh being waited for is due */
+	uint32_t                fLastTeFrame;
+	uint32_t                fLastTeLine;
+	bool                    fHaveTe;
 	bool                    fVSyncRunning;
 	bool                    fClosed;
 	uint32_t                fDisplayType;
@@ -1730,7 +1739,7 @@ SYSCTL_DECL(_kern_annibale);
 static int
 fb_display_activity SYSCTL_HANDLER_ARGS
 {
-	char text[320];
+	char text[448];
 	uint32_t gdsc = 0, ahb = 0, mdp = 0, frames = 0, tear = 0, autorefresh = 0;
 	bool readable = false;
 	uint32_t intf = __atomic_load_n(&gFBIdleProbeIntf, __ATOMIC_ACQUIRE);
@@ -1756,8 +1765,16 @@ fb_display_activity SYSCTL_HANDLER_ARGS
 		return EOVERFLOW;
 	}
 	int m = snprintf(text + n, sizeof(text) - (size_t)n,
-	    " mdss_readable=%u intf=%u gdsc=%u ahb=%u mdp=%u frames=%u tear=%u autorefresh=%u",
-	    (unsigned)readable, intf, gdsc, ahb, mdp, frames, tear, autorefresh);
+	    " mdss_readable=%u intf=%u gdsc=%u ahb=%u mdp=%u frames=%u tear=%u autorefresh=%u"
+	    " fb_queue=%u fb_scan=%u scan_locks=%llu scan_slews=%llu te_h=%u te_l=%u wr_l=%u te_sync=%#x",
+	    (unsigned)readable, intf, gdsc, ahb, mdp, frames, tear, autorefresh,
+	    swapQueue(), gScan,
+	    (unsigned long long)__atomic_load_n(&gFBScanLocks, __ATOMIC_RELAXED),
+	    (unsigned long long)__atomic_load_n(&gFBScanSlews, __ATOMIC_RELAXED),
+	    __atomic_load_n(&gFBScanLastHeight, __ATOMIC_RELAXED),
+	    __atomic_load_n(&gFBScanLastLine, __ATOMIC_RELAXED),
+	    __atomic_load_n(&gFBScanLastWrLine, __ATOMIC_RELAXED),
+	    __atomic_load_n(&gFBScanLastSync, __ATOMIC_RELAXED));
 	if (m < 0 || (size_t)m >= sizeof(text) - (size_t)n) {
 		return EOVERFLOW;
 	}

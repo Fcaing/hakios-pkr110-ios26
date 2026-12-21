@@ -451,6 +451,7 @@ adreno8_speed_idle_tick(void);
 void
 adreno8_display_power(bool on);
 extern uint64_t adreno8_retired_total;
+extern uint64_t adreno8_retired_max_ticks;
 void
 adreno8_speed_state(uint32_t *mhz, uint32_t *changes);
 bool

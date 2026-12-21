@@ -4,7 +4,7 @@ set -euo pipefail
 echo "=== mkstandalone.py DEFAULT_CMDLINE ==="
 grep -En -C 6 "DEFAULT_CMDLINE|launchd_unsecure_cache" /root/k90-port/hackios-xnu-kernel/xnuloader/mkstandalone.py || true
 
-OUT_DIR="/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/out/rebuilt-20261130"
+OUT_DIR="<WORKSPACE_DIR>/out/rebuilt-20261130"
 KERNEL="/root/k90-port/release-v026/hackios-k90-v0.2.6/payload/kernel.bin"
 RAMDISK="$OUT_DIR/root-pkr110.apfs"
 OUT="$OUT_DIR/handoff-pkr110-ios26-v1.bin"

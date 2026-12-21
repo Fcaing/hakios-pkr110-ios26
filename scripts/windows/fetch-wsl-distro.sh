@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 离线备好 WSL2 内核 + Ubuntu 24.04 rootfs（重启后直接 import）
 set -u
-D=/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/env/wsl/distro
+D=/c/Users/Administrator/Documents/<WORKSPACE>/default-workspace/hakios-pkr110-handoff/env/wsl/distro
 mkdir -p "$D"
 cd "$D" || exit 1
 say(){ printf '\n[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OUT_DIR="/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/out/rebuilt-20261130"
+OUT_DIR="<WORKSPACE_DIR>/out/rebuilt-20261130"
 KERNEL="/root/k90-port/xnu26-pkr110/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"
 RAMDISK="$OUT_DIR/root-pkr110.apfs"
 MKPAYLOAD="/root/k90-port/hackios-xnu-kernel/xnuloader/mkpayload.py"

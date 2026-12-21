@@ -45,6 +45,7 @@ extern lck_mtx_t annibale_smem_alloc_lock;
 
 /* Multi-node QRTR registration (bsd/dev/annibale_qrtr.c) and QMI codecs (bsd/dev/annibale_qmi.c) */
 extern void annibale_qrtr_attach_node(uint32_t peer_node, int (*send)(const void *data, uint32_t length));
+extern int annibale_qrtr_query_node(uint32_t peer_node, uint32_t service, uint32_t instance);
 extern int annibale_qrtr_publish(struct annibale_qrtr_port *port, uint32_t service, uint32_t version, uint32_t instance);
 extern int annibale_qrtr_server_find(uint32_t service, uint32_t *node, uint32_t *port);
 extern size_t annibale_qmi_encode_msg(uint8_t *buf, size_t cap, uint8_t flags, uint16_t txn_id,
@@ -445,7 +446,7 @@ modem_sync_sysctls(void)
 static uint8_t  slot_nas_4d_tlvs[512];
 static uint16_t slot_nas_4d_len;
 
-#define MPSS_RX_PEND_MAX 64u
+#define MPSS_RX_PEND_MAX 256u
 struct mpss_rx_pkt {
 	uint8_t  *data;
 	uint32_t  len;
@@ -642,6 +643,7 @@ mpss_glink_drain_locked(void)
 			uint32_t aligned_len = (nlen + 7u) & ~7u;
 
 			if (nlen == 0 || aligned_len > mpss_glink.their_q_sz) {
+				printf("annibale-modem: GLINK OPEN bad nlen=%u (resync tail=%u->%u)\n", nlen, tail, head);
 				tail = head;
 				stop_loop = true;
 				break;
@@ -690,6 +692,7 @@ mpss_glink_drain_locked(void)
 			break;
 		case GLINK_CMD_INTENT:
 			if (p2 > 64u || p2 * 8u > mpss_glink.their_q_sz) {
+				printf("annibale-modem: GLINK INTENT bad count=%u (resync tail=%u->%u)\n", p2, tail, head);
 				tail = head;
 				stop_loop = true;
 				break;
@@ -738,6 +741,8 @@ mpss_glink_drain_locked(void)
 
 			tail = (tail + 8u) % mpss_glink.their_q_sz;
 			if (aligned_frag > mpss_glink.their_q_sz) {
+				printf("annibale-modem: GLINK TX_DATA bad frag=%u left=%u (resync tail=%u->%u)\n",
+				    frag_sz, left_sz, tail, head);
 				tail = head;
 				stop_loop = true;
 				break;
@@ -769,10 +774,21 @@ mpss_glink_drain_locked(void)
 				if (left_sz == 0) {
 					uint32_t pkt_len = (!mpss_glink.reasm_drop && mpss_glink.reasm_active &&
 					    mpss_glink.reasm_len == mpss_glink.reasm_total) ? mpss_glink.reasm_len : 0u;
-					uint8_t *pkt = (pkt_len > 0) ? kalloc_data(pkt_len, Z_NOWAIT) : NULL;
+					uint8_t *pkt = NULL;
 
-					if (pkt != NULL) {
-						memcpy(pkt, mpss_glink.reasm_buf, pkt_len);
+					if (pkt_len > 0) {
+						pkt = kalloc_data(pkt_len, Z_NOWAIT);
+						if (pkt == NULL) {
+							pkt = kalloc_data(pkt_len, Z_WAITOK);
+						}
+						if (pkt != NULL) {
+							memcpy(pkt, mpss_glink.reasm_buf, pkt_len);
+						} else {
+							printf("annibale-modem: GLINK rx alloc failed (%u B) - dropped\n", pkt_len);
+						}
+					} else if (mpss_glink.reasm_drop) {
+						printf("annibale-modem: GLINK rx reasm drop total=%u len=%u\n",
+						    mpss_glink.reasm_total, mpss_glink.reasm_len);
 					}
 					mpss_glink.reasm_active = false;
 					if ((mpss_glink.our_features & GLINK_FEATURE_INTENT_REUSE) != 0) {
@@ -1313,6 +1329,30 @@ modem_worker_thread(__unused void *arg, __unused wait_result_t wres)
 			modem_status.signal_bars = (uint32_t)sysctl_cellular_bars;
 		}
 		lck_mtx_unlock(&modem_lock);
+
+		if (is_open && tick >= 60u && ((tick - 60u) % 80u == 0u)) {
+			static uint8_t qrtr_relookup_tries[SLOT_COUNT];
+			uint32_t missing_svcs[SLOT_COUNT];
+			uint8_t missing_try[SLOT_COUNT];
+			unsigned nmiss = 0;
+
+			lck_mtx_lock(&modem_lock);
+			for (unsigned i = 0; i < SLOT_COUNT; i++) {
+				if (!qmi_slots[i].online && qmi_slots[i].service_id != 0u &&
+				    qrtr_relookup_tries[i] < 15u) {
+					qrtr_relookup_tries[i]++;
+					missing_svcs[nmiss] = qmi_slots[i].service_id;
+					missing_try[nmiss] = qrtr_relookup_tries[i];
+					nmiss++;
+				}
+			}
+			lck_mtx_unlock(&modem_lock);
+			for (unsigned k = 0; k < nmiss; k++) {
+				int lerr = annibale_qrtr_query_node(QRTR_NODE_MPSS, missing_svcs[k], 0u);
+				printf("annibale-modem: QRTR re-lookup missing svc=0x%02x try=%u err=%d\n",
+				    missing_svcs[k], missing_try[k], lerr);
+			}
+		}
 
 		bool ipa_busy = false;
 		if (is_open) {

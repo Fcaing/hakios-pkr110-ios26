@@ -34,7 +34,7 @@ with open(p, "rb") as f:
 print(f"Highest written byte: {last_nz:#x} ({last_nz / (1024*1024):.2f} MiB)")
 # Write prefix rounded up to 4 MiB (min 16 MiB)
 prefix = max(16 * 1024 * 1024, ((last_nz + 4*1024*1024 - 1) // (4*1024*1024)) * (4*1024*1024))
-out_p = "/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/out/rebuilt-20261130/darwin_var-head.img"
+out_p = "<WORKSPACE_DIR>/out/rebuilt-20261130/darwin_var-head.img"
 with open(p, "rb") as src, open(out_p, "wb") as dst:
     rem = prefix
     while rem > 0:
@@ -43,4 +43,4 @@ with open(p, "rb") as src, open(out_p, "wb") as dst:
         rem -= len(chunk)
 print(f"Wrote {out_p}: {prefix} bytes ({prefix // (1024*1024)} MiB)")
 PY
-sha256sum /mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/out/rebuilt-20261130/darwin_var-head.img
+sha256sum <WORKSPACE_DIR>/out/rebuilt-20261130/darwin_var-head.img

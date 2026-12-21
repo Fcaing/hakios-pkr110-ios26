@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <dispatch/dispatch.h>
+#include <mach/mach_time.h>
 #include <dlfcn.h>
 #include <time.h>
 #include <fcntl.h>
@@ -8,6 +10,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -827,12 +830,743 @@ static __attribute__((ns_returns_retained)) id hook_nbtex_view3(id self, SEL _cm
     return orig_nbtex_view3(self, _cmd, ann_map_rgbx_fmt(pf), tt, levels, slices, sw);
 }
 
+/* ---- Hook E: GPU-shader rotated IOSurface bridge (fence-synced on NBCommandBuffer) ---- */
+
+static int ann_is_backboardd(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *prog = getprogname();
+        cached = (prog && strcmp(prog, "backboardd") == 0) ? 1 : 0;
+    }
+    return cached;
+}
+
+static char kAnnRotPortraitViewKey = 0;
+static char kAnnRotPortraitSidKey = 0;
+static char kAnnRotPortraitFmtMapKey = 0;
+static atomic_uint ann_rot_diag_tex = 0;
+static atomic_uint ann_rot_diag_surf = 0;
+static atomic_uint ann_rot_diag_rp = 0;
+static atomic_uint ann_rot_sub_log = 0;
+static atomic_uint ann_rot_frag_log = 0;
+static int ann_rot_enc_hooked = 0;
+struct ann_rot_frag_key {
+    NSUInteger w, h, fmt, rot;
+    uint32_t sid;
+};
+static struct ann_rot_frag_key ann_rot_frag_seen[24];
+static unsigned ann_rot_frag_seen_n = 0;
+static os_unfair_lock ann_turned_lock = OS_UNFAIR_LOCK_INIT;
+struct ann_rot_rp_key {
+    NSUInteger w, h, rot, load, store;
+    int fbOnly;
+    uint32_t sid;
+};
+static struct ann_rot_rp_key ann_rot_rp_seen[16];
+static unsigned ann_rot_rp_seen_n = 0;
+static atomic_uint_fast64_t ann_turned_native = 0;
+static atomic_uint_fast64_t ann_turned_made = 0;
+
 static __attribute__((ns_returns_retained)) id hook_nb_newTex(id self, SEL _cmd, MTLTextureDescriptor *desc) {
-    return orig_nb_newTex(self, _cmd, ann_sanitize_tex_desc(desc));
+    MTLTextureDescriptor *san = ann_sanitize_tex_desc(desc);
+    if (san != nil && ann_is_backboardd() &&
+        (atomic_load(&ann_turned_native) > 0 || atomic_load(&ann_turned_made) > 0)) {
+        NSUInteger rotation = 0;
+        SEL sRot = sel_registerName("rotation");
+        if ([san respondsToSelector:sRot]) {
+            rotation = ((NSUInteger (*)(id, SEL))objc_msgSend)(san, sRot);
+        }
+        if (rotation != 0 || san.width > san.height) {
+            if (atomic_fetch_add(&ann_rot_diag_tex, 1u) < 20u) {
+                BOOL fbOnly = NO;
+                SEL sFB = sel_registerName("framebufferOnly");
+                if ([san respondsToSelector:sFB]) {
+                    fbOnly = ((BOOL (*)(id, SEL))objc_msgSend)(san, sFB);
+                }
+                ann_console_log("annibale-metal-compat[backboardd]: rot-diag newTex %lux%lu fmt=%lu usage=%#lx rot=%lu fbOnly=%d\n",
+                                (unsigned long)san.width, (unsigned long)san.height,
+                                (unsigned long)san.pixelFormat, (unsigned long)san.usage,
+                                (unsigned long)rotation, fbOnly ? 1 : 0);
+            }
+        }
+    }
+    return orig_nb_newTex(self, _cmd, san);
 }
+
+@interface AnnTurnedSurfBox : NSObject
+@property (nonatomic, assign) IOSurfaceRef surface;
+@property (nonatomic, assign) unsigned turn;
+@property (nonatomic, strong) id<MTLTexture> surfTex;
+@property (nonatomic, strong) id<MTLRenderPipelineState> rps;
+@property (nonatomic, assign) BOOL needsInitLoad;
+@end
+
+@implementation AnnTurnedSurfBox
+- (void)dealloc {
+    if (_surface != NULL) {
+        CFRelease(_surface);
+        _surface = NULL;
+    }
+}
+@end
+
+@interface AnnRotDeviceCache : NSObject
+@property (nonatomic, strong) id<MTLLibrary> library;
+@property (nonatomic, strong) id<MTLFunction> vs;
+@property (nonatomic, strong) id<MTLFunction> fs;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, id> *pipelines;
+@property (nonatomic, assign) BOOL libFailed;
+@end
+
+@implementation AnnRotDeviceCache
+- (instancetype)init {
+    if ((self = [super init]) != nil) {
+        _pipelines = [[NSMutableDictionary alloc] init];
+    }
+    return self;
+}
+@end
+
+static char kAnnTurnedSurfKey = 0;
+static char kAnnTurnedSetKey = 0;
+static char kAnnTurnedCpuSetKey = 0;
+static char kAnnRotDevCacheKey = 0;
+static pthread_mutex_t ann_rot_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_uint_fast64_t ann_turned_out = 0;
+static atomic_uint_fast64_t ann_turned_gpu_out = 0;
+static atomic_uint_fast64_t ann_turned_ticks = 0;
+
+struct ann_rot_params {
+    uint32_t turn;
+    uint32_t srcW;
+    uint32_t srcH;
+    uint32_t pad;
+};
+
+static NSString *const kAnnRotShaderSrc = @
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct AnnRotParams { uint turn; uint srcW; uint srcH; uint pad; };\n"
+    "vertex float4 ann_rot_vs(uint vid [[vertex_id]]) {\n"
+    "    float2 p = float2((vid == 1) ? 3.0f : -1.0f, (vid == 2) ? 3.0f : -1.0f);\n"
+    "    return float4(p, 0.0f, 1.0f);\n"
+    "}\n"
+    "fragment float4 ann_rot_fs(float4 pos [[position]],\n"
+    "                           texture2d<float> src [[texture(0)]],\n"
+    "                           constant AnnRotParams &u [[buffer(0)]]) {\n"
+    "    uint dx = uint(pos.x);\n"
+    "    uint dy = uint(pos.y);\n"
+    "    uint sx, sy;\n"
+    "    if (u.turn == 1u)      { sx = dy;              sy = u.srcH - 1u - dx; }\n"
+    "    else if (u.turn == 2u) { sx = u.srcW - 1u - dx; sy = u.srcH - 1u - dy; }\n"
+    "    else                   { sx = u.srcW - 1u - dy; sy = dx; }\n"
+    "    sx = min(sx, u.srcW - 1u);\n"
+    "    sy = min(sy, u.srcH - 1u);\n"
+    "    return src.read(uint2(sx, sy));\n"
+    "}\n";
+
+static id<MTLRenderPipelineState> ann_rot_pipeline_for(id<MTLDevice> dev, MTLPixelFormat fmt) {
+    if (dev == nil || fmt == MTLPixelFormatInvalid) return nil;
+    pthread_mutex_lock(&ann_rot_mutex);
+    AnnRotDeviceCache *cache = objc_getAssociatedObject(dev, &kAnnRotDevCacheKey);
+    if (cache == nil) {
+        cache = [[AnnRotDeviceCache alloc] init];
+        objc_setAssociatedObject(dev, &kAnnRotDevCacheKey, cache, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    NSNumber *key = @((NSUInteger)fmt);
+    id cached = cache.pipelines[key];
+    if (cached != nil) {
+        pthread_mutex_unlock(&ann_rot_mutex);
+        return (cached == [NSNull null]) ? nil : (id<MTLRenderPipelineState>)cached;
+    }
+    if (cache.libFailed) {
+        pthread_mutex_unlock(&ann_rot_mutex);
+        return nil;
+    }
+    if (cache.library == nil) {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:kAnnRotShaderSrc options:nil error:&err];
+        if (lib == nil) {
+            cache.libFailed = YES;
+            const char *emsg = err ? [[err localizedDescription] UTF8String] : "nil";
+            ann_console_log("annibale-metal-compat[%s]: gpu-rot compile failed fmt=%lu err=%s (cpu fallback)\n",
+                            getprogname() ?: "?", (unsigned long)fmt, emsg ?: "?");
+            pthread_mutex_unlock(&ann_rot_mutex);
+            return nil;
+        }
+        id<MTLFunction> vs = [lib newFunctionWithName:@"ann_rot_vs"];
+        id<MTLFunction> fs = [lib newFunctionWithName:@"ann_rot_fs"];
+        if (vs == nil || fs == nil) {
+            cache.libFailed = YES;
+            ann_console_log("annibale-metal-compat[%s]: gpu-rot compile failed fmt=%lu err=missing-fn (cpu fallback)\n",
+                            getprogname() ?: "?", (unsigned long)fmt);
+            pthread_mutex_unlock(&ann_rot_mutex);
+            return nil;
+        }
+        cache.library = lib;
+        cache.vs = vs;
+        cache.fs = fs;
+    }
+    MTLRenderPipelineDescriptor *rpd = [[MTLRenderPipelineDescriptor alloc] init];
+    rpd.vertexFunction = cache.vs;
+    rpd.fragmentFunction = cache.fs;
+    rpd.colorAttachments[0].pixelFormat = fmt;
+    NSError *perr = nil;
+    id<MTLRenderPipelineState> rps = [dev newRenderPipelineStateWithDescriptor:rpd error:&perr];
+    if (rps == nil) {
+        cache.pipelines[key] = [NSNull null];
+        const char *emsg = perr ? [[perr localizedDescription] UTF8String] : "nil";
+        ann_console_log("annibale-metal-compat[%s]: gpu-rot compile failed fmt=%lu err=%s (cpu fallback)\n",
+                        getprogname() ?: "?", (unsigned long)fmt, emsg ?: "?");
+        pthread_mutex_unlock(&ann_rot_mutex);
+        return nil;
+    }
+    cache.pipelines[key] = rps;
+    ann_console_log("annibale-metal-compat[%s]: gpu-rot pipeline ready fmt=%lu\n",
+                    getprogname() ?: "?", (unsigned long)fmt);
+    pthread_mutex_unlock(&ann_rot_mutex);
+    return rps;
+}
+
+typedef id (*ann_cb_enc_desc_fn)(id, SEL, id);
+static ann_cb_enc_desc_fn orig_nb_renderEnc = NULL;
+
+static void ann_gpu_rotate_pass(id cb, id<MTLTexture> srcTex, id<MTLTexture> dstTex,
+                                unsigned effTurn, id<MTLRenderPipelineState> rps) {
+    if (cb == nil || srcTex == nil || dstTex == nil || rps == nil || orig_nb_renderEnc == NULL) return;
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dstTex;
+    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = orig_nb_renderEnc(cb, sel_registerName("renderCommandEncoderWithDescriptor:"), rp);
+    if (enc == nil) return;
+    MTLViewport vp = { 0.0, 0.0, (double)dstTex.width, (double)dstTex.height, 0.0, 1.0 };
+    [enc setViewport:vp];
+    [enc setRenderPipelineState:rps];
+    [enc setFragmentTexture:srcTex atIndex:0];
+    struct ann_rot_params params = { (uint32_t)effTurn, (uint32_t)srcTex.width, (uint32_t)srcTex.height, 0u };
+    [enc setFragmentBytes:&params length:sizeof(params) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+}
+
+static int ann_turn_flip(void) {
+    static int flip = -1;
+    if (flip < 0) {
+        char args[2048] = "";
+        size_t n = sizeof(args) - 1;
+        flip = (sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0 && strstr(args, "rot_flip=1") != NULL) ? 1 : 0;
+    }
+    return flip;
+}
+
+static void ann_turn_copy(id<MTLTexture> t, IOSurfaceRef s, unsigned turn, bool toSurface) {
+    if (t == nil || s == NULL) return;
+    const size_t w = t.width;
+    const size_t h = t.height;
+    const size_t bpp = IOSurfaceGetBytesPerElement(s);
+    if (!w || !h || (bpp != 4 && bpp != 8 && bpp != 2)) return;
+    const size_t rowBytes = w * bpp;
+    const size_t totalBytes = rowBytes * h;
+    uint8_t *texels = (uint8_t *)malloc(totalBytes);
+    if (texels == NULL) return;
+
+    const uint64_t start = mach_absolute_time();
+    const MTLRegion r = MTLRegionMake2D(0, 0, w, h);
+    if (toSurface) {
+        [t getBytes:texels bytesPerRow:rowBytes fromRegion:r mipmapLevel:0];
+    }
+    IOSurfaceLock(s, toSurface ? 0 : kIOSurfaceLockReadOnly, NULL);
+    uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(s);
+    const size_t row = IOSurfaceGetBytesPerRow(s);
+    const size_t sw = IOSurfaceGetWidth(s);
+    const size_t sh = IOSurfaceGetHeight(s);
+    unsigned effTurn = turn;
+    if (ann_turn_flip() && effTurn != 2) effTurn = 4 - effTurn;
+    if (base != NULL) {
+        const size_t T = 64;
+        const size_t tilesX = (w + T - 1) / T;
+        const size_t tilesY = (h + T - 1) / T;
+        dispatch_apply(tilesY, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t ty) {
+            const size_t y0 = ty * T;
+            const size_t y1 = (y0 + T < h) ? (y0 + T) : h;
+            for (size_t tx = 0; tx < tilesX; tx++) {
+                const size_t x0 = tx * T;
+                const size_t x1 = (x0 + T < w) ? (x0 + T) : w;
+                for (size_t y = y0; y < y1; y++) {
+                    uint8_t *tr = texels + y * rowBytes;
+                    for (size_t x = x0; x < x1; x++) {
+                        size_t sx, sy;
+                        if (effTurn == 1) { sx = h - 1 - y; sy = x; }
+                        else if (effTurn == 2) { sx = w - 1 - x; sy = h - 1 - y; }
+                        else { sx = y; sy = w - 1 - x; }
+                        if (sx >= sw || sy >= sh) continue;
+                        uint8_t *sp = base + sy * row + sx * bpp;
+                        uint8_t *tp = tr + x * bpp;
+                        if (bpp == 4) {
+                            if (toSurface) *(uint32_t *)sp = *(const uint32_t *)tp;
+                            else *(uint32_t *)tp = *(const uint32_t *)sp;
+                        } else if (toSurface) {
+                            memcpy(sp, tp, bpp);
+                        } else {
+                            memcpy(tp, sp, bpp);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    IOSurfaceUnlock(s, toSurface ? 0 : kIOSurfaceLockReadOnly, NULL);
+    if (!toSurface) {
+        [t replaceRegion:r mipmapLevel:0 withBytes:texels bytesPerRow:rowBytes];
+    }
+    free(texels);
+
+    if (toSurface) {
+        const uint64_t dt = mach_absolute_time() - start;
+        const uint64_t ticks = atomic_fetch_add(&ann_turned_ticks, dt) + dt;
+        const uint64_t n = atomic_fetch_add(&ann_turned_out, 1) + 1;
+        if (n % 600 == 0) {
+            mach_timebase_info_data_t tb;
+            mach_timebase_info(&tb);
+            ann_console_log("annibale-metal-compat[%s]: turned out %llu frames, %.2f ms avg (%zux%zu)\n",
+                            getprogname() ?: "?", (unsigned long long)n,
+                            (double)ticks * tb.numer / tb.denom / 1e6 / (double)n, w, h);
+        }
+    }
+}
+
+static void ann_cb_note_turned_tex(id cb, id tex, BOOL isLoad) {
+    if (cb == nil || tex == nil) return;
+    id cur = tex;
+    AnnTurnedSurfBox *box = nil;
+    for (int hop = 0; hop < 4 && cur != nil; hop++) {
+        box = objc_getAssociatedObject(cur, &kAnnTurnedSurfKey);
+        if (box != nil) break;
+        SEL sPar = sel_registerName("parent");
+        SEL sParTex = sel_registerName("parentTexture");
+        id next = nil;
+        if ([cur respondsToSelector:sPar]) {
+            next = ((id (*)(id, SEL))objc_msgSend)(cur, sPar);
+        }
+        if (next == nil && [cur respondsToSelector:sParTex]) {
+            next = ((id (*)(id, SEL))objc_msgSend)(cur, sParTex);
+        }
+        if (next == cur) break;
+        cur = next;
+    }
+    if (box == nil || cur == nil) return;
+    BOOL doInitLoad = NO;
+    os_unfair_lock_lock(&ann_turned_lock);
+    const BOOL isGpu = (box.surfTex != nil && box.rps != nil);
+    if (isGpu && isLoad) {
+        doInitLoad = YES;
+    }
+    const void *setKey = isGpu ? &kAnnTurnedSetKey : &kAnnTurnedCpuSetKey;
+    NSMutableSet *set = objc_getAssociatedObject(cb, setKey);
+    if (set == nil) {
+        set = [NSMutableSet set];
+        objc_setAssociatedObject(cb, setKey, set, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [set addObject:cur];
+    os_unfair_lock_unlock(&ann_turned_lock);
+    if (doInitLoad) {
+        unsigned effTurn = box.turn;
+        if (ann_turn_flip() && effTurn != 2) effTurn = 4 - effTurn;
+        unsigned invTurn = (effTurn == 2) ? 2 : (4 - effTurn);
+        ann_gpu_rotate_pass(cb, box.surfTex, (id<MTLTexture>)cur, invTurn, box.rps);
+    }
+}
+
+static void ann_cb_note_render_pass(id cb, id desc) {
+    if (cb == nil || desc == nil || ![desc isKindOfClass:[MTLRenderPassDescriptor class]]) return;
+    MTLRenderPassDescriptor *d = (MTLRenderPassDescriptor *)desc;
+    if (ann_is_backboardd() &&
+        (atomic_load(&ann_turned_native) > 0 || atomic_load(&ann_turned_made) > 0)) {
+        MTLRenderPassColorAttachmentDescriptor *c0 = d.colorAttachments[0];
+        id<MTLTexture> t0 = (c0 != nil) ? c0.texture : nil;
+        if (t0 != nil && (t0.width > t0.height || ([t0 respondsToSelector:sel_registerName("rotation")] && ((NSUInteger (*)(id, SEL))objc_msgSend)(t0, sel_registerName("rotation")) != 0))) {
+            NSUInteger rot = 0;
+            SEL sRot = sel_registerName("rotation");
+            if ([t0 respondsToSelector:sRot]) {
+                rot = ((NSUInteger (*)(id, SEL))objc_msgSend)(t0, sRot);
+            }
+            int fbOnly = t0.framebufferOnly ? 1 : 0;
+            uint32_t sid = 0;
+            SEL sSurf = sel_registerName("iosurface");
+            if ([t0 respondsToSelector:sSurf]) {
+                IOSurfaceRef isf = ((IOSurfaceRef (*)(id, SEL))objc_msgSend)(t0, sSurf);
+                if (isf != NULL) sid = IOSurfaceGetID(isf);
+            }
+            struct ann_rot_rp_key k = {
+                t0.width, t0.height, rot,
+                (NSUInteger)c0.loadAction, (NSUInteger)c0.storeAction,
+                fbOnly, sid
+            };
+            bool is_new = false;
+            os_unfair_lock_lock(&ann_turned_lock);
+            bool found = false;
+            for (unsigned i = 0; i < ann_rot_rp_seen_n; i++) {
+                const struct ann_rot_rp_key *e = &ann_rot_rp_seen[i];
+                if (e->w == k.w && e->h == k.h && e->rot == k.rot &&
+                    e->load == k.load && e->store == k.store &&
+                    e->fbOnly == k.fbOnly && e->sid == k.sid) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && ann_rot_rp_seen_n < 16u) {
+                ann_rot_rp_seen[ann_rot_rp_seen_n++] = k;
+                is_new = true;
+            }
+            os_unfair_lock_unlock(&ann_turned_lock);
+            if (is_new && atomic_fetch_add(&ann_rot_diag_rp, 1u) < 16u) {
+                ann_console_log("annibale-metal-compat[backboardd]: rot-diag rp0 sid=%u %lux%lu rot=%lu load=%lu store=%lu fbOnly=%d\n",
+                                k.sid, (unsigned long)k.w, (unsigned long)k.h,
+                                (unsigned long)k.rot, (unsigned long)k.load,
+                                (unsigned long)k.store, k.fbOnly);
+            }
+        }
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+        if (c == nil) continue;
+        if (c.texture != nil) ann_cb_note_turned_tex(cb, c.texture, c.loadAction == MTLLoadActionLoad);
+        if (c.resolveTexture != nil) ann_cb_note_turned_tex(cb, c.resolveTexture, NO);
+    }
+    if (d.depthAttachment != nil && d.depthAttachment.texture != nil) {
+        ann_cb_note_turned_tex(cb, d.depthAttachment.texture, NO);
+    }
+    if (d.stencilAttachment != nil && d.stencilAttachment.texture != nil) {
+        ann_cb_note_turned_tex(cb, d.stencilAttachment.texture, NO);
+    }
+}
+
 static __attribute__((ns_returns_retained)) id hook_nb_newTexSurf(id self, SEL _cmd, MTLTextureDescriptor *desc, IOSurfaceRef surf, NSUInteger plane) {
-    return orig_nb_newTexSurf(self, _cmd, ann_sanitize_tex_desc(desc), surf, plane);
+    MTLTextureDescriptor *san = ann_sanitize_tex_desc(desc);
+    if (surf != NULL && san != nil && plane == 0 && IOSurfaceGetPlaneCount(surf) <= 1 && orig_nb_newTex != NULL) {
+        NSUInteger rotation = 0;
+        SEL sRot = sel_registerName("rotation");
+        if ([san respondsToSelector:sRot]) {
+            rotation = ((NSUInteger (*)(id, SEL))objc_msgSend)(san, sRot);
+        }
+        if (ann_is_backboardd() &&
+            (atomic_load(&ann_turned_native) > 0 || atomic_load(&ann_turned_made) > 0)) {
+            uint32_t diag_sid = IOSurfaceGetID(surf);
+            if (diag_sid == 1u || diag_sid == 2u || diag_sid == 32u || rotation != 0) {
+                if (atomic_fetch_add(&ann_rot_diag_surf, 1u) < 20u) {
+                    BOOL diagFB = NO;
+                    SEL sDiagFB = sel_registerName("framebufferOnly");
+                    if ([san respondsToSelector:sDiagFB]) {
+                        diagFB = ((BOOL (*)(id, SEL))objc_msgSend)(san, sDiagFB);
+                    }
+                    ann_console_log("annibale-metal-compat[backboardd]: rot-diag newTexSurf sid=%u desc=%lux%lu surf=%zux%zu bpr=%zu fmt=%lu usage=%#lx rot=%lu fbOnly=%d\n",
+                                    diag_sid, (unsigned long)san.width, (unsigned long)san.height,
+                                    IOSurfaceGetWidth(surf), IOSurfaceGetHeight(surf),
+                                    IOSurfaceGetBytesPerRow(surf),
+                                    (unsigned long)san.pixelFormat, (unsigned long)san.usage,
+                                    (unsigned long)rotation, diagFB ? 1 : 0);
+                }
+            }
+        }
+        if (rotation >= 1 && rotation <= 4) {
+            const size_t sw = IOSurfaceGetWidth(surf);
+            const size_t sh = IOSurfaceGetHeight(surf);
+            const size_t bpr = IOSurfaceGetBytesPerRow(surf);
+            BOOL isFBOnly = NO;
+            SEL sGetFB = sel_registerName("framebufferOnly");
+            if ([san respondsToSelector:sGetFB]) {
+                isFBOnly = ((BOOL (*)(id, SEL))objc_msgSend)(san, sGetFB);
+            }
+            if (isFBOnly && (rotation == 1 || rotation == 3 || rotation == 4) && (bpr % 16 == 0)) {
+                const uint64_t nat = atomic_fetch_add(&ann_turned_native, 1) + 1;
+                id<MTLTexture> natTex = orig_nb_newTexSurf(self, _cmd, san, surf, plane);
+                id<MTLTexture> pTex = nil;
+                if (natTex != nil && ann_is_backboardd()) {
+                    MTLTextureDescriptor *pd = [san copy];
+                    pd.width = sw;
+                    pd.height = sh;
+                    pd.usage = MTLTextureUsageShaderRead;
+                    SEL sSetRot = sel_registerName("setRotation:");
+                    if ([pd respondsToSelector:sSetRot]) {
+                        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(pd, sSetRot, 0);
+                    }
+                    SEL sSetFB = sel_registerName("setFramebufferOnly:");
+                    if ([pd respondsToSelector:sSetFB]) {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(pd, sSetFB, NO);
+                    }
+                    pTex = orig_nb_newTexSurf(self, _cmd, pd, surf, plane);
+                    if (pTex != nil) {
+                        objc_setAssociatedObject(natTex, &kAnnRotPortraitViewKey, pTex, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        objc_setAssociatedObject(natTex, &kAnnRotPortraitSidKey, @(IOSurfaceGetID(surf)), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    }
+                }
+                if (nat <= 4) {
+                    ann_console_log("annibale-metal-compat[%s]: native rotated surface %u (%zux%zu rot=%lu bpr=%zu fbOnly=1) portraitView=%p (%lux%lu) (#%llu)\n",
+                                    getprogname() ?: "?", IOSurfaceGetID(surf), sw, sh,
+                                    (unsigned long)rotation, bpr,
+                                    (__bridge void *)pTex,
+                                    (unsigned long)(pTex ? pTex.width : 0),
+                                    (unsigned long)(pTex ? pTex.height : 0),
+                                    (unsigned long long)nat);
+                }
+                return natTex;
+            }
+            const bool dimsOk = (rotation != 2) ? (san.width == sh && san.height == sw)
+                                                : (san.width == sw && san.height == sh);
+            if (dimsOk && rotation <= 3) {
+                SEL sSetRot = sel_registerName("setRotation:");
+                SEL sSetFB = sel_registerName("setFramebufferOnly:");
+                id<MTLRenderPipelineState> rps = ann_rot_pipeline_for((id<MTLDevice>)self, san.pixelFormat);
+                id<MTLTexture> surfTex = nil;
+                if (rps != nil) {
+                    MTLTextureDescriptor *sd = [san copy];
+                    sd.width = sw;
+                    sd.height = sh;
+                    if ([sd respondsToSelector:sSetRot]) {
+                        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(sd, sSetRot, 0);
+                    }
+                    sd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+                    if ([sd respondsToSelector:sSetFB]) {
+                        ((void (*)(id, SEL, BOOL))objc_msgSend)(sd, sSetFB, NO);
+                    }
+                    surfTex = orig_nb_newTexSurf(self, _cmd, sd, surf, plane);
+                }
+                const BOOL useGpu = (rps != nil && surfTex != nil);
+                MTLTextureDescriptor *u = [san copy];
+                if ([u respondsToSelector:sSetRot]) {
+                    ((void (*)(id, SEL, NSUInteger))objc_msgSend)(u, sSetRot, 0);
+                }
+                if (useGpu) {
+                    u.storageMode = MTLStorageModePrivate;
+                    u.usage = san.usage | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+                } else {
+                    u.storageMode = MTLStorageModeShared;
+                }
+                if ([u respondsToSelector:sSetFB]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(u, sSetFB, NO);
+                }
+                id<MTLTexture> t = orig_nb_newTex(self, sel_registerName("newTextureWithDescriptor:"), u);
+                if (t != nil) {
+                    AnnTurnedSurfBox *box = [[AnnTurnedSurfBox alloc] init];
+                    box.surface = (IOSurfaceRef)CFRetain(surf);
+                    box.turn = (unsigned)rotation;
+                    if (useGpu) {
+                        box.surfTex = surfTex;
+                        box.rps = rps;
+                        box.needsInitLoad = YES;
+                    }
+                    objc_setAssociatedObject(t, &kAnnTurnedSurfKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    if (!useGpu) {
+                        ann_turn_copy(t, surf, (unsigned)rotation, false);
+                    }
+                    const uint64_t made = atomic_fetch_add(&ann_turned_made, 1) + 1;
+                    if (made <= 4) {
+                        ann_console_log("annibale-metal-compat[%s]: turned surface %u (%zux%zu rot=%lu%s) -> %lux%lu [%s] (#%llu)\n",
+                                        getprogname() ?: "?", IOSurfaceGetID(surf), sw, sh,
+                                        (unsigned long)rotation, ann_turn_flip() ? " flipped" : "",
+                                        (unsigned long)t.width, (unsigned long)t.height,
+                                        useGpu ? "gpu-rot" : "cpu-fallback",
+                                        (unsigned long long)made);
+                    }
+                    return t;
+                }
+            }
+        }
+    }
+    return orig_nb_newTexSurf(self, _cmd, san, surf, plane);
 }
+
+static id ann_resolve_rot_sample_tex(id tex, const char *site, NSUInteger idx) {
+    if (tex == nil || !ann_is_backboardd()) return tex;
+    id cur = tex;
+    id<MTLTexture> pTex = nil;
+    uint32_t psid = 0;
+    for (int hop = 0; hop < 4 && cur != nil; hop++) {
+        pTex = objc_getAssociatedObject(cur, &kAnnRotPortraitViewKey);
+        if (pTex != nil) {
+            NSNumber *sidNum = objc_getAssociatedObject(cur, &kAnnRotPortraitSidKey);
+            if (sidNum != nil) psid = [sidNum unsignedIntValue];
+            break;
+        }
+        SEL sPar = sel_registerName("parent");
+        SEL sParTex = sel_registerName("parentTexture");
+        id next = nil;
+        if ([cur respondsToSelector:sPar]) {
+            next = ((id (*)(id, SEL))objc_msgSend)(cur, sPar);
+        }
+        if (next == nil && [cur respondsToSelector:sParTex]) {
+            next = ((id (*)(id, SEL))objc_msgSend)(cur, sParTex);
+        }
+        if (next == cur) break;
+        cur = next;
+    }
+    if (pTex != nil) {
+        id<MTLTexture> outTex = pTex;
+        if ([tex respondsToSelector:@selector(pixelFormat)]) {
+            MTLPixelFormat wantFmt = [(id<MTLTexture>)tex pixelFormat];
+            if (wantFmt != pTex.pixelFormat) {
+                NSNumber *fkey = @((NSUInteger)wantFmt);
+                os_unfair_lock_lock(&ann_turned_lock);
+                NSMutableDictionary *fmap = objc_getAssociatedObject(pTex, &kAnnRotPortraitFmtMapKey);
+                if (fmap == nil) {
+                    fmap = [NSMutableDictionary dictionary];
+                    objc_setAssociatedObject(pTex, &kAnnRotPortraitFmtMapKey, fmap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                id cached = fmap[fkey];
+                os_unfair_lock_unlock(&ann_turned_lock);
+                if (cached != nil) {
+                    outTex = (cached == [NSNull null]) ? pTex : cached;
+                } else {
+                    id<MTLTexture> vw = [pTex newTextureViewWithPixelFormat:wantFmt];
+                    os_unfair_lock_lock(&ann_turned_lock);
+                    fmap[fkey] = vw ?: (id)[NSNull null];
+                    os_unfair_lock_unlock(&ann_turned_lock);
+                    if (vw != nil) outTex = vw;
+                }
+            }
+        }
+        if (atomic_fetch_add(&ann_rot_sub_log, 1u) < 24u) {
+            ann_console_log("annibale-metal-compat[backboardd]: rot-sample-sub %s idx=%lu %lux%lu -> portrait %lux%lu sid=%u\n",
+                            site, (unsigned long)idx,
+                            (unsigned long)[(id<MTLTexture>)tex width],
+                            (unsigned long)[(id<MTLTexture>)tex height],
+                            (unsigned long)outTex.width, (unsigned long)outTex.height, psid);
+        }
+        return outTex;
+    }
+    if (atomic_load(&ann_turned_native) > 0) {
+        NSUInteger w = [(id<MTLTexture>)tex width];
+        NSUInteger h = [(id<MTLTexture>)tex height];
+        if (w >= 600 || h >= 600) {
+            NSUInteger fmt = (NSUInteger)[(id<MTLTexture>)tex pixelFormat];
+            NSUInteger rot = 0;
+            SEL sRot = sel_registerName("rotation");
+            if ([tex respondsToSelector:sRot]) {
+                rot = ((NSUInteger (*)(id, SEL))objc_msgSend)(tex, sRot);
+            }
+            uint32_t sid = 0;
+            SEL sSurf = sel_registerName("iosurface");
+            if ([tex respondsToSelector:sSurf]) {
+                IOSurfaceRef isf = ((IOSurfaceRef (*)(id, SEL))objc_msgSend)(tex, sSurf);
+                if (isf != NULL) sid = IOSurfaceGetID(isf);
+            }
+            struct ann_rot_frag_key k = { w, h, fmt, rot, sid };
+            bool is_new = false;
+            os_unfair_lock_lock(&ann_turned_lock);
+            bool found = false;
+            for (unsigned i = 0; i < ann_rot_frag_seen_n; i++) {
+                const struct ann_rot_frag_key *e = &ann_rot_frag_seen[i];
+                if (e->w == k.w && e->h == k.h && e->fmt == k.fmt && e->rot == k.rot && e->sid == k.sid) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && ann_rot_frag_seen_n < 24u) {
+                ann_rot_frag_seen[ann_rot_frag_seen_n++] = k;
+                is_new = true;
+            }
+            os_unfair_lock_unlock(&ann_turned_lock);
+            if (is_new && atomic_fetch_add(&ann_rot_frag_log, 1u) < 24u) {
+                ann_console_log("annibale-metal-compat[backboardd]: rot-frag-bind %s idx=%lu sid=%u %lux%lu fmt=%lu rot=%lu\n",
+                                site, (unsigned long)idx, k.sid,
+                                (unsigned long)k.w, (unsigned long)k.h,
+                                (unsigned long)k.fmt, (unsigned long)k.rot);
+            }
+        }
+    }
+    return tex;
+}
+
+typedef void (*ann_enc_set_tex_fn)(id, SEL, id, NSUInteger);
+typedef void (*ann_enc_set_texs_fn)(id, SEL, const id __unsafe_unretained *, NSRange);
+typedef void (*ann_enc_set_tex_samp_fn)(id, SEL, id, NSUInteger, id, NSUInteger);
+
+static ann_enc_set_tex_fn orig_nbe_setFragTex = NULL;
+static ann_enc_set_texs_fn orig_nbe_setFragTexs = NULL;
+static ann_enc_set_tex_samp_fn orig_nbe_setFragTexSamp = NULL;
+static ann_enc_set_tex_fn orig_nbe_setVertTex = NULL;
+
+static ann_enc_set_tex_fn orig_nbd_setFragTex = NULL;
+static ann_enc_set_texs_fn orig_nbd_setFragTexs = NULL;
+static ann_enc_set_tex_samp_fn orig_nbd_setFragTexSamp = NULL;
+static ann_enc_set_tex_fn orig_nbd_setVertTex = NULL;
+
+static ann_enc_set_tex_fn orig_nbc_setTex = NULL;
+static ann_enc_set_texs_fn orig_nbc_setTexs = NULL;
+
+static void ann_call_set_texs_sub(id self, SEL _cmd, const id __unsafe_unretained *texs, NSRange range,
+                                  ann_enc_set_texs_fn orig, const char *site) {
+    if (orig == NULL) return;
+    if (texs == NULL || range.length == 0 || !ann_is_backboardd()) {
+        orig(self, _cmd, texs, range);
+        return;
+    }
+    NSUInteger done = 0;
+    while (done < range.length) {
+        NSUInteger chunk = range.length - done;
+        if (chunk > 32u) chunk = 32u;
+        id __unsafe_unretained tmp[32];
+        for (NSUInteger i = 0; i < chunk; i++) {
+            tmp[i] = ann_resolve_rot_sample_tex(texs[done + i], site, range.location + done + i);
+        }
+        orig(self, _cmd, tmp, NSMakeRange(range.location + done, chunk));
+        done += chunk;
+    }
+}
+
+static void hook_nbe_setFragTex(id self, SEL _cmd, id t, NSUInteger idx) {
+    if (orig_nbe_setFragTex) orig_nbe_setFragTex(self, _cmd, ann_resolve_rot_sample_tex(t, "frag", idx), idx);
+}
+static void hook_nbe_setFragTexs(id self, SEL _cmd, const id __unsafe_unretained *ts, NSRange r) {
+    ann_call_set_texs_sub(self, _cmd, ts, r, orig_nbe_setFragTexs, "frag");
+}
+static void hook_nbe_setFragTexSamp(id self, SEL _cmd, id t, NSUInteger ti, id s, NSUInteger si) {
+    if (orig_nbe_setFragTexSamp) orig_nbe_setFragTexSamp(self, _cmd, ann_resolve_rot_sample_tex(t, "fragS", ti), ti, s, si);
+}
+static void hook_nbe_setVertTex(id self, SEL _cmd, id t, NSUInteger idx) {
+    if (orig_nbe_setVertTex) orig_nbe_setVertTex(self, _cmd, ann_resolve_rot_sample_tex(t, "vert", idx), idx);
+}
+
+static void hook_nbd_setFragTex(id self, SEL _cmd, id t, NSUInteger idx) {
+    if (orig_nbd_setFragTex) orig_nbd_setFragTex(self, _cmd, ann_resolve_rot_sample_tex(t, "dfrag", idx), idx);
+}
+static void hook_nbd_setFragTexs(id self, SEL _cmd, const id __unsafe_unretained *ts, NSRange r) {
+    ann_call_set_texs_sub(self, _cmd, ts, r, orig_nbd_setFragTexs, "dfrag");
+}
+static void hook_nbd_setFragTexSamp(id self, SEL _cmd, id t, NSUInteger ti, id s, NSUInteger si) {
+    if (orig_nbd_setFragTexSamp) orig_nbd_setFragTexSamp(self, _cmd, ann_resolve_rot_sample_tex(t, "dfragS", ti), ti, s, si);
+}
+static void hook_nbd_setVertTex(id self, SEL _cmd, id t, NSUInteger idx) {
+    if (orig_nbd_setVertTex) orig_nbd_setVertTex(self, _cmd, ann_resolve_rot_sample_tex(t, "dvert", idx), idx);
+}
+
+static void hook_nbc_setTex(id self, SEL _cmd, id t, NSUInteger idx) {
+    if (orig_nbc_setTex) orig_nbc_setTex(self, _cmd, ann_resolve_rot_sample_tex(t, "comp", idx), idx);
+}
+static void hook_nbc_setTexs(id self, SEL _cmd, const id __unsafe_unretained *ts, NSRange r) {
+    ann_call_set_texs_sub(self, _cmd, ts, r, orig_nbc_setTexs, "comp");
+}
+
+static IMP ann_own_method_imp(Class cls, SEL sel, Method *outMethod) {
+    if (outMethod) *outMethod = NULL;
+    if (cls == Nil) return NULL;
+    unsigned int mc = 0;
+    Method *ms = class_copyMethodList(cls, &mc);
+    IMP imp = NULL;
+    if (ms != NULL) {
+        for (unsigned int i = 0; i < mc; i++) {
+            if (method_getName(ms[i]) == sel) {
+                if (outMethod) *outMethod = ms[i];
+                imp = method_getImplementation(ms[i]);
+                break;
+            }
+        }
+        free(ms);
+    }
+    return imp;
+}
+
 static MTLSizeAndAlign hook_nb_heapTexSize(id self, SEL _cmd, MTLTextureDescriptor *desc) {
     return orig_nb_heapTexSize(self, _cmd, ann_sanitize_tex_desc(desc));
 }
@@ -1203,13 +1937,11 @@ static bool ann_cb_take_on_commit(id cb) {
     return do_enq;
 }
 
-typedef id (*ann_cb_enc_desc_fn)(id, SEL, id);
 typedef id (*ann_cb_enc_noarg_fn)(id, SEL);
 typedef id (*ann_cb_enc_uint_fn)(id, SEL, NSUInteger);
 typedef void (*ann_cb_void_fn)(id, SEL);
 typedef MTLCommandBufferStatus (*ann_cb_status_fn)(id, SEL);
 
-static ann_cb_enc_desc_fn orig_nb_renderEnc = NULL;
 static ann_cb_enc_noarg_fn orig_nb_blitEnc = NULL;
 static ann_cb_enc_desc_fn orig_nb_blitEncDesc = NULL;
 static ann_cb_enc_noarg_fn orig_nb_computeEnc = NULL;
@@ -1219,11 +1951,14 @@ static ann_cb_enc_desc_fn orig_nb_parallelEnc = NULL;
 static ann_cb_void_fn orig_nb_enqueue = NULL;
 static ann_cb_status_fn orig_nb_status = NULL;
 static ann_cb_void_fn orig_nb_commit = NULL;
+static ann_cb_void_fn orig_nb_finish = NULL;
+static ann_cb_void_fn orig_nb_fireEarly = NULL;
 static ann_cb_void_fn orig_nb_endEncoding = NULL;
 static ann_cb_void_fn orig_nb_def_endEncoding = NULL;
 static ann_cb_void_fn orig_nb_par_endEncoding = NULL;
 
 static id hook_nb_renderEnc(id self, SEL _cmd, id desc) {
+    ann_cb_note_render_pass(self, desc);
     id enc = orig_nb_renderEnc(self, _cmd, desc);
     ann_track_encoder_open(self, enc);
     return enc;
@@ -1254,6 +1989,7 @@ static id hook_nb_computeEncDesc(id self, SEL _cmd, id desc) {
     return enc;
 }
 static id hook_nb_parallelEnc(id self, SEL _cmd, id desc) {
+    ann_cb_note_render_pass(self, desc);
     id enc = orig_nb_parallelEnc(self, _cmd, desc);
     ann_track_encoder_open(self, enc);
     return enc;
@@ -1276,7 +2012,66 @@ static void hook_nb_commit(id self, SEL _cmd) {
     if (do_enq && orig_nb_enqueue) {
         orig_nb_enqueue(self, sel_registerName("enqueue"));
     }
+    NSMutableSet *gpuSet = nil;
+    os_unfair_lock_lock(&ann_turned_lock);
+    gpuSet = objc_getAssociatedObject(self, &kAnnTurnedSetKey);
+    if (gpuSet != nil) {
+        objc_setAssociatedObject(self, &kAnnTurnedSetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    os_unfair_lock_unlock(&ann_turned_lock);
+    if (gpuSet != nil && gpuSet.count > 0) {
+        const int flip = ann_turn_flip();
+        for (id t in gpuSet) {
+            AnnTurnedSurfBox *box = objc_getAssociatedObject(t, &kAnnTurnedSurfKey);
+            if (box != nil && box.surfTex != nil && box.rps != nil) {
+                unsigned effTurn = box.turn;
+                if (flip && effTurn != 2) effTurn = 4 - effTurn;
+                ann_gpu_rotate_pass(self, (id<MTLTexture>)t, box.surfTex, effTurn, box.rps);
+                const uint64_t n = atomic_fetch_add(&ann_turned_gpu_out, 1) + 1;
+                if (n % 600 == 0) {
+                    ann_console_log("annibale-metal-compat[%s]: gpu-rot out %llu frames (%lux%lu)\n",
+                                    getprogname() ?: "?", (unsigned long long)n,
+                                    (unsigned long)((id<MTLTexture>)t).width,
+                                    (unsigned long)((id<MTLTexture>)t).height);
+                }
+            }
+        }
+    }
     if (orig_nb_commit) orig_nb_commit(self, _cmd);
+}
+static void hook_nb_fireEarly(id self, SEL _cmd) {
+    bool hasCpuTurned = false;
+    os_unfair_lock_lock(&ann_turned_lock);
+    NSMutableSet *set = objc_getAssociatedObject(self, &kAnnTurnedCpuSetKey);
+    hasCpuTurned = (set != nil && set.count > 0);
+    os_unfair_lock_unlock(&ann_turned_lock);
+    if (hasCpuTurned) return;
+    if (orig_nb_fireEarly) orig_nb_fireEarly(self, _cmd);
+}
+static void hook_nb_finish(id self, SEL _cmd) {
+    NSMutableSet *set = nil;
+    os_unfair_lock_lock(&ann_turned_lock);
+    set = objc_getAssociatedObject(self, &kAnnTurnedCpuSetKey);
+    if (set != nil) {
+        objc_setAssociatedObject(self, &kAnnTurnedCpuSetKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    os_unfair_lock_unlock(&ann_turned_lock);
+    if (set != nil && set.count > 0) {
+        BOOL failed = NO;
+        SEL sFail = sel_registerName("failedLocally");
+        if ([self respondsToSelector:sFail]) {
+            failed = ((BOOL (*)(id, SEL))objc_msgSend)(self, sFail);
+        }
+        if (!failed) {
+            for (id t in set) {
+                AnnTurnedSurfBox *box = objc_getAssociatedObject(t, &kAnnTurnedSurfKey);
+                if (box != nil && box.surface != NULL) {
+                    ann_turn_copy((id<MTLTexture>)t, box.surface, box.turn, true);
+                }
+            }
+        }
+    }
+    if (orig_nb_finish) orig_nb_finish(self, _cmd);
 }
 static void ann_finish_end_encoding(id self, SEL _cmd, ann_cb_void_fn orig_fn) {
     if (orig_fn) orig_fn(self, _cmd);
@@ -1361,6 +2156,9 @@ static int ann_hook_device_class_locked(Class devCls, const char **hooked_name) 
 static void ann_try_install_late_hooks(void) {
     int xb_newly_installed = 0;
     int nb_lib_newly_installed = 0;
+    int cb_turned_mask = 0;
+    int rot_enc_mask = 0;
+    int rot_enc_newly = 0;
     const char *nb_hooked_name = NULL;
     os_unfair_lock_lock(&ann_late_lock);
     if (!ann_nb_lib_hooked) {
@@ -1528,8 +2326,16 @@ static void ann_try_install_late_hooks(void) {
             if ((m = class_getInstanceMethod(cbCls, sel_registerName("commit"))) && method_getImplementation(m) != (IMP)hook_nb_commit) {
                 orig_nb_commit = (ann_cb_void_fn)method_setImplementation(m, (IMP)hook_nb_commit); ccnt++;
             }
+            int turned_mask = 0;
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("finish"))) && method_getImplementation(m) != (IMP)hook_nb_finish) {
+                orig_nb_finish = (ann_cb_void_fn)method_setImplementation(m, (IMP)hook_nb_finish); ccnt++; turned_mask |= 1;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("fireEarly"))) && method_getImplementation(m) != (IMP)hook_nb_fireEarly) {
+                orig_nb_fireEarly = (ann_cb_void_fn)method_setImplementation(m, (IMP)hook_nb_fireEarly); ccnt++; turned_mask |= 2;
+            }
             if (ccnt > 0) {
                 ann_nb_cb_hooked = 1;
+                cb_turned_mask = turned_mask;
             }
         }
     }
@@ -1560,6 +2366,51 @@ static void ann_try_install_late_hooks(void) {
             }
             if (mBase) {
                 ann_nb_enc_hooked = 1;
+            }
+        }
+    }
+    if (ann_is_backboardd() && !ann_rot_enc_hooked) {
+        Class nbeCls = objc_getClass("NBEncoder");
+        Class nbdCls = objc_getClass("NBDeferredRenderEncoder");
+        Class nbcCls = objc_getClass("NBComputeEncoder");
+        if (nbeCls != Nil || nbdCls != Nil || nbcCls != Nil) {
+            SEL sFT = sel_registerName("setFragmentTexture:atIndex:");
+            SEL sFTs = sel_registerName("setFragmentTextures:withRange:");
+            SEL sFTS = sel_registerName("setFragmentTexture:atTextureIndex:samplerState:atSamplerIndex:");
+            SEL sVT = sel_registerName("setVertexTexture:atIndex:");
+            SEL sCT = sel_registerName("setTexture:atIndex:");
+            SEL sCTs = sel_registerName("setTextures:withRange:");
+            Method m = NULL;
+            IMP imp = NULL;
+            if (nbeCls != Nil) {
+                imp = ann_own_method_imp(nbeCls, sFT, &m);
+                if (m && imp != (IMP)hook_nbe_setFragTex) { orig_nbe_setFragTex = (ann_enc_set_tex_fn)method_setImplementation(m, (IMP)hook_nbe_setFragTex); rot_enc_mask |= 0x01; }
+                imp = ann_own_method_imp(nbeCls, sFTs, &m);
+                if (m && imp != (IMP)hook_nbe_setFragTexs) { orig_nbe_setFragTexs = (ann_enc_set_texs_fn)method_setImplementation(m, (IMP)hook_nbe_setFragTexs); rot_enc_mask |= 0x02; }
+                imp = ann_own_method_imp(nbeCls, sFTS, &m);
+                if (m && imp != (IMP)hook_nbe_setFragTexSamp) { orig_nbe_setFragTexSamp = (ann_enc_set_tex_samp_fn)method_setImplementation(m, (IMP)hook_nbe_setFragTexSamp); rot_enc_mask |= 0x04; }
+                imp = ann_own_method_imp(nbeCls, sVT, &m);
+                if (m && imp != (IMP)hook_nbe_setVertTex) { orig_nbe_setVertTex = (ann_enc_set_tex_fn)method_setImplementation(m, (IMP)hook_nbe_setVertTex); rot_enc_mask |= 0x08; }
+            }
+            if (nbdCls != Nil) {
+                imp = ann_own_method_imp(nbdCls, sFT, &m);
+                if (m && imp != (IMP)hook_nbd_setFragTex) { orig_nbd_setFragTex = (ann_enc_set_tex_fn)method_setImplementation(m, (IMP)hook_nbd_setFragTex); rot_enc_mask |= 0x10; }
+                imp = ann_own_method_imp(nbdCls, sFTs, &m);
+                if (m && imp != (IMP)hook_nbd_setFragTexs) { orig_nbd_setFragTexs = (ann_enc_set_texs_fn)method_setImplementation(m, (IMP)hook_nbd_setFragTexs); rot_enc_mask |= 0x20; }
+                imp = ann_own_method_imp(nbdCls, sFTS, &m);
+                if (m && imp != (IMP)hook_nbd_setFragTexSamp) { orig_nbd_setFragTexSamp = (ann_enc_set_tex_samp_fn)method_setImplementation(m, (IMP)hook_nbd_setFragTexSamp); rot_enc_mask |= 0x40; }
+                imp = ann_own_method_imp(nbdCls, sVT, &m);
+                if (m && imp != (IMP)hook_nbd_setVertTex) { orig_nbd_setVertTex = (ann_enc_set_tex_fn)method_setImplementation(m, (IMP)hook_nbd_setVertTex); rot_enc_mask |= 0x80; }
+            }
+            if (nbcCls != Nil) {
+                imp = ann_own_method_imp(nbcCls, sCT, &m);
+                if (m && imp != (IMP)hook_nbc_setTex) { orig_nbc_setTex = (ann_enc_set_tex_fn)method_setImplementation(m, (IMP)hook_nbc_setTex); rot_enc_mask |= 0x100; }
+                imp = ann_own_method_imp(nbcCls, sCTs, &m);
+                if (m && imp != (IMP)hook_nbc_setTexs) { orig_nbc_setTexs = (ann_enc_set_texs_fn)method_setImplementation(m, (IMP)hook_nbc_setTexs); rot_enc_mask |= 0x200; }
+            }
+            if (rot_enc_mask != 0) {
+                ann_rot_enc_hooked = 1;
+                rot_enc_newly = 1;
             }
         }
     }
@@ -1735,6 +2586,16 @@ static void ann_try_install_late_hooks(void) {
                             prog, nb_hooked_name ?: "device", nb_lib_newly_installed);
         }
     }
+    if (rot_enc_newly) {
+        ann_console_log("annibale-metal-compat[backboardd]: rot-enc hooks installed mask=0x%x\n", rot_enc_mask);
+    }
+    if (cb_turned_mask != 0) {
+        const char *prog = getprogname();
+        if (prog && (strcmp(prog, "backboardd") == 0 || strcmp(prog, "SpringBoard") == 0)) {
+            ann_console_log("annibale-metal-compat[%s]: turned-surface NBCommandBuffer hooks mask=0x%x\n",
+                            prog, cb_turned_mask);
+        }
+    }
     if (xb_newly_installed > 0) {
         const char *prog = getprogname();
         if (prog && (strcmp(prog, "SpringBoard") == 0 || strcmp(prog, "splashboardd") == 0)) {
@@ -1746,7 +2607,7 @@ static void ann_try_install_late_hooks(void) {
 
 static void ann_on_dyld_image_add(const struct mach_header *mh, intptr_t vmaddr_slide) {
     (void)mh; (void)vmaddr_slide;
-    if (!ann_nb_lib_hooked || !ann_nb_tex_hooked || !ann_nbheap_hooked || !ann_nbbuf_hooked || !ann_nbtex_view_hooked || !ann_blit_hooked || !ann_nb_cb_hooked || !ann_nb_enc_hooked || !ann_pui_hooked || !ann_xb_hooked || (ann_is_prox_ui() && !ann_hp_avp_hooked) || (ann_is_sb() && !ann_sb_grabber_hooked)) {
+    if (!ann_nb_lib_hooked || !ann_nb_tex_hooked || !ann_nbheap_hooked || !ann_nbbuf_hooked || !ann_nbtex_view_hooked || !ann_blit_hooked || !ann_nb_cb_hooked || !ann_nb_enc_hooked || !ann_pui_hooked || !ann_xb_hooked || (ann_is_prox_ui() && !ann_hp_avp_hooked) || (ann_is_sb() && !ann_sb_grabber_hooked) || (ann_is_backboardd() && !ann_rot_enc_hooked)) {
         ann_try_install_late_hooks();
     }
 }
@@ -1772,7 +2633,7 @@ static void ann_objc_registerClassPair(Class cls) {
                   strcmp(cname, "NBCommandBuffer") == 0 ||
                   strcmp(cname, "NBEncoder") == 0 ||
                   strcmp(cname, "NBDeferredRenderEncoder") == 0 ||
-                  strcmp(cname, "NBParallelRenderEncoder") == 0)) {
+                  strcmp(cname, "NBParallelRenderEncoder") == 0 || strcmp(cname, "NBComputeEncoder") == 0)) {
         ann_try_install_late_hooks();
     }
 }
@@ -1805,6 +2666,14 @@ ANN_DYLD_INTERPOSE(ann_MTLCreateSystemDefaultDevice, MTLCreateSystemDefaultDevic
 __attribute__((constructor))
 static void ann_metal_compat_init(void) {
     ann_apply_caenv_bootargs();
+    const char *init_prog = getprogname();
+    if (init_prog && strcmp(init_prog, "backboardd") == 0) {
+        setenv("CA_DISPLAY_EDR_HEADROOM", "1", 0);
+        setenv("CA_FRAMEBUFFER_EDR_HEADROOM", "1", 0);
+        setenv("CA_FP16_MIN_HEADROOM", "1e30", 0);
+        setenv("CA_ALLOW_EDR_MIRRORING", "0", 0);
+        setenv("CA_USE_IOMFB_EDRFACTOR", "0", 0);
+    }
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "1G", 0);
     if (objc_getClass("_MTLResource") == Nil) {
         dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY | RTLD_GLOBAL);

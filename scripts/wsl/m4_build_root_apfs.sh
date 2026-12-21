@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-H=/mnt/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff
+H=<WORKSPACE_DIR>
 REL=/root/k90-port/release-v026/hackios-k90-v0.2.6
 IPSW=/root/k90-port/ipsw-v57
 FW="$H/phone/fw-pkr110"

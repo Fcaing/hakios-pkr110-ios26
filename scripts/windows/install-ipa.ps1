@@ -37,7 +37,7 @@ function Resolve-Fastboot {
     $scriptDir = $PSScriptRoot
     $candidates = @(
         (Join-Path (Split-Path -Parent $scriptDir) "env\windows\platform-tools\fastboot.exe"),
-        "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\hakios-pkr110-handoff\env\windows\platform-tools\fastboot.exe",
+        "<WORKSPACE_DIR>\env\windows\platform-tools\fastboot.exe",
         (Join-Path $scriptDir "platform-tools\fastboot.exe")
     )
     foreach ($c in $candidates) {

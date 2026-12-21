@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 一轮完整的 fastboot boot 尝试：进 bootloader -> 等设备 -> boot 指定镜像
 set -o pipefail
-PT=/c/Users/Administrator/Documents/deepseek-harness/default-workspace/hakios-pkr110-handoff/env/windows/platform-tools
+PT=/c/Users/Administrator/Documents/<WORKSPACE>/default-workspace/hakios-pkr110-handoff/env/windows/platform-tools
 IMG="${1:?usage: boot-once.sh IMAGE}"
 ADB=$PT/adb.exe
 FB=$PT/fastboot.exe

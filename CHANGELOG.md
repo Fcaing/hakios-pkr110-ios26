@@ -1,0 +1,42 @@
+# Changelog
+
+## Stage 58i (Final Release — Cellular DMS/QRTR Reliability Fix)
+- **`bsd/dev/annibale/annibale_qrtr.c`**:
+  - Raised `qrtr_servers` table from 128 to 256 entries and added table-full diagnostic logging.
+  - Added `annibale_qrtr_query_node()` sending `QRTR_NEW_LOOKUP` to peer control ports.
+- **`bsd/dev/annibale/annibale_modem.c`**:
+  - Raised `MPSS_RX_PEND_MAX` from 64 to 256 to absorb MPSS boot-time `QRTR_NEW_SERVER` bursts.
+  - Fixed silent `kalloc_data(pkt_len, Z_NOWAIT)` drops in `mpss_glink_drain_locked()` with `Z_WAITOK` fallback plus explicit logging on allocation failures, `reasm_drop`, and `tail=head` resyncs (`OPEN`/`INTENT`/`TX_DATA`).
+  - Added bounded periodic `QRTR_NEW_LOOKUP` re-queries for any missing core QMI service (including `DMS 0x02`) after GLINK comes up.
+
+## Stage 58e–58h (Display, GPU Memory Pool & Telemetry Tuning)
+- **`AnnibaleGPUSubmit.inc` / `AnnibaleGPUMemory.inc` / `AnnibaleGPU.cpp`**:
+  - Dynamic command-buffer arrays for large submits (256-IB chunking, eliminating Control Center GPU resprings).
+  - Expanded kept GPU buffer pool to 640 MiB / 60 s and added background pre-allocator (`gSpares`, 192 MiB cap, `gpu_spare=1`).
+- **`MiniIOMobileFramebuffer.cpp` / `MiniFramebufferFlip.inc` / `MiniFramebufferUserClient.inc`**:
+  - Published `/product` `large-format-phone=1` and `display-corner-radius=55` alongside `artwork-device-subtype=2796`.
+  - Added TE-based VSync phase-lock slewing and raised `zc reaper` thread priority to 92.
+- **`adreno8_hfi.c` / `adreno8_context.c` / `annibale_cpufreq.c`**:
+  - Adjusted GPU DVFS tick (`16 ms`), down-hysteresis (`2.5 s`), and max batch tracking.
+  - Capped Prime ceiling at ~3.51 GHz (`CEILING_MHZ_D1=3514`) and tuned battery/junction thermal hysteresis.
+- **Userland config**:
+  - Added `MinEDRScalingFactorLimit = 1.0` (`userland/etc/preferences/com.apple.libEDR.plist`) to eliminate EDR brightness jumps.
+  - Restored `m2v-dyn-fb=1`, `tu-autotune=4` (`prefer_gmem`), `fb_beat=0`, `fb_queue=1`, dropping `CA_DISABLE_FILTER_MERGING` / `CA_DISABLE_INLINE_SDFS` (**98.6% GMEM**, `mean=2.30 ms`, `max=15 ms`, 0 DeviceLost).
+  - Documented unfixed `metal_compat.m` landscape CC backdrop 90° transpose, transition stutter, and `czrxd` jitter in `Documentation/known-issues.md`.
+
+## Stage 57
+- Native `1290×2796` @ 120 Hz 3-slot compact zero-copy DPU `QSEED3LITE` scanout (`zc_slots=3`).
+- Portrait front-camera cutout split & landscape left/right split for Notification Center vs Control Center.
+- Persistent Home Indicator in third-party apps.
+
+## Stage 56
+- QCC2072 SE14 UART Bluetooth at `3.2 Mbaud` (`ovr=0`, `rx_lost=0`, A2DP audio verified).
+- Full AirPods lid-open popup chain: BLE `SFProximityEstimator` fallback, `mobileassetd` assets, dual-layer HEVC-with-Alpha rejection in `iris_vt_decoder`, native `AVPlayerLayer` bridge with 3D rotation animation & battery readout, relaxed RSSI thresholds.
+
+## Stage 45–55
+- QCC2072 Wi-Fi 7 (`ath12k` `.peach`): fixed `sink:etb_np` killing `WCSS_DBG` (`cause=101` RDDM) by defaulting to `sink:etb_lp`.
+- Stable 2.4 GHz & 5 GHz across `20/40/80/160 MHz` (`11ax-he160`, `1.20 Gbps` link, TX peak `824.4 Mbps`).
+
+## Run 30–38
+- 12 GB LPDDR5X full bringup, UFS 4.0 native writes + auto-hibern8, Dual-CDC USB `hotd`.
+- ADSP 120 s watchdog fix, WCD9395 SoundWire mic, IMX471 front camera (`frontcamrot=270`), Iris VPU HW decode/encode, GNSS/GPS (`redwood_gnssd`), BQ28Z610 charging telemetry, FairPlay/Anisette & `install-ipa.ps1`.

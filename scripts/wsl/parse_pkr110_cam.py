@@ -105,7 +105,7 @@ def parse_v56(data):
 
 
 if __name__ == '__main__':
-    base = Path('/mnt/c/Users/Administrator/.gemini/antigravity/brain/885926d2-9498-4f53-8206-30a2251bf423/scratch/pkr110-android-dump/camera')
+    base = Path('<USER_HOME>')
     for fn in ('com.qti.sensormodule.hummerFront.bin', 'com.qti.sensormodule.hummerMain.bin'):
         rep = parse_v56((base / fn).read_bytes())
         print(f"=== {fn} ({rep['sensorName']}) sha256={rep['source_sha256'][:16]} ===")

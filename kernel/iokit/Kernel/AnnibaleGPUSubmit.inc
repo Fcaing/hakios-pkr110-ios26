@@ -116,8 +116,9 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 {
 	struct msm_gem_submit_bo * bos = NULL;
 	struct msm_gem_submit_cmd * cmds = NULL;
-	uint64_t addresses[GPU_SUBMIT_CMDS];
-	uint32_t words[GPU_SUBMIT_CMDS], count = 0;
+	uint64_t * addresses = NULL;
+	uint32_t * words = NULL;
+	uint32_t count = 0;
 	uint64_t entered = mach_absolute_time(), began, nanos, again, roomed, acq;
 	/*
 	 * Segment boundaries inside the lock, for "tl: is" when the whole span is slow: after the
@@ -144,7 +145,9 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 	}
 	bos = IONew(struct msm_gem_submit_bo, request->nr_bos);
 	cmds = IONew(struct msm_gem_submit_cmd, request->nr_cmds);
-	if (bos == NULL || cmds == NULL) {
+	addresses = IONew(uint64_t, request->nr_cmds);
+	words = IONew(uint32_t, request->nr_cmds);
+	if (bos == NULL || cmds == NULL || addresses == NULL || words == NULL) {
 		ret = kIOReturnNoMemory;
 		goto out;
 	}
@@ -379,14 +382,15 @@ AnnibaleGPUUserClient::submit(struct msm_gem_submit * request, struct gpu_io_sta
 		IOLog("AnnibaleGPU: buffers: %u made in %llu us each (%llu getting the memory, %llu waiting for the GPU lock; %u under "
 		    "64 KB, %u under 1 MB, %u under 8 MB, %u larger), %u kept ones given again (%llu MB kept), hits by size %u/%u/%u/%u, "
 		    "%u in the pool; misses %u for size, %u for flags; evicted %u entry-cap, %u byte-cap, %u expired; "
-		    "pool by size %u/%u/%u/%u\n",
+		    "pool by size %u/%u/%u/%u; spares %u hit / %u made (%llu MB)\n",
 		    gGPUStat.made, gGPUStat.made ? making / NSEC_PER_USEC / gGPUStat.made : 0,
 		    gGPUStat.made ? allocating / NSEC_PER_USEC / gGPUStat.made : 0,
 		    gGPUStat.made ? locking / NSEC_PER_USEC / gGPUStat.made : 0, gGPUStat.made_by_size[0], gGPUStat.made_by_size[1],
 		    gGPUStat.made_by_size[2], gGPUStat.made_by_size[3], gGPUStat.given_again, fKeptBytes >> 20,
 		    gGPUStat.hit_by_size[0], gGPUStat.hit_by_size[1], gGPUStat.hit_by_size[2], gGPUStat.hit_by_size[3], kept_count,
 		    gGPUStat.miss_size, gGPUStat.miss_flags, gGPUStat.evict_entrycap, gGPUStat.evict_bytecap, gGPUStat.expire_drop,
-		    kept_by_size[0], kept_by_size[1], kept_by_size[2], kept_by_size[3]);
+		    kept_by_size[0], kept_by_size[1], kept_by_size[2], kept_by_size[3],
+		    gGPUStat.spare_hit, gGPUStat.spare_made, gSpareBytes >> 20);
 		/* Three messages, one record each: what a window's submissions cost here, what the GPU did
 		 * with them, and what they named. */
 		IOLog("AnnibaleGPU: %u submissions in %llu ms: %llu us each in the kernel, %llu of them waiting for room in the queue; "
@@ -480,6 +484,12 @@ out:
 	}
 	if (cmds != NULL) {
 		IODelete(cmds, struct msm_gem_submit_cmd, request->nr_cmds);
+	}
+	if (addresses != NULL) {
+		IODelete(addresses, uint64_t, request->nr_cmds);
+	}
+	if (words != NULL) {
+		IODelete(words, uint32_t, request->nr_cmds);
 	}
 	return ret;
 }

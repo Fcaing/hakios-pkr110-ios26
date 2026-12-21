@@ -6,7 +6,7 @@
 
 ## 一、冰点还原解冻与重启操作步骤（必读！）
 
-> ⚠️ **极重要警告**：如果你的冰点还原冻结了 **C 盘**（桌面 `C:\Users\Administrator\Desktop` 就在 C 盘！），**直接点“解冻并重启”会把桌面上的这个 zip 也一起还原掉！**
+> ⚠️ **极重要警告**：如果你的冰点还原冻结了 **C 盘**（桌面 `<USER_HOME>sktop` 就在 C 盘！），**直接点“解冻并重启”会把桌面上的这个 zip 也一起还原掉！**
 
 请严格按以下顺序操作：
 1. **先把桌面上的 `pkr110-ios26-backup-20261202.zip` 拷贝到不会被冰点还原清空的位置**：
@@ -15,7 +15,7 @@
 2. 在冰点还原控制台选择 **“启动后解冻（Boot Thawed）”** 并重启电脑。
    - 注：手机端已经写好的 `sda16`（`darwin`）、`sda17`（`darwin_var`）、`sda18`（`darwin_nvram`）存在手机 UFS 闪存里，**电脑重启不会影响手机上的任何分区**。
 3. 电脑解冻重启完成后：
-   - 把 `pkr110-ios26-backup-20261202.zip` 解压到 `C:\Users\Administrator\Desktop\pkr110-ios26-backup-20261202\`（或 `D:\pkr110-ios26-backup-20261202\`）。
+   - 把 `pkr110-ios26-backup-20261202.zip` 解压到 `<PLATFORM_TOOLS_DIR>s26-backup-20261202\`（或 `D:\pkr110-ios26-backup-20261202\`）。
    - 以管理员或普通 PowerShell 运行解压目录里的 **`restore-after-reboot.ps1`**（或在新的 Antigravity 对话里直接让 AI 帮你执行恢复）。
 4. **验证恢复完成**：脚本会自动把 Windows 工作区文件和 WSL 环境全部还原并做哈希核对。
 
@@ -26,7 +26,7 @@
 重启并打开全新的 Antigravity 会话后，直接把下面这段话复制发给 AI 即可无缝衔接（把路径按你实际解压的位置调整）：
 
 ```text
-请先读取 C:\Users\Administrator\Desktop\pkr110-ios26-backup-20261202\RESTORE-AND-HANDOFF-20261202.md（如果我解压在别处我会告诉你路径），先运行其中的 restore-after-reboot.ps1 把 Windows 工作区与 WSL 环境（arm64e 工具链、xnuloader-pkr110、uefi-sheng 补丁、hackios-xnu-kernel、release-v026、GPT 备份与原机固件）恢复到重启前状态并校验，然后继续推进 M3：修复 xnu26-pkr110 编译里最后一个 TestDextRematchKernel 选项并在 WSL 编出内核，再把一加 Ace 5 Pro 的 Synaptics S3910 触摸屏驱动接入 /dev/annibale-touch，同时启用 buttons=1 真机实测。
+请先读取 <PLATFORM_TOOLS_DIR>s26-backup-20261202\RESTORE-AND-HANDOFF-20261202.md（如果我解压在别处我会告诉你路径），先运行其中的 restore-after-reboot.ps1 把 Windows 工作区与 WSL 环境（arm64e 工具链、xnuloader-pkr110、uefi-sheng 补丁、hackios-xnu-kernel、release-v026、GPT 备份与原机固件）恢复到重启前状态并校验，然后继续推进 M3：修复 xnu26-pkr110 编译里最后一个 TestDextRematchKernel 选项并在 WSL 编出内核，再把一加 Ace 5 Pro 的 Synaptics S3910 触摸屏驱动接入 /dev/annibale-touch，同时启用 buttons=1 真机实测。
 ```
 
 ---
@@ -34,7 +34,7 @@
 ## 三、手机与工程当前状态总览（2026-12-02 17:25）
 
 ### 1. 手机硬件与分区状态（已持久化在手机 UFS，不受电脑重启影响）
-- **机型**：OnePlus Ace 5 Pro（`PKR110` / `OP60EBL1` / `hummer` / SM8750 "sun" / Adreno 830 / `1264×2780` 120 Hz / 16 GB RAM / serial `2fa1d46c`，Bootloader 已解锁，Android 17 + KernelSU root，活动槽 `_a`）。
+- **机型**：OnePlus Ace 5 Pro（`PKR110` / `OP60EBL1` / `hummer` / SM8750 "sun" / Adreno 830 / `1264×2780` 120 Hz / 16 GB RAM / serial `<DEVICE_SERIAL>`，Bootloader 已解锁，Android 17 + KernelSU root，活动槽 `_a`）。
 - **`boot_a` / `boot_b`（`sdd12`/`sdd48`）**：**完全未改动**，依然是原厂带 KernelSU 的 Android 17；所有 UEFI/`xnuloader` 均通过纯内存 `fastboot boot` 启动。
 - **`sda1`～`sda15`（含 `userdata` 188.87 GiB）**：**逐字节未改动**，Android 17 重启验证 `/data` 完好无损。
 - **原 `sda16`（`unixnu` 32 GiB，LBA `53317376..61705983`）已无损拆分为**：
@@ -66,9 +66,9 @@
      - **原生 UFS 读写**（GICv3 SPI 297、7.6 GB/s 带宽投票）、**屏幕背光唤醒 DCS**、**线性马达 HV Haptics**、**手电筒**、**PMK8550 RTC** 全部开箱即用。
    - **一键复现当前已验证的 iOS 26.6.2 主屏启动命令**（手机进 bootloader 后）：
      ```powershell
-     $PT  = "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\hakios-pkr110-handoff\env\windows\platform-tools"
-     $OUT = "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\hakios-pkr110-handoff\out\rebuilt-20261130"
-     & "$PT\fastboot.exe" -s 2fa1d46c boot "$OUT\pkr110-loader-shell.img"
+     $PT  = "<WORKSPACE_DIR>\env\windows\platform-tools"
+     $OUT = "<WORKSPACE_DIR>\out\rebuilt-20261130"
+     & "$PT\fastboot.exe" -s <DEVICE_SERIAL> boot "$OUT\pkr110-loader-shell.img"
      # 等约 8~10 秒 xnuloader 枚举后：
      & "$PT\fastboot.exe" -s xnuloader oem recovery
      & "$PT\fastboot.exe" -s xnuloader stage "$OUT\handoff-pkr110-ios26-v1.bin"

@@ -1,3 +1,4 @@
+# Build outputs & binaries
 *.o
 *.obj
 *.efi
@@ -8,5 +9,25 @@
 *.ipa
 *.dylib
 *.a
+*.fd
+*.mbn
+*.elf
 *.log
+*.ppm
 *.bak*
+backups/
+BUILD/
+out/
+
+# Secrets & local env
+.env
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# OS / editor noise
+.DS_Store
+__pycache__/
+*.pyc

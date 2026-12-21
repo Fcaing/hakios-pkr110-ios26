@@ -105,6 +105,7 @@ vm_map_address_t phystokv_range(uint64_t pa, vm_size_t * max_len);
 void bzero_phys(addr64_t phys_address, vm_size_t length);
 
 bool AnnibaleGPUStart(void);
+static void spareStart(void);
 void AnnibaleGPUStop(void);
 bool annibale_gpu_focal_active(uint64_t now);
 void MiniIOMobileFramebufferShow(const uint8_t * pixels, uint32_t width, uint32_t height, uint32_t rowBytes);
@@ -248,9 +249,9 @@ struct annibale_worked {
 
 #define GPU_BUFFERS             8192            /* a client's, at most */
 #define GPU_CLIENT_QUEUES       16              /* active submitqueues per client */
-#define GPU_BUFFER_MAX          (256u << 20)
-#define GPU_SUBMIT_CMDS         128
-#define GPU_A830_SUBMIT_CMDS    82
+#define GPU_BUFFER_MAX          (4ull << 30)
+#define GPU_SUBMIT_CMDS         256
+#define GPU_A830_SUBMIT_CMDS    256
 #define GPU_ADDRESS_END         0x500000000ull  /* ADRENO8_BO_IOVA_END (16 GiB BO window) */
 #define GPU_SUBMIT_BOS          8192
 #define GPU_PATIENCE_MS         5000            /* for a buffer or a submission that somebody waits for without a limit */
@@ -391,6 +392,7 @@ static struct {
 	uint32_t miss_size, miss_flags;         /* a gemNew the pool had nothing the size of; the size there, the flags not */
 	uint32_t evict_entrycap, evict_bytecap; /* keep() drops: no free place of GPU_KEPT; over GPU_KEPT_BYTES */
 	uint32_t expire_drop;                   /* pool entries gemNew's scan let go for being kept GPU_KEPT_SECONDS */
+	uint32_t spare_hit, spare_made;         /* buffers served from / made by the background gpu_spare thread */
 } gGPUStat;
 static uint32_t gGPUIrqsSeen;                   /* annibale_gpu_irqs() at the last statistics */
 
@@ -811,6 +813,7 @@ AnnibaleGPUStart(void)
 			OSSafeReleaseNULL(rw);
 		}
 	}
+	spareStart();
 	return true;
 }
 
@@ -885,8 +888,8 @@ struct gpu_queue {
 };
 #define GPU_KEPT_SMALL_TARGET   320             /* soft share when full: sizes under 64 KB are most gemNew requests */
 #define GPU_KEPT_MEDIUM_TARGET  128             /* 64 KB to 1 MB */
-#define GPU_KEPT_LARGE_TARGET   48              /* 1 MB to 8 MB */
-#define GPU_KEPT_HUGE_TARGET    24              /* 8 MB and up: keep full swapchain + render targets */
+#define GPU_KEPT_LARGE_TARGET   64              /* 1 MB to 8 MB */
+#define GPU_KEPT_HUGE_TARGET    40              /* 8 MB and up: keep full swapchain + render targets */
 #define GPU_KEPT                (GPU_KEPT_SMALL_TARGET + GPU_KEPT_MEDIUM_TARGET + GPU_KEPT_LARGE_TARGET + GPU_KEPT_HUGE_TARGET)
 static TUNABLE(uint32_t, gGPUKeep, "gpu_keep", 1);      /* boot-arg gpu_keep=0 (a test): none kept; gpu_keep=2: kept ones cleared when given again */
 

@@ -9,13 +9,13 @@
 
 .EXAMPLE
     .\boot-ios26.ps1
-    .\boot-ios26.ps1 -ImageDir D:\pkr110-ios26 -Serial 2fa1d46c
+    .\boot-ios26.ps1 -ImageDir D:\pkr110-ios26 -Serial <DEVICE_SERIAL>
     .\boot-ios26.ps1 -FromRunningXnu
 #>
 param(
     [string]$ImageDir,
 
-    [string]$Serial = "2fa1d46c",
+    [string]$Serial = "<DEVICE_SERIAL>",
 
     [string]$PlatformToolsDir,
 
@@ -34,7 +34,7 @@ function Resolve-Tool {
     $scriptDir = $PSScriptRoot
     $candidates = @(
         (Join-Path (Split-Path -Parent $scriptDir) "env\windows\platform-tools\$ToolName"),
-        "C:\Users\Administrator\Documents\deepseek-harness\default-workspace\hakios-pkr110-handoff\env\windows\platform-tools\$ToolName",
+        "<WORKSPACE_DIR>\env\windows\platform-tools\$ToolName",
         (Join-Path $scriptDir "platform-tools\$ToolName"),
         (Join-Path $scriptDir $ToolName)
     )
