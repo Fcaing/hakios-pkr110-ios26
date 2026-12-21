@@ -1,0 +1,10 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios, arm64e-ios ]
+install-name:    '/System/Library/PrivateFrameworks/CoreUtils.framework/CoreUtils'
+current-version: 1
+compatibility-version: 1
+exports:
+  - targets:         [ arm64-ios, arm64e-ios ]
+    symbols:         [ _CFPrefs_GetInt64 ]
+...

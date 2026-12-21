@@ -877,9 +877,9 @@ mhi_pcie_power_up(const struct mhi_pcie_windows *windows)
 
 		(void)PE_parse_boot_argn("pcie_bt_en", &bt_en, sizeof(bt_en));
 		if (bt_en != 0) {
-			/* Pulse BT_EN low before WLAN_EN so warm reboots reset WCN7850 BT back to ROM 115200. */
+			/* Pulse BT_EN low before WLAN_EN so warm reboots discharge QCC2072/WCN7850 BT back to ROM 115200. */
 			pmic_gpio(&bt_en_pin_low, true);
-			delay_for_interval(20, NSEC_PER_MSEC);
+			delay_for_interval(100, NSEC_PER_MSEC);
 			pmic_gpio(&bt_en_pin, true);
 		} else {
 			pmic_gpio(&bt_en_pin, false);
@@ -983,15 +983,7 @@ mhi_pcie_power_cycle_card(void)
 	if (!phy_start()) {
 		return false;
 	}
-	{
-		uint32_t bt_en = 0;
-		(void)PE_parse_boot_argn("pcie_bt_en", &bt_en, sizeof(bt_en));
-		if (bt_en != 0) {
-			pmic_gpio(&bt_en_pin_low, true);
-			delay_for_interval(30, NSEC_PER_MSEC);
-			pmic_gpio(&bt_en_pin, true);
-		}
-	}
+	/* Keep BT_EN undisturbed during Wi-Fi post-CBC reboot so active Bluetooth is never hard-reset. */
 	wr(PIN_IO(PIN_WLAN_EN), PIN_IO_OUT_HIGH);
 	delay_for_interval(50, NSEC_PER_MSEC);
 	root_port_setup();
@@ -1017,4 +1009,12 @@ mhi_pcie_power_cycle_card(void)
 	}
 	delay_for_interval(100, NSEC_PER_MSEC);
 	return true;
+}
+
+void
+mhi_pcie_bt_en_reset(void)
+{
+	pmic_gpio(&bt_en_pin_low, true);
+	delay_for_interval(100, NSEC_PER_MSEC);
+	pmic_gpio(&bt_en_pin, true);
 }

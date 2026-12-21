@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <time.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <objc/message.h>
@@ -34,6 +35,266 @@ static void ann_console_log(const char *fmt, ...) {
         (void)write(fd, buf, (size_t)n);
         close(fd);
     }
+}
+
+static int ann_is_prox_ui(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *prog = getprogname();
+        cached = (prog && (strcmp(prog, "HeadphoneProxService") == 0 ||
+                           strcmp(prog, "SharingViewService") == 0)) ? 1 : 0;
+    }
+    return cached;
+}
+
+static char kAnnHpAvplKey = 0;
+static __weak id g_hp_last_player = nil;
+static int ann_hp_avp_hooked = 0;
+static os_unfair_lock g_hp_sched_lock = OS_UNFAIR_LOCK_INIT;
+static uintptr_t g_hp_last_sched_ptr = 0;
+static uint64_t g_hp_last_sched_ns = 0;
+
+typedef void (*ann_hp_avp_play_fn)(id, SEL);
+typedef void (*ann_hp_avp_setrate_fn)(id, SEL, float);
+typedef void (*ann_hp_avqp_insert_fn)(id, SEL, id, id);
+static ann_hp_avp_play_fn orig_hp_avp_play = NULL;
+static ann_hp_avp_setrate_fn orig_hp_avp_setRate = NULL;
+static ann_hp_avqp_insert_fn orig_hp_avqp_insert = NULL;
+
+static NSMutableArray *ann_hp_collect_windows(void) {
+    NSMutableArray *wins = [NSMutableArray array];
+    Class uiAppCls = objc_getClass("UIApplication");
+    if (!uiAppCls) return wins;
+    id app = ((id (*)(id, SEL))objc_msgSend)((id)uiAppCls, sel_registerName("sharedApplication"));
+    if (!app) return wins;
+    @try {
+        id scenes = [app valueForKey:@"connectedScenes"];
+        if ([scenes respondsToSelector:@selector(allObjects)]) {
+            for (id sc in [(NSSet *)scenes allObjects]) {
+                @try {
+                    id sw = [sc valueForKey:@"windows"];
+                    if ([sw respondsToSelector:@selector(count)]) {
+                        for (id w in (NSArray *)sw) {
+                            if (![wins containsObject:w]) [wins addObject:w];
+                        }
+                    }
+                } @catch (id e) {}
+            }
+        }
+    } @catch (id e) {}
+    if (wins.count == 0) {
+        @try {
+            id aw = [app valueForKey:@"windows"];
+            if ([aw respondsToSelector:@selector(count)]) {
+                for (id w in (NSArray *)aw) {
+                    if (![wins containsObject:w]) [wins addObject:w];
+                }
+            }
+        } @catch (id e) {}
+    }
+    return wins;
+}
+
+static void ann_hp_find_pvvs(id view, NSMutableArray *out, int depth) {
+    if (!view || depth > 28) return;
+    const char *vcls = object_getClassName(view);
+    if (vcls && strstr(vcls, "PersonalizedVideoView") != NULL) {
+        [out addObject:view];
+    }
+    @try {
+        id subs = [view valueForKey:@"subviews"];
+        if ([subs respondsToSelector:@selector(count)]) {
+            for (id sub in (NSArray *)subs) {
+                ann_hp_find_pvvs(sub, out, depth + 1);
+            }
+        }
+    } @catch (id e) {}
+}
+
+static NSString *ann_hp_player_asset_url(id player) {
+    if (!player) return nil;
+    @try {
+        id item = [player valueForKey:@"currentItem"];
+        if (!item) return nil;
+        id asset = [item valueForKey:@"asset"];
+        if (!asset) return nil;
+        id url = nil;
+        @try { url = [asset valueForKey:@"URL"]; } @catch (id e) {}
+        if (url) return [url description];
+        return [asset description];
+    } @catch (id e) {
+        return nil;
+    }
+}
+
+static int ann_hp_player_is_video(id player) {
+    if (!player) return 0;
+    id item = nil;
+    @try { item = [player valueForKey:@"currentItem"]; } @catch (id e) {}
+    if (!item) return 0;
+    NSString *urlStr = ann_hp_player_asset_url(player);
+    if (urlStr) {
+        NSString *low = [urlStr lowercaseString];
+        if ([low containsString:@".caf"] || [low containsString:@".wav"] ||
+            [low containsString:@".m4a"] || [low containsString:@".aac"] ||
+            [low containsString:@".aiff"] || [low containsString:@".mp3"]) {
+            return 0;
+        }
+        if ([low containsString:@".mov"] || [low containsString:@".mp4"] ||
+            [low containsString:@"proxcard"] || [low containsString:@"devicebundle"]) {
+            return 1;
+        }
+    }
+    @try {
+        id tracks = [item valueForKey:@"tracks"];
+        if ([tracks respondsToSelector:@selector(count)] && [(NSArray *)tracks count] > 0) {
+            for (id tr in (NSArray *)tracks) {
+                id at = nil;
+                @try { at = [tr valueForKey:@"assetTrack"]; } @catch (id e) {}
+                id mt = nil;
+                @try { mt = at ? [at valueForKey:@"mediaType"] : nil; } @catch (id e) {}
+                if (mt && [[mt description] isEqualToString:@"vide"]) return 1;
+            }
+            return 0;
+        }
+    } @catch (id e) {}
+    return 1;
+}
+
+static void ann_hp_pause_scn_subviews(id pvv) {
+    @try {
+        id subs = [pvv valueForKey:@"subviews"];
+        if (![subs respondsToSelector:@selector(count)]) return;
+        for (id sub in (NSArray *)subs) {
+            const char *scls = object_getClassName(sub);
+            if (scls && strstr(scls, "SCNView") != NULL) {
+                @try {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(sub, sel_registerName("setPaused:"), YES);
+                } @catch (id e) {}
+                @try {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(sub, sel_registerName("setHidden:"), YES);
+                } @catch (id e) {}
+            }
+        }
+    } @catch (id e) {}
+}
+
+static void ann_hp_attach_player_layer(id player) {
+    if (!ann_is_prox_ui()) return;
+    id usePlayer = player ?: g_hp_last_player;
+    if (!usePlayer) return;
+    if (!ann_hp_player_is_video(usePlayer)) {
+        if (g_hp_last_player && g_hp_last_player != usePlayer && ann_hp_player_is_video(g_hp_last_player)) {
+            usePlayer = g_hp_last_player;
+        } else {
+            return;
+        }
+    }
+    @try {
+        Class avplCls = objc_getClass("AVPlayerLayer");
+        if (!avplCls) return;
+        NSMutableArray *wins = ann_hp_collect_windows();
+        NSMutableArray *pvvs = [NSMutableArray array];
+        for (id w in wins) {
+            ann_hp_find_pvvs(w, pvvs, 0);
+        }
+        if (pvvs.count == 0) return;
+        for (id pvv in pvvs) {
+            id pvvLayer = nil;
+            @try { pvvLayer = [pvv valueForKey:@"layer"]; } @catch (id e) {}
+            if (!pvvLayer) continue;
+            id boundsVal = nil;
+            @try { boundsVal = [pvvLayer valueForKey:@"bounds"]; } @catch (id e) {}
+            id existing = objc_getAssociatedObject(pvv, &kAnnHpAvplKey);
+            if (existing) {
+                @try {
+                    id curP = [existing valueForKey:@"player"];
+                    if (curP != usePlayer) {
+                        ((void (*)(id, SEL, id))objc_msgSend)(existing, sel_registerName("setPlayer:"), usePlayer);
+                    }
+                } @catch (id e) {}
+                if (boundsVal) {
+                    @try { [existing setValue:boundsVal forKey:@"frame"]; } @catch (id e) {}
+                }
+                id sup = nil;
+                @try { sup = [existing valueForKey:@"superlayer"]; } @catch (id e) {}
+                if (sup != pvvLayer) {
+                    ((void (*)(id, SEL, id, unsigned int))objc_msgSend)(
+                        pvvLayer, sel_registerName("insertSublayer:atIndex:"), existing, 0u);
+                }
+                ann_hp_pause_scn_subviews(pvv);
+                continue;
+            }
+            id avpl = ((id (*)(id, SEL, id))objc_msgSend)(
+                (id)avplCls, sel_registerName("playerLayerWithPlayer:"), usePlayer);
+            if (!avpl) continue;
+            @try {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(avpl, sel_registerName("setOpaque:"), NO);
+            } @catch (id e) {}
+            @try {
+                ((void (*)(id, SEL, void *))objc_msgSend)(avpl, sel_registerName("setBackgroundColor:"), NULL);
+            } @catch (id e) {}
+            @try {
+                ((void (*)(id, SEL, id))objc_msgSend)(
+                    avpl, sel_registerName("setVideoGravity:"), @"AVLayerVideoGravityResizeAspect");
+            } @catch (id e) {}
+            @try {
+                ((void (*)(id, SEL, unsigned int))objc_msgSend)(
+                    avpl, sel_registerName("setAutoresizingMask:"), 18u);
+            } @catch (id e) {}
+            if (boundsVal) {
+                @try { [avpl setValue:boundsVal forKey:@"frame"]; } @catch (id e) {}
+            }
+            ((void (*)(id, SEL, id, unsigned int))objc_msgSend)(
+                pvvLayer, sel_registerName("insertSublayer:atIndex:"), avpl, 0u);
+            objc_setAssociatedObject(pvv, &kAnnHpAvplKey, avpl, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            ann_hp_pause_scn_subviews(pvv);
+        }
+    } @catch (id e) {}
+}
+
+static void ann_hp_schedule_attach(id player) {
+    if (!ann_is_prox_ui() || !player) return;
+    if (!ann_hp_player_is_video(player)) return;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uintptr_t pval = (uintptr_t)player;
+    os_unfair_lock_lock(&g_hp_sched_lock);
+    if (pval == g_hp_last_sched_ptr && (now - g_hp_last_sched_ns) < 250000000ULL) {
+        os_unfair_lock_unlock(&g_hp_sched_lock);
+        return;
+    }
+    g_hp_last_sched_ptr = pval;
+    g_hp_last_sched_ns = now;
+    os_unfair_lock_unlock(&g_hp_sched_lock);
+
+    g_hp_last_player = player;
+    __weak id weakP = player;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ann_hp_attach_player_layer(weakP);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ann_hp_attach_player_layer(weakP);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        ann_hp_attach_player_layer(weakP);
+    });
+}
+
+static void hook_hp_avp_play(id self, SEL _cmd) {
+    if (orig_hp_avp_play) orig_hp_avp_play(self, _cmd);
+    ann_hp_schedule_attach(self);
+}
+
+static void hook_hp_avp_setRate(id self, SEL _cmd, float rate) {
+    if (orig_hp_avp_setRate) orig_hp_avp_setRate(self, _cmd, rate);
+    if (rate > 0.0f) {
+        ann_hp_schedule_attach(self);
+    }
+}
+
+static void hook_hp_avqp_insert(id self, SEL _cmd, id item, id after) {
+    if (orig_hp_avqp_insert) orig_hp_avqp_insert(self, _cmd, item, after);
+    ann_hp_schedule_attach(self);
 }
 
 static void ann_apply_caenv_bootargs(void) {
@@ -546,8 +807,273 @@ static id hook_xb_configurePathForFormat(id self, SEL _cmd, NSInteger fmt) {
     return orig_xb_configurePathForFormat(self, _cmd, fmt);
 }
 
+/* ---- Hook D: Defer NBCommandBuffer enqueue while an encoder is open ---- */
+
+#define ANN_ENQ_SLOTS 64
+
+struct ann_cb_enq_slot {
+    void *cb;
+    int32_t open_enc;
+    uint8_t pending_enq;
+    uint8_t retained;
+};
+
+struct ann_enc_owner_slot {
+    void *enc;
+    void *cb;
+};
+
+static os_unfair_lock ann_enq_lock = OS_UNFAIR_LOCK_INIT;
+static struct ann_cb_enq_slot ann_cb_slots[ANN_ENQ_SLOTS];
+static struct ann_enc_owner_slot ann_enc_slots[ANN_ENQ_SLOTS];
+static void ann_track_encoder_open(id cb, id enc) {
+    if (!cb || !enc) return;
+    void *cbp = (__bridge void *)cb;
+    void *encp = (__bridge void *)enc;
+    os_unfair_lock_lock(&ann_enq_lock);
+    int free_enc = -1;
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_enc_slots[i].enc == encp) {
+            os_unfair_lock_unlock(&ann_enq_lock);
+            return;
+        }
+        if (free_enc < 0 && ann_enc_slots[i].enc == NULL) {
+            free_enc = i;
+        }
+    }
+    int cb_idx = -1, free_cb = -1;
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_cb_slots[i].cb == cbp) {
+            cb_idx = i;
+            break;
+        }
+        if (free_cb < 0 && ann_cb_slots[i].cb == NULL) {
+            free_cb = i;
+        }
+    }
+    if (free_enc >= 0) {
+        if (cb_idx < 0 && free_cb >= 0) {
+            cb_idx = free_cb;
+            ann_cb_slots[cb_idx].cb = cbp;
+            ann_cb_slots[cb_idx].open_enc = 0;
+            ann_cb_slots[cb_idx].pending_enq = 0;
+            ann_cb_slots[cb_idx].retained = 0;
+        }
+        if (cb_idx >= 0) {
+            ann_enc_slots[free_enc].enc = encp;
+            ann_enc_slots[free_enc].cb = cbp;
+            ann_cb_slots[cb_idx].open_enc++;
+        }
+    }
+    os_unfair_lock_unlock(&ann_enq_lock);
+}
+
+static id ann_track_encoder_close(id enc) {
+    if (!enc) return nil;
+    void *encp = (__bridge void *)enc;
+    id cb_to_enq = nil;
+    os_unfair_lock_lock(&ann_enq_lock);
+    void *cbp = NULL;
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_enc_slots[i].enc == encp) {
+            cbp = ann_enc_slots[i].cb;
+            ann_enc_slots[i].enc = NULL;
+            ann_enc_slots[i].cb = NULL;
+            break;
+        }
+    }
+    if (cbp != NULL) {
+        for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+            if (ann_cb_slots[i].cb == cbp) {
+                if (ann_cb_slots[i].open_enc > 0) {
+                    ann_cb_slots[i].open_enc--;
+                }
+                if (ann_cb_slots[i].open_enc == 0) {
+                    if (ann_cb_slots[i].pending_enq) {
+                        if (ann_cb_slots[i].retained) {
+                            cb_to_enq = CFBridgingRelease(cbp);
+                        } else {
+                            cb_to_enq = (__bridge id)cbp;
+                        }
+                    } else if (ann_cb_slots[i].retained) {
+                        CFRelease(cbp);
+                    }
+                    ann_cb_slots[i].cb = NULL;
+                    ann_cb_slots[i].open_enc = 0;
+                    ann_cb_slots[i].pending_enq = 0;
+                    ann_cb_slots[i].retained = 0;
+                }
+                break;
+            }
+        }
+    }
+    os_unfair_lock_unlock(&ann_enq_lock);
+    return cb_to_enq;
+}
+
+static bool ann_cb_should_defer_enqueue(id cb) {
+    if (!cb) return false;
+    void *cbp = (__bridge void *)cb;
+    bool defer = false;
+    os_unfair_lock_lock(&ann_enq_lock);
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_cb_slots[i].cb == cbp && ann_cb_slots[i].open_enc > 0) {
+            if (!ann_cb_slots[i].pending_enq) {
+                ann_cb_slots[i].pending_enq = 1;
+                CFRetain((__bridge CFTypeRef)cb);
+                ann_cb_slots[i].retained = 1;
+            }
+            defer = true;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&ann_enq_lock);
+    return defer;
+}
+
+static bool ann_cb_is_pending_enqueue(id cb) {
+    if (!cb) return false;
+    void *cbp = (__bridge void *)cb;
+    bool pending = false;
+    os_unfair_lock_lock(&ann_enq_lock);
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_cb_slots[i].cb == cbp) {
+            pending = (ann_cb_slots[i].pending_enq != 0);
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&ann_enq_lock);
+    return pending;
+}
+
+static bool ann_cb_take_on_commit(id cb) {
+    if (!cb) return false;
+    void *cbp = (__bridge void *)cb;
+    bool do_enq = false;
+    bool need_release = false;
+    os_unfair_lock_lock(&ann_enq_lock);
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_enc_slots[i].cb == cbp) {
+            ann_enc_slots[i].enc = NULL;
+            ann_enc_slots[i].cb = NULL;
+        }
+    }
+    for (int i = 0; i < ANN_ENQ_SLOTS; i++) {
+        if (ann_cb_slots[i].cb == cbp) {
+            if (ann_cb_slots[i].pending_enq && ann_cb_slots[i].open_enc == 0) {
+                do_enq = true;
+            }
+            need_release = (ann_cb_slots[i].retained != 0);
+            ann_cb_slots[i].cb = NULL;
+            ann_cb_slots[i].open_enc = 0;
+            ann_cb_slots[i].pending_enq = 0;
+            ann_cb_slots[i].retained = 0;
+            break;
+        }
+    }
+    os_unfair_lock_unlock(&ann_enq_lock);
+    if (need_release) {
+        CFRelease(cbp);
+    }
+    return do_enq;
+}
+
+typedef id (*ann_cb_enc_desc_fn)(id, SEL, id);
+typedef id (*ann_cb_enc_noarg_fn)(id, SEL);
+typedef id (*ann_cb_enc_uint_fn)(id, SEL, NSUInteger);
+typedef void (*ann_cb_void_fn)(id, SEL);
+typedef MTLCommandBufferStatus (*ann_cb_status_fn)(id, SEL);
+
+static ann_cb_enc_desc_fn orig_nb_renderEnc = NULL;
+static ann_cb_enc_noarg_fn orig_nb_blitEnc = NULL;
+static ann_cb_enc_desc_fn orig_nb_blitEncDesc = NULL;
+static ann_cb_enc_noarg_fn orig_nb_computeEnc = NULL;
+static ann_cb_enc_uint_fn orig_nb_computeEncType = NULL;
+static ann_cb_enc_desc_fn orig_nb_computeEncDesc = NULL;
+static ann_cb_enc_desc_fn orig_nb_parallelEnc = NULL;
+static ann_cb_void_fn orig_nb_enqueue = NULL;
+static ann_cb_status_fn orig_nb_status = NULL;
+static ann_cb_void_fn orig_nb_commit = NULL;
+static ann_cb_void_fn orig_nb_endEncoding = NULL;
+static ann_cb_void_fn orig_nb_def_endEncoding = NULL;
+static ann_cb_void_fn orig_nb_par_endEncoding = NULL;
+
+static id hook_nb_renderEnc(id self, SEL _cmd, id desc) {
+    id enc = orig_nb_renderEnc(self, _cmd, desc);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static id hook_nb_blitEnc(id self, SEL _cmd) {
+    id enc = orig_nb_blitEnc(self, _cmd);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static id hook_nb_blitEncDesc(id self, SEL _cmd, id desc) {
+    id enc = orig_nb_blitEncDesc(self, _cmd, desc);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static id hook_nb_computeEnc(id self, SEL _cmd) {
+    id enc = orig_nb_computeEnc(self, _cmd);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static id hook_nb_computeEncType(id self, SEL _cmd, NSUInteger dtype) {
+    id enc = orig_nb_computeEncType(self, _cmd, dtype);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static id hook_nb_computeEncDesc(id self, SEL _cmd, id desc) {
+    id enc = orig_nb_computeEncDesc(self, _cmd, desc);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static id hook_nb_parallelEnc(id self, SEL _cmd, id desc) {
+    id enc = orig_nb_parallelEnc(self, _cmd, desc);
+    ann_track_encoder_open(self, enc);
+    return enc;
+}
+static void hook_nb_enqueue(id self, SEL _cmd) {
+    if (ann_cb_should_defer_enqueue(self)) {
+        return;
+    }
+    if (orig_nb_enqueue) orig_nb_enqueue(self, _cmd);
+}
+static MTLCommandBufferStatus hook_nb_status(id self, SEL _cmd) {
+    MTLCommandBufferStatus st = orig_nb_status(self, _cmd);
+    if (st == MTLCommandBufferStatusNotEnqueued && ann_cb_is_pending_enqueue(self)) {
+        return MTLCommandBufferStatusEnqueued;
+    }
+    return st;
+}
+static void hook_nb_commit(id self, SEL _cmd) {
+    bool do_enq = ann_cb_take_on_commit(self);
+    if (do_enq && orig_nb_enqueue) {
+        orig_nb_enqueue(self, sel_registerName("enqueue"));
+    }
+    if (orig_nb_commit) orig_nb_commit(self, _cmd);
+}
+static void ann_finish_end_encoding(id self, SEL _cmd, ann_cb_void_fn orig_fn) {
+    if (orig_fn) orig_fn(self, _cmd);
+    id cb_to_enq = ann_track_encoder_close(self);
+    if (cb_to_enq != nil && orig_nb_enqueue) {
+        orig_nb_enqueue(cb_to_enq, sel_registerName("enqueue"));
+    }
+}
+static void hook_nb_endEncoding(id self, SEL _cmd) {
+    ann_finish_end_encoding(self, _cmd, orig_nb_endEncoding);
+}
+static void hook_nb_def_endEncoding(id self, SEL _cmd) {
+    ann_finish_end_encoding(self, _cmd, orig_nb_def_endEncoding);
+}
+static void hook_nb_par_endEncoding(id self, SEL _cmd) {
+    ann_finish_end_encoding(self, _cmd, orig_nb_par_endEncoding);
+}
+
 static os_unfair_lock ann_late_lock = OS_UNFAIR_LOCK_INIT;
 static int ann_blit_hooked = 0;
+static int ann_nb_cb_hooked = 0;
+static int ann_nb_enc_hooked = 0;
 static int ann_pui_hooked = 0;
 static int ann_xb_hooked = 0;
 static int ann_nb_lib_hooked = 0;
@@ -742,6 +1268,103 @@ static void ann_try_install_late_hooks(void) {
             }
         }
     }
+    if (!ann_nb_cb_hooked) {
+        Class cbCls = objc_getClass("NBCommandBuffer");
+        if (cbCls != Nil) {
+            int ccnt = 0;
+            Method m;
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("renderCommandEncoderWithDescriptor:"))) && method_getImplementation(m) != (IMP)hook_nb_renderEnc) {
+                orig_nb_renderEnc = (ann_cb_enc_desc_fn)method_setImplementation(m, (IMP)hook_nb_renderEnc); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("blitCommandEncoder"))) && method_getImplementation(m) != (IMP)hook_nb_blitEnc) {
+                orig_nb_blitEnc = (ann_cb_enc_noarg_fn)method_setImplementation(m, (IMP)hook_nb_blitEnc); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("blitCommandEncoderWithDescriptor:"))) && method_getImplementation(m) != (IMP)hook_nb_blitEncDesc) {
+                orig_nb_blitEncDesc = (ann_cb_enc_desc_fn)method_setImplementation(m, (IMP)hook_nb_blitEncDesc); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("computeCommandEncoder"))) && method_getImplementation(m) != (IMP)hook_nb_computeEnc) {
+                orig_nb_computeEnc = (ann_cb_enc_noarg_fn)method_setImplementation(m, (IMP)hook_nb_computeEnc); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("computeCommandEncoderWithDispatchType:"))) && method_getImplementation(m) != (IMP)hook_nb_computeEncType) {
+                orig_nb_computeEncType = (ann_cb_enc_uint_fn)method_setImplementation(m, (IMP)hook_nb_computeEncType); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("computeCommandEncoderWithDescriptor:"))) && method_getImplementation(m) != (IMP)hook_nb_computeEncDesc) {
+                orig_nb_computeEncDesc = (ann_cb_enc_desc_fn)method_setImplementation(m, (IMP)hook_nb_computeEncDesc); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("parallelRenderCommandEncoderWithDescriptor:"))) && method_getImplementation(m) != (IMP)hook_nb_parallelEnc) {
+                orig_nb_parallelEnc = (ann_cb_enc_desc_fn)method_setImplementation(m, (IMP)hook_nb_parallelEnc); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("enqueue"))) && method_getImplementation(m) != (IMP)hook_nb_enqueue) {
+                orig_nb_enqueue = (ann_cb_void_fn)method_setImplementation(m, (IMP)hook_nb_enqueue); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("status"))) && method_getImplementation(m) != (IMP)hook_nb_status) {
+                orig_nb_status = (ann_cb_status_fn)method_setImplementation(m, (IMP)hook_nb_status); ccnt++;
+            }
+            if ((m = class_getInstanceMethod(cbCls, sel_registerName("commit"))) && method_getImplementation(m) != (IMP)hook_nb_commit) {
+                orig_nb_commit = (ann_cb_void_fn)method_setImplementation(m, (IMP)hook_nb_commit); ccnt++;
+            }
+            if (ccnt > 0) {
+                ann_nb_cb_hooked = 1;
+            }
+        }
+    }
+    if (!ann_nb_enc_hooked) {
+        Class encCls = objc_getClass("NBEncoder");
+        if (encCls != Nil) {
+            SEL sEnd = sel_registerName("endEncoding");
+            Method mBase = class_getInstanceMethod(encCls, sEnd);
+            IMP baseImp = mBase ? method_getImplementation(mBase) : NULL;
+            if (mBase && baseImp != (IMP)hook_nb_endEncoding) {
+                orig_nb_endEncoding = (ann_cb_void_fn)method_setImplementation(mBase, (IMP)hook_nb_endEncoding);
+            }
+            Class defCls = objc_getClass("NBDeferredRenderEncoder");
+            if (defCls != Nil) {
+                Method mDef = class_getInstanceMethod(defCls, sEnd);
+                IMP defImp = mDef ? method_getImplementation(mDef) : NULL;
+                if (mDef && defImp != baseImp && defImp != (IMP)hook_nb_endEncoding && defImp != (IMP)hook_nb_def_endEncoding) {
+                    orig_nb_def_endEncoding = (ann_cb_void_fn)method_setImplementation(mDef, (IMP)hook_nb_def_endEncoding);
+                }
+            }
+            Class parCls = objc_getClass("NBParallelRenderEncoder");
+            if (parCls != Nil) {
+                Method mPar = class_getInstanceMethod(parCls, sEnd);
+                IMP parImp = mPar ? method_getImplementation(mPar) : NULL;
+                if (mPar && parImp != baseImp && parImp != (IMP)hook_nb_endEncoding && parImp != (IMP)hook_nb_par_endEncoding) {
+                    orig_nb_par_endEncoding = (ann_cb_void_fn)method_setImplementation(mPar, (IMP)hook_nb_par_endEncoding);
+                }
+            }
+            if (mBase) {
+                ann_nb_enc_hooked = 1;
+            }
+        }
+    }
+    if (ann_is_prox_ui() && !ann_hp_avp_hooked) {
+        Class avpCls = objc_getClass("AVPlayer");
+        if (avpCls != Nil) {
+            int acnt = 0;
+            Method mp = class_getInstanceMethod(avpCls, sel_registerName("play"));
+            if (mp && method_getImplementation(mp) != (IMP)hook_hp_avp_play) {
+                orig_hp_avp_play = (ann_hp_avp_play_fn)method_setImplementation(mp, (IMP)hook_hp_avp_play);
+                acnt++;
+            }
+            Method mr = class_getInstanceMethod(avpCls, sel_registerName("setRate:"));
+            if (mr && method_getImplementation(mr) != (IMP)hook_hp_avp_setRate) {
+                orig_hp_avp_setRate = (ann_hp_avp_setrate_fn)method_setImplementation(mr, (IMP)hook_hp_avp_setRate);
+                acnt++;
+            }
+            Class avqpCls = objc_getClass("AVQueuePlayer");
+            if (avqpCls != Nil) {
+                Method mi = class_getInstanceMethod(avqpCls, sel_registerName("insertItem:afterItem:"));
+                if (mi && method_getImplementation(mi) != (IMP)hook_hp_avqp_insert) {
+                    orig_hp_avqp_insert = (ann_hp_avqp_insert_fn)method_setImplementation(mi, (IMP)hook_hp_avqp_insert);
+                    acnt++;
+                }
+            }
+            if (acnt > 0) {
+                ann_hp_avp_hooked = 1;
+            }
+        }
+    }
     os_unfair_lock_unlock(&ann_late_lock);
     if (nb_lib_newly_installed > 0) {
         const char *prog = getprogname();
@@ -762,7 +1385,7 @@ static void ann_try_install_late_hooks(void) {
 
 static void ann_on_dyld_image_add(const struct mach_header *mh, intptr_t vmaddr_slide) {
     (void)mh; (void)vmaddr_slide;
-    if (!ann_nb_lib_hooked || !ann_nb_tex_hooked || !ann_nbheap_hooked || !ann_nbbuf_hooked || !ann_nbtex_view_hooked || !ann_blit_hooked || !ann_pui_hooked || !ann_xb_hooked) {
+    if (!ann_nb_lib_hooked || !ann_nb_tex_hooked || !ann_nbheap_hooked || !ann_nbbuf_hooked || !ann_nbtex_view_hooked || !ann_blit_hooked || !ann_nb_cb_hooked || !ann_nb_enc_hooked || !ann_pui_hooked || !ann_xb_hooked || (ann_is_prox_ui() && !ann_hp_avp_hooked)) {
         ann_try_install_late_hooks();
     }
 }
@@ -784,7 +1407,11 @@ static void ann_objc_registerClassPair(Class cls) {
                   strcmp(cname, "NBHeap") == 0 ||
                   strcmp(cname, "NBBuffer") == 0 ||
                   strcmp(cname, "NBTexture") == 0 ||
-                  strcmp(cname, "NBBlitEncoder") == 0)) {
+                  strcmp(cname, "NBBlitEncoder") == 0 ||
+                  strcmp(cname, "NBCommandBuffer") == 0 ||
+                  strcmp(cname, "NBEncoder") == 0 ||
+                  strcmp(cname, "NBDeferredRenderEncoder") == 0 ||
+                  strcmp(cname, "NBParallelRenderEncoder") == 0)) {
         ann_try_install_late_hooks();
     }
 }

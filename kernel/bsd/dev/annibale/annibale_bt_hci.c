@@ -47,8 +47,6 @@ extern kern_return_t thread_terminate(thread_t thread);
 #define OP_LE_SCAN_ENABLE       0x200c
 #define OP_QCA_LOGGING          0xfc17
 #define OP_QCA_SET_BAUDRATE     0xfc48
-#define QCA_BAUDRATE_115200     0x00
-#define QCA_BAUDRATE_3000000    0x0e
 
 /* Qualcomm's EDL commands, all behind opcode 0xfc00; WCN3991 and later answer with Command Complete, whose return
  * parameters (ev[6] on) are cresp (0 = done) and the request type again */
@@ -92,16 +90,22 @@ ms(uint32_t n)
  * reads the wrong length and swallows the real event behind it (an HCI Reset's Command Complete, for one). Bytes
  * outside any packet (in-band sleep FC/FD/FE, line noise) are dropped; the first few runs are shown.
  */
-static uint32_t
-hci_event(uint8_t *ev, uint32_t max, uint32_t wait_ms)
+static uint64_t
+hci_deadline(uint32_t wait_ms)
 {
-	static uint32_t log_packets;
-	uint64_t end, span;
-	uint32_t shown = 0;
+	uint64_t span;
 
 	nanoseconds_to_absolutetime((uint64_t)wait_ms * NSEC_PER_MSEC, &span);
-	end = mach_absolute_time() + span;
-	for (;;) {
+	return mach_absolute_time() + span;
+}
+
+static uint32_t
+hci_event(uint8_t *ev, uint32_t max, uint64_t deadline)
+{
+	static uint32_t log_packets;
+	uint32_t shown = 0;
+
+	while (mach_absolute_time() < deadline) {
 		uint32_t have, skip = 0, whole = 0;
 		const uint8_t *rx = annibale_bt_uart_rx(&have);
 
@@ -148,13 +152,11 @@ hci_event(uint8_t *ev, uint32_t max, uint32_t wait_ms)
 			annibale_bt_uart_take(n);
 			return kept;
 		}
-		if (mach_absolute_time() > end) {
-			return 0;
-		}
 		if (annibale_bt_uart_poll() == 0) {
 			delay_for_interval(100, NSEC_PER_USEC);
 		}
 	}
+	return 0;
 }
 
 static bool
@@ -184,20 +186,30 @@ hci_cmd(uint16_t op, const uint8_t *param, uint32_t n, uint8_t *ev, uint32_t max
 	if (!hci_send(op, param, n)) {
 		return 0;
 	}
-	for (int others = 0; others < 16; others++) {
-		uint32_t got = hci_event(ev, max, wait_ms);
+	uint64_t deadline = hci_deadline(wait_ms);
+	unsigned shown = 0;
+
+	for (;;) {
+		uint32_t got = hci_event(ev, max, deadline);
 
 		if (got == 0) {
 			bt_say("bt: command %#06x: no answer in %u ms\n", op, wait_ms);
 			return 0;
 		}
-		if ((ev[1] == EV_COMMAND_COMPLETE && got >= 6 && (ev[4] | ev[5] << 8) == op) ||
-		    (ev[1] == EV_COMMAND_STATUS && got >= 7 && (ev[5] | ev[6] << 8) == op)) {
+		if (ev[1] == EV_COMMAND_COMPLETE && got >= 6 && (ev[4] | ev[5] << 8) == op) {
+			/* All EDL requests use 0xfc00. Match subcommand so late replies do not collide. */
+			if (op != OP_EDL || n == 0 || got < 8 || ev[7] == param[0]) {
+				return got;
+			}
+		}
+		if (ev[1] == EV_COMMAND_STATUS && got >= 7 && (ev[5] | ev[6] << 8) == op) {
 			return got;
 		}
-		bt_say("bt: command %#06x: other event %#x, %u parameter bytes\n", op, ev[1], ev[2]);
+		if (shown < 4) {
+			bt_say("bt: command %#06x: other event %#x, %u parameter bytes\n", op, ev[1], ev[2]);
+			shown++;
+		}
 	}
-	return 0;
 }
 
 /* status 0 in a Command Complete of at least `least` bytes */
@@ -237,7 +249,7 @@ static void
 board_id(void)
 {
 	uint8_t cmd = EDL_BOARD_ID, ev[64];
-	uint32_t n = hci_cmd(OP_EDL, &cmd, 1, ev, sizeof(ev), 500);
+	uint32_t n = hci_cmd(OP_EDL, &cmd, 1, ev, sizeof(ev), 10000);
 
 	if (n >= 11 && ev[1] == EV_COMMAND_COMPLETE && ev[6] == 0 && ev[7] == EDL_BOARD_ID) {
 		chip.board = (uint16_t)(ev[9] << 8 | ev[10]);
@@ -286,10 +298,13 @@ nvm_edits(const uint8_t *data, uint32_t size, struct edit *edit, unsigned *count
 			break;
 		}
 		if (id == NVM_TAG_HCI && len >= 2 && *count + 2 <= 12) {
-			bt_say("bt: nvm: tag 17 (HCI transport) %02x %02x -> %02x 00: in-band sleep off, 115200\n", data[d],
-			    data[d + 1], data[d] & 0x7f);
+			uint32_t baud = annibale_bt_uart_get_baud();
+			uint8_t code = baud == BT_BAUD_HIGH ? QCA_BAUDRATE_3200000 :
+			    (baud == BT_BAUD_3M ? QCA_BAUDRATE_3000000 : QCA_BAUDRATE_115200);
+			bt_say("bt: nvm: tag 17 (HCI transport) %02x %02x -> %02x %02x: in-band sleep off, %u baud\n", data[d],
+			    data[d + 1], data[d] & 0x7f, code, baud);
 			edit[(*count)++] = (struct edit){ d, (uint8_t)(data[d] & 0x7f) };
-			edit[(*count)++] = (struct edit){ d + 1, 0 };
+			edit[(*count)++] = (struct edit){ d + 1, code };
 			hci = true;
 		} else if (id == NVM_TAG_DEEP_SLEEP && len >= 2 && *count + 2 <= 12) {
 			bt_say("bt: nvm: tag 27 (deep sleep) %02x %02x -> %02x 00\n", data[d], data[d + 1], data[d] & 0xfe);
@@ -381,7 +396,7 @@ download(const char *name, bool nvm)
 		}
 	}
 	if (!nvm && mode != 0) {
-		uint32_t got = hci_event(ev, sizeof(ev), 1000);
+		uint32_t got = hci_event(ev, sizeof(ev), hci_deadline(1000));
 
 		if (got) {
 			annibale_bt_hex("after the last piece", ev, got);
@@ -484,7 +499,7 @@ le_scan(void)
 	nanoseconds_to_absolutetime((uint64_t)SCAN_SECONDS * NSEC_PER_SEC, &span);
 	end = mach_absolute_time() + span;
 	while (mach_absolute_time() < end) {
-		uint32_t got = hci_event(ev, sizeof(ev), 200), at = 5;
+		uint32_t got = hci_event(ev, sizeof(ev), hci_deadline(200)), at = 5;
 
 		if (got < 5 || ev[1] != EV_LE_META || ev[3] != LE_ADVERTISING_REPORT) {
 			continue;
@@ -553,13 +568,19 @@ rom_answers(void)
 		ms(50);
 		(void)annibale_bt_uart_poll();
 		discard_startup_rx();
-		if (rom_version("from ROM")) {
-			return true;
+		for (unsigned p = 0; p < 2; p++) {
+			if (rom_version("from ROM")) {
+				return true;
+			}
+			ms(20);
 		}
 		/* whether anything at all comes back: an HCI Reset is answered by any HCI controller */
 		n = hci_cmd(OP_RESET, NULL, 0, ev, sizeof(ev), 500);
 		if (n) {
 			annibale_bt_hex("HCI Reset answer", ev, n);
+		}
+		if (rom_version("from ROM after reset")) {
+			return true;
 		}
 		annibale_bt_uart_status("after no version");
 	}
@@ -600,29 +621,167 @@ annibale_bt_hci_set_baudrate(uint32_t baud)
 	return true;
 }
 
+static uint32_t
+peri_read_event(uint8_t *ev, uint32_t max_len, uint32_t wait_ms, uint8_t *status_out)
+{
+	uint64_t deadline = hci_deadline(wait_ms);
+
+	if (status_out != NULL) {
+		*status_out = 0xffu;
+	}
+	while (mach_absolute_time() < deadline) {
+		uint32_t have = 0, skip = 0;
+		const uint8_t *rx = annibale_bt_uart_rx(&have);
+		while (skip < have && rx[skip] != QCA_PERI_PKT_EVT) {
+			skip++;
+		}
+		if (skip != 0) {
+			annibale_bt_uart_take(skip);
+			rx = annibale_bt_uart_rx(&have);
+		}
+		if (have >= 4 && rx[0] == QCA_PERI_PKT_EVT) {
+			uint32_t total = 4u + rx[3];
+			if (have >= total) {
+				uint32_t kept = total < max_len ? total : max_len;
+				memcpy(ev, rx, kept);
+				annibale_bt_uart_take(total);
+				if (status_out != NULL) {
+					*status_out = (ev[2] == EV_COMMAND_COMPLETE && ev[3] >= 4u) ? ev[7] : 0x00u;
+				}
+				return kept;
+			}
+		}
+		if (annibale_bt_uart_poll() == 0) {
+			delay_for_interval(100, NSEC_PER_USEC);
+		}
+	}
+	return 0;
+}
+
+static bool
+select_download_rate(uint32_t *peri_ok_out)
+{
+	uint32_t target = bt_is_peach ? BT_BAUD_HIGH : BT_BAUD_3M;
+	uint32_t arg = 0;
+
+	*peri_ok_out = 0;
+	if (PE_parse_boot_argn("bt_baud", &arg, sizeof(arg))) {
+		if (arg == BT_BAUD || arg == BT_BAUD_3M || arg == BT_BAUD_HIGH) {
+			target = arg;
+		}
+	}
+	if (target == BT_BAUD) {
+		bt_say("bt: baud: staying at 115200 (bt_baud=115200)\n");
+		return true;
+	}
+	uint8_t code = target == BT_BAUD_HIGH ? QCA_BAUDRATE_3200000 : QCA_BAUDRATE_3000000;
+	uint32_t soc = chip.soc;
+	uint16_t rom = chip.rom;
+	bool ok = false;
+
+	if (bt_is_peach) {
+		uint8_t pkt[7] = {
+			QCA_PERI_PKT_CMD, 0x00u,
+			(uint8_t)(QCA_PERI_OP_GENERIC & 0xffu),
+			(uint8_t)(QCA_PERI_OP_GENERIC >> 8),
+			0x02u, QCA_PERI_SUB_SET_BAUD, code
+		};
+		uint8_t ev[32], pst = 0xffu;
+		bt_say("bt: Peach PERI set-baud -> %u (code=%#x)\n", target, code);
+		annibale_bt_uart_flow_control(false);
+		bool sent = annibale_bt_uart_write(pkt, sizeof(pkt));
+		bool sw = false;
+		if (sent) {
+			ms(5);
+			sw = annibale_bt_uart_set_baud(target);
+		}
+		annibale_bt_uart_flow_control(true);
+		if (sw) {
+			uint32_t n = peri_read_event(ev, sizeof(ev), 1000u, &pst);
+			if (n != 0 && pst == 0x00u) {
+				(void)annibale_bt_uart_poll();
+				uint32_t left = 0;
+				(void)annibale_bt_uart_rx(&left);
+				if (left) {
+					annibale_bt_uart_take(left);
+				}
+				if (rom_version("at PERI rate") && soc == chip.soc && rom == chip.rom) {
+					ok = true;
+					*peri_ok_out = 1;
+				} else {
+					bt_say("bt: Peach PERI %u reply ok, but EDL version silent at new rate\n", target);
+				}
+			} else {
+				bt_say("bt: Peach PERI set-baud %u failed (n=%u st=%#x)\n", target, n, pst);
+			}
+		} else {
+			bt_say("bt: Peach PERI set-baud %u write/clock failed (sent=%d)\n", target, sent);
+		}
+	} else {
+		bt_say("bt: 0xFC48 set-baud -> %u (code=%#x)\n", target, code);
+		annibale_bt_uart_flow_control(false);
+		bool sent = hci_send(OP_QCA_SET_BAUDRATE, &code, 1);
+		bool sw = false;
+		if (sent) {
+			ms(5);
+			sw = annibale_bt_uart_set_baud(target);
+		}
+		annibale_bt_uart_flow_control(true);
+		if (sw && rom_version("at download rate") && soc == chip.soc && rom == chip.rom) {
+			ok = true;
+		}
+	}
+	if (ok) {
+		bt_say("bt: baud switch to %u confirmed!\n", target);
+		return true;
+	}
+	bt_say("bt: high-baud %u failed -> BT_EN-only reset and safe 115200 fallback\n", target);
+	mhi_pcie_bt_en_reset();
+	ms(100);
+	return rom_answers();
+}
+
 static void
 bring_up(uint32_t steps)
 {
 	uint8_t ev[64], addr[6] = { 0 };
 	char patch[32], nvm_used[32] = "";
-	uint32_t n, manufacturer = 0, devices;
+	uint32_t n, manufacturer = 0, devices, peri_ok = 0;
 	static const uint8_t logging_off[2] = { 0x14, 0x00 };
 
 	if (!annibale_bt_uart_open() || steps < 2) {
 		bt_say("bt: end after step 1\n");
 		return;
 	}
-	if (!rom_answers() || steps < 3) {
+	if (!rom_answers()) {
+		bt_say("bt: ROM handshake attempt 1 failed -> BT_EN-only 100 ms reset retry\n");
+		mhi_pcie_bt_en_reset();
+		ms(100);
+		if (!rom_answers()) {
+			bt_say("bt: end after step 2\n");
+			return;
+		}
+	}
+	if (steps < 3) {
 		bt_say("bt: end after step 2\n");
 		return;
 	}
-	snprintf(patch, sizeof(patch), bt_is_peach ? "brhbtfw%02x.tlv" : "hmtbtfw%02x.tlv", chip.rom_ver);
-	if (!download(patch, false)) {
+	if (!select_download_rate(&peri_ok)) {
+		annibale_bt_ios_set_diag(bt_is_peach, peri_ok, bt_piece);
+		bt_say("bt: stop: fallback 115200 handshake failed\n");
 		return;
 	}
+	annibale_bt_ios_set_diag(bt_is_peach, peri_ok, bt_piece);
+	snprintf(patch, sizeof(patch), bt_is_peach ? "brhbtfw%02x.tlv" : "hmtbtfw%02x.tlv", chip.rom_ver);
+	if (!download(patch, false)) {
+		annibale_bt_ios_set_diag(bt_is_peach, peri_ok, bt_piece);
+		return;
+	}
+	annibale_bt_ios_set_diag(bt_is_peach, peri_ok, bt_piece);
 	ms(10);
 	board_id();
 	if (!nvm(nvm_used, sizeof(nvm_used))) {
+		annibale_bt_ios_set_diag(bt_is_peach, peri_ok, bt_piece);
 		return;
 	}
 	n = hci_cmd(OP_QCA_LOGGING, logging_off, sizeof(logging_off), ev, sizeof(ev), 500);
@@ -662,6 +821,7 @@ bring_up(uint32_t steps)
 		}
 	}
 	if (steps >= 4) {
+		annibale_bt_ios_set_diag(bt_is_peach, peri_ok, bt_piece);
 		annibale_bt_ios_serve(addr);
 		bt_say("bt: done: ROM %02x board %#x, %s + %s, address %02x:%02x:%02x:%02x:%02x:%02x, manufacturer %#x, "
 		    "handed to bluetoothd\n", chip.rom_ver, chip.board, patch, nvm_used, addr[0], addr[1], addr[2], addr[3],

@@ -1097,15 +1097,49 @@ iris_dec_hvcc_format_supported(const uint8_t *data, size_t len, bool allow_p010,
 	}
 	uint8_t luma_m8 = data[17] & 0x07u;
 	uint8_t chroma_m8 = data[18] & 0x07u;
+	uint8_t depth = 0u;
 	if (luma_m8 == 0u && chroma_m8 == 0u) {
-		*out_depth = 8u;
-		return true;
+		depth = 8u;
+	} else if (luma_m8 == 2u && chroma_m8 == 2u && allow_p010) {
+		depth = 10u;
+	} else {
+		return false;
 	}
-	if (luma_m8 == 2u && chroma_m8 == 2u && allow_p010) {
-		*out_depth = 10u;
-		return true;
+	/*
+	 * Reject multi-layer HEVC (HEVC-with-Alpha / MV-HEVC) because SM8750 Iris VPU35
+	 * is single-layer only; feeding layer-1 NALs causes per-frame EBUSY/session churn.
+	 * Returning false makes VideoToolbox fall back transparently to Apple SW decode.
+	 */
+	uint8_t num_arrays = data[22];
+	size_t off = 23u;
+	for (uint8_t a = 0; a < num_arrays; a++) {
+		if (off + 3u > len) {
+			return false;
+		}
+		uint16_t num_nalus = (uint16_t)(((uint16_t)data[off + 1u] << 8) | data[off + 2u]);
+		off += 3u;
+		for (uint16_t i = 0; i < num_nalus; i++) {
+			if (off + 2u > len) {
+				return false;
+			}
+			uint16_t nlen = (uint16_t)(((uint16_t)data[off] << 8) | data[off + 1u]);
+			off += 2u;
+			if (off + nlen > len) {
+				return false;
+			}
+			if (nlen >= 2u) {
+				const uint8_t *nal = data + off;
+				uint8_t nuh_layer_id = (uint8_t)(((nal[0] & 0x01u) << 5) | ((nal[1] >> 3) & 0x1fu));
+				uint8_t nal_type = (uint8_t)((nal[0] >> 1) & 0x3fu);
+				if (nuh_layer_id != 0u || (nal_type == 39u && nlen >= 3u && nal[2] == 0xa5u)) {
+					return false;
+				}
+			}
+			off += nlen;
+		}
 	}
-	return false;
+	*out_depth = depth;
+	return true;
 }
 
 static bool
