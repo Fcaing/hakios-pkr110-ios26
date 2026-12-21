@@ -64,7 +64,7 @@
 ## 快速开始
 
 - **Windows 下载源码 ZIP 一键构建**：在 GitHub 点击 `Code -> Download ZIP` 解压后，直接双击根目录的 **`build.cmd`**（或在 PowerShell 执行 `.\build.cmd`）。脚本会自动校验 WSL2、转换 CRLF 换行符，一键编译 `xnuloader`（`loader.efi`、`loader-phone.efi`）、`usbcdc`（`libPkr110UsbCdc.a`）与 XNU 12377.121.6 内核（`mach.development.bcm2837`），若 `inputs/` 中放有设备专有文件还会自动打包 96 MiB AVB 启动镜像，产物输出至 `out\` 并附带 `SHA256SUMS.txt`。详见 [Documentation/building.md](Documentation/building.md)。
-- **安全 RAM-boot 与 `boot_b` 刷写**（严禁触碰 `boot_a` 原厂安卓）：详见 [Documentation/flashing.md](Documentation/flashing.md)
+- **一键 RAM-boot 测试 / 安全刷入 `boot_b`**：双击 **`ramboot.cmd`**（仅 RAM 启动，不改任何分区）、**`flash-bootb.cmd`**（仅刷入 `boot_b`，需输入 `YES` 确认，永不动 `boot_a` 原厂安卓）或 **`switch-android.cmd`**（切回原厂安卓 `a` 槽位）；支持拖放 `.img` 与自动下载官方 `platform-tools`。详见 [Documentation/flashing.md](Documentation/flashing.md)
 - **一键安装解密 IPA**（Windows PowerShell，连接 iOS 26 USB）：
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\你的目录\App.ipa"

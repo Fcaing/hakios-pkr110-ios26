@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One-click WSL orchestrator for OnePlus Ace 5 Pro (pkr110) iOS 26.6.2 source ZIP builds.
-# Env vars: REPO, WORK, TARGET (all|check|deps|xnuloader|usbcdc|kernel|bootimg),
-#           OUT_DIR, WIN_OUT_DIR, JOBS, NO_APT (0|1).
+# Zero-cache capable WSL orchestrator for OnePlus Ace 5 Pro (pkr110) iOS 26.6.2 source ZIP builds.
+# Env vars: REPO, WORK, TARGET (all|check|deps|xnuloader|ath12k|usbcdc|kernel|bootimg),
+#           OUT_DIR, WIN_OUT_DIR, JOBS, NO_APT (0|1), FORCE_FRESH (0|1).
 set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -10,39 +10,39 @@ OUT_DIR="${OUT_DIR:-$WORK/out}"
 WIN_OUT_DIR="${WIN_OUT_DIR:-}"
 TARGET="${TARGET:-all}"
 NO_APT="${NO_APT:-0}"
+FORCE_FRESH="${FORCE_FRESH:-0}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
 
 [ -f "$REPO/pkr110-build.conf" ] && { set -a; source "$REPO/pkr110-build.conf"; set +a; }
 
-# Auto-detect existing local toolchains/caches if present; otherwise place under $WORK
 pick_dir() {
     local var_val="$1"; shift
     if [ -n "$var_val" ] && [ -e "$var_val" ]; then echo "$var_val"; return; fi
-    for c in "$@"; do
-        if [ -e "$c" ]; then echo "$c"; return; fi
-    done
+    if [ "$FORCE_FRESH" != "1" ]; then
+        for c in "$@"; do
+            if [ -e "$c" ]; then echo "$c"; return; fi
+        done
+    fi
     echo "$1"
 }
 
 export XNUDEPS="${XNUDEPS:-$(pick_dir "${XNUDEPS:-}" /root/k90-port/xnu26-deps "$WORK/xnu26-deps")}"
 export SRC_DEPS="${SRC_DEPS:-$(pick_dir "${SRC_DEPS:-}" /root/xnu-12377-hakios-deps "$WORK/xnu-12377-deps")}"
-export CCTOOLS="${CCTOOLS:-$(pick_dir "${CCTOOLS:-}" /opt/arm64e-tools/bin "$WORK/arm64e-tools/bin")}"
-export HAKIOS_DIR="${HAKIOS_DIR:-$(pick_dir "${HAKIOS_DIR:-}" /root/hakios "$WORK/hakios")}"
+export CCTOOLS="${CCTOOLS:-$(pick_dir "${CCTOOLS:-}" /opt/arm64e-tools/bin "$HOME/theos/toolchain/linux/iphone/bin" "$WORK/cctools-theos/linux/iphone/bin")}"
 export K90_KERNEL="${K90_KERNEL:-$(pick_dir "${K90_KERNEL:-}" /root/k90-port/hackios-xnu-kernel /root/refs/hackios-redmi-k90-annibale/hackios-xnu-kernel "$WORK/hackios-xnu-kernel")}"
 export THEOS_SDK="${THEOS_SDK:-$(pick_dir "${THEOS_SDK:-}" /root/theos/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/iPhoneOS16.5.sdk" "$WORK/theos/sdks/iPhoneOS16.5.sdk")}"
-export ATH12K_OBJ="${ATH12K_OBJ:-$(pick_dir "${ATH12K_OBJ:-}" "$K90_KERNEL/xnu-deps/build/ath12k/out/ath12k.o" "$WORK/ath12k.o")}"
+export ATH12K_OBJ="${ATH12K_OBJ:-$(pick_dir "${ATH12K_OBJ:-}" "$K90_KERNEL/xnu-deps/build/ath12k/out/ath12k.o" "$WORK/ath12k-build/out/ath12k.o")}"
 export USBCDC_LIB="${USBCDC_LIB:-$XNUDEPS/build/usbcdc/libPkr110UsbCdc.a}"
+export TC_HOST="${TC_HOST:-$REPO/toolchain/host}"
 
-# Reuse existing XNU tree if present, otherwise prepare a dedicated copy under $WORK
 if [ -z "${XNU_SRC:-}" ]; then
-    if [ -d "/root/k90-port/xnu26-pkr110/osfmk" ]; then
+    if [ "$FORCE_FRESH" != "1" ] && [ -d "/root/k90-port/xnu26-pkr110/osfmk" ]; then
         export XNU_SRC="/root/k90-port/xnu26-pkr110"
     else
         export XNU_SRC="$WORK/xnu26-pkr110"
     fi
 fi
 
-# Discover LLVM/Clang
 if [ -z "${XNU_CLANG_DIR:-}" ]; then
     if [ -x /usr/lib/llvm-19/bin/clang ]; then
         export XNU_CLANG_DIR=/usr/lib/llvm-19/bin
@@ -58,56 +58,33 @@ mkdir -p "$WORK" "$OUT_DIR"
 
 say() { echo; echo "=== pkr110-build: $*"; }
 die() { echo "ERROR: pkr110-build: $*" >&2; exit 1; }
+have_cctools() { [ -x "$CCTOOLS/aarch64-apple-darwin-ld" ] || [ -x "$CCTOOLS/ld" ]; }
 
 step_check() {
-    say "check (REPO=$REPO, WORK=$WORK, TARGET=$TARGET, JOBS=$JOBS)"
+    say "check (REPO=$REPO, WORK=$WORK, TARGET=$TARGET, JOBS=$JOBS, FORCE_FRESH=$FORCE_FRESH)"
     echo "  XNU_CLANG_DIR = $XNU_CLANG_DIR"
-    echo "  XNU_SRC       = $XNU_SRC ($( [ -d "$XNU_SRC/osfmk" ] && echo OK || echo MISSING ))"
-    echo "  XNUDEPS       = $XNUDEPS ($( [ -d "$XNUDEPS" ] && echo OK || echo MISSING ))"
-    echo "  SRC_DEPS      = $SRC_DEPS ($( [ -d "$SRC_DEPS" ] && echo OK || echo MISSING ))"
-    echo "  CCTOOLS       = $CCTOOLS ($( [ -x "$CCTOOLS/aarch64-apple-darwin-ld" ] && echo OK || echo MISSING ))"
-    echo "  THEOS_SDK     = $THEOS_SDK ($( [ -d "$THEOS_SDK" ] && echo OK || echo MISSING ))"
-    echo "  HAKIOS_DIR    = $HAKIOS_DIR ($( [ -d "$HAKIOS_DIR" ] && echo OK || echo MISSING ))"
-    echo "  K90_KERNEL    = $K90_KERNEL ($( [ -d "$K90_KERNEL" ] && echo OK || echo MISSING ))"
-    echo "  ATH12K_OBJ    = $ATH12K_OBJ ($( [ -f "$ATH12K_OBJ" ] && echo OK || echo MISSING ))"
-    echo "  USBCDC_LIB    = $USBCDC_LIB ($( [ -f "$USBCDC_LIB" ] && echo OK || echo MISSING ))"
-    local miss=""
-    for t in python3 make bison flex gawk m4 tcsh unifdef git curl rsync; do
-        command -v "$t" >/dev/null 2>&1 || miss="$miss $t"
-    done
-    [ -x "$XNU_CLANG_DIR/clang" ] || command -v clang-19 >/dev/null 2>&1 || command -v clang >/dev/null 2>&1 || miss="$miss clang"
-    [ -x "$XNU_CLANG_DIR/lld-link" ] || command -v lld-link-19 >/dev/null 2>&1 || command -v lld-link >/dev/null 2>&1 || miss="$miss lld-link"
-    if [ -n "$miss" ]; then
-        echo "  Missing host tools:$miss"
-        [ "$TARGET" = "check" ] && return 1 || true
-    else
-        echo "  Host tools    = OK"
-    fi
+    echo "  TC_HOST       = $TC_HOST ($( [ -d "$TC_HOST/bin" ] && echo OK || echo MISSING ))"
+    echo "  WIFI_LX       = $REPO/wifi/lx ($( [ -d "$REPO/wifi/lx" ] && echo OK || echo MISSING ))"
+    echo "  XNU_SRC       = $XNU_SRC ($( [ -d "$XNU_SRC/osfmk" ] && echo OK || echo WILL_FETCH ))"
+    echo "  XNUDEPS       = $XNUDEPS ($( [ -d "$XNUDEPS" ] && echo OK || echo WILL_CREATE ))"
+    echo "  SRC_DEPS      = $SRC_DEPS ($( [ -d "$SRC_DEPS/libdispatch" ] && echo OK || echo WILL_FETCH ))"
+    echo "  CCTOOLS       = $CCTOOLS ($( have_cctools && echo OK || echo WILL_FETCH ))"
+    echo "  THEOS_SDK     = $THEOS_SDK ($( [ -d "$THEOS_SDK/usr/include" ] && echo OK || echo WILL_FETCH ))"
+    echo "  K90_KERNEL    = $K90_KERNEL ($( [ -d "$K90_KERNEL/prebuilt" ] && echo OK || echo WILL_FETCH ))"
+    echo "  ATH12K_OBJ    = $ATH12K_OBJ ($( [ -f "$ATH12K_OBJ" ] && echo OK || echo WILL_BUILD ))"
+    echo "  USBCDC_LIB    = $USBCDC_LIB ($( [ -f "$USBCDC_LIB" ] && echo OK || echo WILL_BUILD ))"
 }
 
 step_deps() {
-    if [ "$NO_APT" != "1" ] && command -v apt-get >/dev/null 2>&1; then
-        say "Installing Ubuntu build dependencies via apt-get"
-        sudo_cmd=""
-        [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo_cmd="sudo"
-        $sudo_cmd apt-get update -qq
-        $sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            clang-19 lld-19 llvm-19 python3 make bison flex gawk m4 tcsh unifdef git curl rsync zlib1g-dev \
-            || $sudo_cmd env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            clang lld llvm python3 make bison flex gawk m4 tcsh unifdef git curl rsync zlib1g-dev
-    fi
-    if [ ! -d "$K90_KERNEL/.git" ] && [ ! -d "$K90_KERNEL/prebuilt" ]; then
-        say "Cloning pinned hackios-xnu-kernel into $K90_KERNEL"
+    say "Bootstrapping open-source build dependencies (setup_xnu_deps.sh)"
+    export WORK SRC_DEPS THEOS_SDK CCTOOLS FORCE_FRESH NO_APT JOBS
+    bash "$REPO/scripts/wsl/setup_xnu_deps.sh"
+    if [ ! -d "$K90_KERNEL/prebuilt" ]; then
+        say "Cloning hackios-xnu-kernel (for mkbootimg.py/avbtool.py) into $K90_KERNEL"
         git clone --depth 1 https://github.com/iola1999/hackios-xnu-kernel.git "$K90_KERNEL"
     fi
-    if [ ! -d "$THEOS_SDK/usr/include" ]; then
-        say "Fetching iPhoneOS16.5.sdk from theos/sdks"
-        mkdir -p "$(dirname "$THEOS_SDK")"
-        local tmp_sdks="$WORK/theos-sdks-tmp"
-        rm -rf "$tmp_sdks"
-        git clone --depth 1 https://github.com/theos/sdks.git "$tmp_sdks"
-        mv "$tmp_sdks/iPhoneOS16.5.sdk" "$THEOS_SDK"
-        rm -rf "$tmp_sdks"
+    if ! have_cctools && [ -x "$WORK/cctools-theos/linux/iphone/bin/ld" ]; then
+        export CCTOOLS="$WORK/cctools-theos/linux/iphone/bin"
     fi
 }
 
@@ -134,11 +111,22 @@ step_xnuloader() {
     ls -lh "$OUT_DIR/loader.efi" "$OUT_DIR/loader-phone.efi"
 }
 
+step_ath12k() {
+    if [ "$FORCE_FRESH" != "1" ] && [ -f "$ATH12K_OBJ" ]; then
+        say "ath12k.o already present at $ATH12K_OBJ"
+        return 0
+    fi
+    say "Building QCC2072 ath12k.o from Linux 7.0.14 + 12 .peach overlays + FreeBSD 15.1 LinuxKPI"
+    export REPO WORK XNUDEPS CCTOOLS XNU_CLANG_DIR JOBS ATH12K_OBJ
+    bash "$REPO/scripts/wsl/mk_ath12k_pkr110.sh"
+}
+
 step_prepare_xnu() {
     if [ -d "$XNU_SRC/osfmk" ] && [ -f "$XNU_SRC/bsd/dev/annibale/annibale_modem.c" ]; then
         say "Syncing repo kernel/ overlay into existing $XNU_SRC"
     else
         say "Cloning Apple xnu-12377.121.6 into $XNU_SRC"
+        rm -rf "$XNU_SRC"
         git clone --depth 1 --branch xnu-12377.121.6 https://github.com/apple-oss-distributions/xnu.git "$XNU_SRC"
         echo 'BUILD/' >> "$XNU_SRC/.git/info/exclude"
         if [ -f "$REPO/kernel/patches/xnu26-pkr110-core.patch" ]; then
@@ -168,24 +156,28 @@ step_usbcdc() {
 
 step_kernel() {
     step_prepare_xnu
-    if [ ! -x "$CCTOOLS/aarch64-apple-darwin-ld" ]; then
-        die "Missing cctools-port ARM64 Mach-O ld at $CCTOOLS/aarch64-apple-darwin-ld (see Documentation/building.md)"
+    have_cctools || die "Missing ARM64 Mach-O cctools at $CCTOOLS (run build.cmd -Target deps)"
+    [ -f "$ATH12K_OBJ" ] || step_ath12k
+
+    export REPO TC_HOST XNU_SRC XNUDEPS SRC_DEPS CCTOOLS THEOS_SDK ATH12K_OBJ USBCDC_LIB JOBS XNU_CLANG_DIR
+    local c_rec="$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
+    if [ ! -f "$USBCDC_LIB" ]; then
+        say "Cold build: compiling kernel objects first to generate startup.o.json"
+        mkdir -p "$(dirname "$USBCDC_LIB")"
+        ANNIBALE_OBJECTS="$ATH12K_OBJ" bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build || true
+        if [ -f "$c_rec" ]; then
+            step_usbcdc
+        fi
     fi
-    if [ ! -d "$SRC_DEPS/libdispatch" ] || [ ! -d "$HAKIOS_DIR/kernel/host" ]; then
-        die "Missing XNU host deps (SRC_DEPS=$SRC_DEPS, HAKIOS_DIR=$HAKIOS_DIR). Set paths in pkr110-build.conf (see Documentation/building.md)."
-    fi
-    if [ ! -f "$ATH12K_OBJ" ]; then
-        die "Missing ath12k.o at $ATH12K_OBJ (build from kernel/patches/ath12k/*.peach or set ATH12K_OBJ in pkr110-build.conf)."
-    fi
+
     say "Building XNU 12377.121.6 kernel (mach.development.bcm2837)"
-    export XNU_SRC XNUDEPS SRC_DEPS CCTOOLS HAKIOS_DIR THEOS_SDK ATH12K_OBJ USBCDC_LIB JOBS XNU_CLANG_DIR
     bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build
     cp -f "$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837" "$OUT_DIR/mach.development.bcm2837"
     ls -lh "$OUT_DIR/mach.development.bcm2837"
 }
 
 step_bootimg() {
-    say "Checking optional inputs/ for 96 MiB AVB boot image packing"
+    say "Checking inputs/ for 96 MiB AVB boot image packing"
     local fdt="${FDT_PATH:-$INPUTS_DIR/pkr110.fdt}"
     local bootshim="${BOOTSHIM_PATH:-$INPUTS_DIR/BootShim.bin}"
     local ramdisk="${RAMDISK_PATH:-$INPUTS_DIR/root-pkr110.apfs}"
@@ -207,13 +199,13 @@ step_bootimg() {
     fi
     [ -f "$mkbootimg" ] || missing+=("mkbootimg.py (in K90_KERNEL/prebuilt/uefi/)")
     [ -f "$avbtool" ] || missing+=("avbtool.py (in K90_KERNEL/prebuilt/avb/)")
-    [ -f "$kern" ] || missing+=("out/mach.development.bcm2837 (build kernel first)")
-    [ -f "$loader" ] || missing+=("out/loader-phone.efi (build xnuloader first)")
+    [ -f "$kern" ] || missing+=("out/mach.development.bcm2837")
+    [ -f "$loader" ] || missing+=("out/loader-phone.efi")
 
     if [ "${#missing[@]}" -gt 0 ]; then
-        echo "  [SKIP] Boot image packing skipped because proprietary/device-specific inputs are absent:"
+        echo "  [SKIP] Boot image packing skipped (missing device-specific inputs):"
         for m in "${missing[@]}"; do echo "    - $m"; done
-        echo "  Place your own extracted files in inputs/ (see inputs/README.md) and run: build.cmd -Target bootimg"
+        echo "  Place your extracted files in inputs/ (see inputs/README.md) and run: build.cmd -Target bootimg"
         return 0
     fi
 
@@ -234,6 +226,7 @@ step_bootimg() {
         --mkbootimg "$mkbootimg" \
         --avbtool "$avbtool" \
         --out-dir "$OUT_DIR" \
+        --clang "$XNU_CLANG_DIR/clang" \
         ${EXTRA_CMDLINE:+--extra-cmdline "$EXTRA_CMDLINE"}
 }
 
@@ -260,28 +253,25 @@ case "$TARGET" in
     check)     step_check ;;
     deps)      step_deps; step_check ;;
     xnuloader) step_check; step_xnuloader; write_sums_and_export ;;
+    ath12k)    step_check; step_ath12k ;;
     usbcdc)    step_check; step_usbcdc; write_sums_and_export ;;
-    kernel)    step_check; step_kernel; write_sums_and_export ;;
+    kernel)    step_check; step_deps; step_kernel; write_sums_and_export ;;
     bootimg)   step_bootimg; write_sums_and_export ;;
     all)
         step_check
-        if [ "$NO_APT" != "1" ]; then step_deps; fi
+        step_deps
         step_xnuloader
-        if [ -x "$CCTOOLS/aarch64-apple-darwin-ld" ] && [ -d "$SRC_DEPS/libdispatch" ] && [ -f "$ATH12K_OBJ" ]; then
-            step_kernel
-            if [ -f "$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ]; then
-                local_prev=""
-                [ -f "$USBCDC_LIB" ] && local_prev="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
-                step_usbcdc
-                local_new="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
-                if [ "$local_prev" != "$local_new" ]; then
-                    say "libPkr110UsbCdc.a updated; relinking kernel"
-                    step_kernel
-                fi
+        step_ath12k
+        step_kernel
+        if [ -f "$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ]; then
+            prev_sha=""
+            [ -f "$USBCDC_LIB" ] && prev_sha="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
+            step_usbcdc
+            new_sha="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
+            if [ "$prev_sha" != "$new_sha" ]; then
+                say "libPkr110UsbCdc.a updated; relinking kernel"
+                step_kernel
             fi
-        else
-            echo "  [WARN] XNU Mach-O toolchain/deps not found; built xnuloader only."
-            echo "         Configure pkr110-build.conf (see Documentation/building.md) and re-run build.cmd."
         fi
         step_bootimg
         write_sums_and_export

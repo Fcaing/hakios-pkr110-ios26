@@ -40,3 +40,4 @@ inputs/*.apfs
 inputs/*.fdt
 inputs/*.dtb
 inputs/*.fd
+tools/platform-tools/

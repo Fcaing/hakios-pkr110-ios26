@@ -1,11 +1,12 @@
 param(
-    [ValidateSet("all", "check", "deps", "xnuloader", "usbcdc", "kernel", "bootimg")]
+    [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "bootimg")]
     [string]$Target = "all",
     [string]$Distro = "",
     [string]$WorkDir = "/root/pkr110-oneclick",
     [string]$OutDir = "",
     [int]$Jobs = 0,
     [switch]$NoApt,
+    [switch]$ForceFresh,
     [switch]$Help
 )
 
@@ -84,6 +85,7 @@ if ($rc -ne 0) {
 $WslRepoSrc = Convert-ToWslPath $RepoRoot
 $WslOutDir  = Convert-ToWslPath $OutDir
 $NoAptVal = if ($NoApt) { "1" } else { "0" }
+$FreshVal = if ($ForceFresh) { "1" } else { "0" }
 $JobsVal = if ($Jobs -gt 0) { "$Jobs" } else { "" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -112,7 +114,7 @@ if ($rc -ne 0) {
 
 # Run WSL orchestrator
 Write-Host "=== Running scripts/wsl/pkr110-build.sh (TARGET=$Target) ==="
-$runCmd = "set -euo pipefail; export REPO='$WorkDir/repo' WORK='$WorkDir' OUT_DIR='$WorkDir/out' TARGET='$Target' NO_APT='$NoAptVal' WIN_OUT_DIR='$WslOutDir'; "
+$runCmd = "set -euo pipefail; export REPO='$WorkDir/repo' WORK='$WorkDir' OUT_DIR='$WorkDir/out' TARGET='$Target' NO_APT='$NoAptVal' FORCE_FRESH='$FreshVal' WIN_OUT_DIR='$WslOutDir'; "
 if (-not [string]::IsNullOrWhiteSpace($JobsVal)) {
     $runCmd += "export JOBS='$JobsVal'; "
 }

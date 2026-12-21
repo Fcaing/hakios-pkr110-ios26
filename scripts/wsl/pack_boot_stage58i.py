@@ -98,13 +98,15 @@ def main() -> int:
     img_out = args.out_dir / "boot-ios-pkr110-stage58i.img"
     xl = repo / "xnuloader"
 
+    xl_loader = xl / "loader-phone.efi"
+    if args.loader_phone.resolve() != xl_loader.resolve():
+        shutil.copy2(args.loader_phone, xl_loader)
     subprocess.run([
         "python3", str(xl / "mkstandalone.py"),
         "--no-lz4",
         "-k", str(args.kernel),
         "-r", str(args.ramdisk),
         "-b", str(args.flashboot),
-        "-l", str(args.loader_phone),
         "--identity", "v57",
         "--memsize", "340000000",
         "--cmdline", cmdline,

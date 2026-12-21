@@ -1,5 +1,12 @@
 # Changelog
 
+## Stage 58i+ (Zero-Cache Cold Build & One-Click Flash/RAM-Boot)
+- Bundled self-contained `toolchain/host/` wrappers (`iig`, `xnu-clang`, `hostinc/`, `pthread_inc/`, `iig-impl/`) and clean `wifi/lx/` LinuxKPI glue (removed external `/root/hakios` dependency).
+- Added `scripts/wsl/setup_xnu_deps.sh` (auto-fetches pinned `AvailabilityVersions`, `libdispatch`, `libpthread`, builds `mig`/`tcsh`/`unifdef`, fetches `MacOSX13.3/26.5.sdk` headers, `iPhoneOS16.5.sdk`, and prebuilt Linux `cctools`) and `scripts/wsl/mk_ath12k_pkr110.sh` (builds `ath12k.o` from Linux `7.0.14` + 12 QCC2072 `.peach` overlays + FreeBSD `15.1` LinuxKPI).
+- Added one-click Windows launchers: `ramboot.cmd`, `flash-bootb.cmd`, `switch-android.cmd`, and `scripts/windows/flash-pkr110.ps1` (supports drag-and-drop `.img`, `-DryRun`, `-FromAdb`, `-AutoDownloadPlatformTools`, hard-locked against touching `boot_a`).
+- Fixed `pack_boot_stage58i.py` `mkstandalone.py` invocation (drop `-l`, sync `loader-phone.efi` in place).
+- Verified end-to-end: ZIP + `inputs/` built `boot-ios-pkr110-stage58i.img` (`100,663,296 B`, `boot_image_is_loader -> 1`), kernel `SHA256=93753eab...cff1` (bit-for-bit identical); `mk_ath12k_pkr110.sh` built `ath12k.o` (`892,792 B`, 4 exports); all 3 flash `.cmd -DryRun` tests passed.
+
 ## Stage 58i+ (Windows One-Click ZIP Build)
 - Added root **`build.cmd`**, **`scripts/windows/build-pkr110.ps1`**, **`scripts/wsl/pkr110-build.sh`**, and portable **`scripts/wsl/pack_boot_stage58i.py`**.
 - Parameterized `scripts/wsl/build_xnu26_wsl.sh` and `scripts/wsl/build_usbcdc_pkr110.py` via environment variables (`pkr110-build.conf.example` + `inputs/README.md`).

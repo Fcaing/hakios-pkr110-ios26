@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+TC_HOST="${TC_HOST:-$REPO/toolchain/host}"
 export XNU_SRC="${XNU_SRC:-/root/k90-port/xnu26-pkr110}"
 export XNUDEPS="${XNUDEPS:-/root/k90-port/xnu26-deps}"
 SRC_DEPS="${SRC_DEPS:-/root/xnu-12377-hakios-deps}"
 CCTOOLS="${CCTOOLS:-/opt/arm64e-tools/bin}"
 CCTOOLS_LIB="${CCTOOLS_LIB:-$(dirname "$CCTOOLS")/lib}"
-HAKIOS_DIR="${HAKIOS_DIR:-/root/hakios}"
 THEOS_SDK="${THEOS_SDK:-/root/theos/sdks/iPhoneOS16.5.sdk}"
 export LD_LIBRARY_PATH="${CCTOOLS_LIB}:${LD_LIBRARY_PATH:-}"
 export XNU_SDK_VERSION="${XNU_SDK_VERSION:-16.5}"
@@ -15,60 +16,73 @@ export XNU_PLATFORM_PATH="${XNU_PLATFORM_PATH:-$XNUDEPS/sdk/Platforms/iPhoneOS.p
 if [ -z "${XNU_CLANG_DIR:-}" ]; then
     XNU_CLANG_DIR=$(cat "$SRC_DEPS/host/clang-dir" 2>/dev/null || echo /usr/lib/llvm-19/bin)
 fi
-[ -x "$XNU_CLANG_DIR/clang" ] || XNU_CLANG_DIR=/usr/bin
+[ -x "$XNU_CLANG_DIR/clang" ] || XNU_CLANG_DIR="$(dirname "$(command -v clang-19 || command -v clang)")"
 export XNU_CLANG_DIR
 export XNU_ARCH=arm64
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
-ATH12K_OBJ="${ATH12K_OBJ:-/root/k90-port/hackios-xnu-kernel/xnu-deps/build/ath12k/out/ath12k.o}"
+ATH12K_OBJ="${ATH12K_OBJ:-$XNUDEPS/build/ath12k/out/ath12k.o}"
 USBCDC_LIB="${USBCDC_LIB:-$XNUDEPS/build/usbcdc/libPkr110UsbCdc.a}"
 
-echo "=== Setting up $XNUDEPS (clang=$XNU_CLANG_DIR, cctools=$CCTOOLS, jobs=$JOBS) ==="
-mkdir -p "$XNUDEPS/host/bin" "$XNUDEPS/build/firehose" "$XNUDEPS/build/pthread" "$XNUDEPS/sdk/Platforms/iPhoneOS.platform"
+echo "=== Setting up $XNUDEPS (clang=$XNU_CLANG_DIR, cctools=$CCTOOLS, tc_host=$TC_HOST, jobs=$JOBS) ==="
+mkdir -p "$XNUDEPS/host/bin" "$XNUDEPS/build/firehose" "$XNUDEPS/build/pthread" "$XNUDEPS/iig-impl" "$XNUDEPS/sdk/Platforms/iPhoneOS.platform"
 echo "$XNU_CLANG_DIR" > "$XNUDEPS/host/clang-dir"
 
-for d in AvailabilityVersions libdispatch libpthread MacOSX13.3.sdk MacOSX26.5.sdk hostinc iig-impl; do
+for d in AvailabilityVersions libdispatch libpthread MacOSX13.3.sdk MacOSX26.5.sdk; do
     if [ -e "$SRC_DEPS/$d" ]; then
         ln -sfn "$SRC_DEPS/$d" "$XNUDEPS/$d"
     fi
 done
 
-if [ -d "$HAKIOS_DIR/kernel/deps/host/bin" ]; then
-    for t in codesign install plutil sw_vers xcrun; do
-        cp -f "$HAKIOS_DIR/kernel/deps/host/bin/$t" "$XNUDEPS/host/bin/$t"
+if [ -d "$TC_HOST/hostinc" ]; then
+    ln -sfn "$TC_HOST/hostinc" "$XNUDEPS/hostinc"
+elif [ -e "$SRC_DEPS/hostinc" ]; then
+    ln -sfn "$SRC_DEPS/hostinc" "$XNUDEPS/hostinc"
+fi
+if [ -d "$TC_HOST/iig-impl" ]; then
+    cp -f "$TC_HOST/iig-impl/"* "$XNUDEPS/iig-impl/" 2>/dev/null || true
+elif [ -d "$SRC_DEPS/iig-impl" ]; then
+    ln -sfn "$SRC_DEPS/iig-impl" "$XNUDEPS/iig-impl"
+fi
+if [ -d "$TC_HOST/bin" ]; then
+    for t in codesign install plutil sw_vers xcrun iig xnu-clang; do
+        cp -f "$TC_HOST/bin/$t" "$XNUDEPS/host/bin/$t"
         chmod +x "$XNUDEPS/host/bin/$t"
     done
-fi
-if [ -d "$HAKIOS_DIR/kernel/host" ]; then
-    cp -f "$HAKIOS_DIR/kernel/host/iig" "$XNUDEPS/host/bin/iig"
-    cp -f "$HAKIOS_DIR/kernel/host/xnu-clang" "$XNUDEPS/host/bin/xnu-clang"
-    chmod +x "$XNUDEPS/host/bin/iig" "$XNUDEPS/host/bin/xnu-clang"
     ln -sfn xnu-clang "$XNUDEPS/host/bin/xnu-clang++"
 fi
 
-# Host build tools
 for t in mig migcom tcsh unifdef unzbm; do
     if [ -e "$SRC_DEPS/stage1/host/bin/$t" ]; then
         ln -sfn "$SRC_DEPS/stage1/host/bin/$t" "$XNUDEPS/host/bin/$t"
+    elif command -v "$t" >/dev/null 2>&1; then
+        ln -sfn "$(command -v "$t")" "$XNUDEPS/host/bin/$t"
     fi
 done
 command -v gawk >/dev/null 2>&1 && ln -sfn "$(command -v gawk)" "$XNUDEPS/host/bin/awk"
 [ -e "$XNUDEPS/host/bin/tcsh" ] && ln -sfn tcsh "$XNUDEPS/host/bin/csh"
 
-# cctools-port ld64 + Mach-O tools
-for t in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
-    if [ -e "$CCTOOLS/aarch64-apple-darwin-$t" ]; then
-        ln -sfn "$CCTOOLS/aarch64-apple-darwin-$t" "$XNUDEPS/host/bin/$t"
+pick_cc_tool() {
+    local t="$1"
+    if [ -x "$CCTOOLS/aarch64-apple-darwin-$t" ]; then
+        echo "$CCTOOLS/aarch64-apple-darwin-$t"
+    elif [ -x "$CCTOOLS/$t" ]; then
+        echo "$CCTOOLS/$t"
     fi
+}
+for t in nm otool strip lipo libtool nmedit ctf_insert codesign_allocate install_name_tool; do
+    p="$(pick_cc_tool "$t")"
+    [ -n "$p" ] && ln -sfn "$p" "$XNUDEPS/host/bin/$t"
 done
+LD_BIN="$(pick_cc_tool ld)"
+[ -n "$LD_BIN" ] || { echo "ERROR: Mach-O ld not found in $CCTOOLS" >&2; exit 1; }
 cat > "$XNUDEPS/host/bin/ld64" <<EOF
 #!/bin/bash
 export LD_LIBRARY_PATH="${CCTOOLS_LIB}:\${LD_LIBRARY_PATH:-}"
-exec "${CCTOOLS}/aarch64-apple-darwin-ld" "\$@"
+exec "${LD_BIN}" "\$@"
 EOF
 chmod +x "$XNUDEPS/host/bin/ld64"
 rm -f "$XNUDEPS/host/bin/ld"
 
-# SDK copy (symlink farm from theos iPhoneOS16.5.sdk)
 if [ ! -d "$XNU_SDK_PATH/usr/include" ]; then
     [ -d "$THEOS_SDK" ] || { echo "ERROR: missing THEOS_SDK at $THEOS_SDK" >&2; exit 1; }
     rm -rf "$XNU_SDK_PATH"
@@ -119,7 +133,7 @@ if [ ! -f "$LIB/.pkr110-built" ]; then
     echo "=== Exporting headers ==="
     xnumake -j"$JOBS" exporthdrs > "$XNUDEPS/exporthdrs.log" 2>&1
     E="$XNU_SRC/BUILD/obj/EXPORT_HDRS"
-    PTHREAD_INC="${PTHREAD_INC:-$HAKIOS_DIR/kernel/deps/build/pthread/inc}"
+    PTHREAD_INC="${PTHREAD_INC:-$TC_HOST/pthread_inc}"
     echo "=== Building libfirehose_kernel.a ==="
     xnu-clang -arch arm64 -c -Os -mkernel -nostdinc -fno-builtin \
         -DKERNEL=1 -DKERNEL_PRIVATE=1 -DPRIVATE=1 -D__DARWIN_64_BIT_INO_T=1 \

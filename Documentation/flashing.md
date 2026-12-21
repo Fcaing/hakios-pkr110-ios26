@@ -2,35 +2,29 @@
 
 > [!CAUTION]
 > **NEVER flash, erase, or modify `boot_a` (stock Android) or Android `userdata`.**
-> Always test new builds with `fastboot boot` (RAM-boot) first. Only flash `boot_b` once the image is verified on hardware.
+> Always test new builds with `ramboot.cmd` (`fastboot boot`) first. Only flash `boot_b` once the image is verified on hardware.
 
-## Safe RAM-Boot Workflow (Recommended for Testing)
+## One-Click Windows Launchers
 
-1. Boot the device into ABL fastboot mode (`adb reboot bootloader`, or from iOS via `halt_fb` → `xnuloader` → `fastboot reboot-bootloader`).
-2. Verify the image SHA-256 and confirm `fastboot devices` lists your device.
-3. RAM-boot (leaves both `boot_a` and `boot_b` untouched):
-   ```powershell
-   fastboot -s <DEVICE_SERIAL> boot boot-ios-pkr110-stage58i.img
-   ```
-4. Wait **at least 28 seconds** after `fastboot boot` before polling USB CDC `COM5` (`hotd`).
+All three launchers sit in the repository root, auto-locate `fastboot.exe` (or offer to download official Google `platform-tools`), auto-reboot from `xnuloader` fastboot to ABL fastboot when needed, and verify that boot images are exactly **96 MiB (`100,663,296` bytes)**.
 
-## Persisting to `boot_b`
+| Script | Action | Partition Safety |
+|---|---|---|
+| **`ramboot.cmd`** | RAM-boot iOS 26 (`fastboot boot`), wait 28 s, passive `COM5` ping | `boot_a` & `boot_b` **untouched** |
+| **`flash-bootb.cmd`** | Flash `boot_b`, set active slot `b`, reboot (prompts `YES`) | **`boot_a` never touched** |
+| **`switch-android.cmd`** | Set active slot `a`, reboot to stock Android | No flashing performed |
 
-Only after confirming the RAM-booted build works properly:
+You can **double-click** any launcher (uses `out\boot-ios-pkr110-stage58i.img` by default), **drag-and-drop** any `.img` file onto `ramboot.cmd` / `flash-bootb.cmd`, or run from PowerShell:
 
 ```powershell
-fastboot -s <DEVICE_SERIAL> flash boot_b boot-ios-pkr110-stage58i.img
-fastboot -s <DEVICE_SERIAL> set_active b
-fastboot -s <DEVICE_SERIAL> reboot
+.\ramboot.cmd -DryRun                               # Preview without touching phone
+.\ramboot.cmd -Image out\boot-ios-pkr110-stage58i.img
+.\ramboot.cmd -FromAdb                              # Auto 'adb reboot bootloader' first
+.\flash-bootb.cmd -Image out\boot-ios-pkr110-stage58i.img
+.\switch-android.cmd
 ```
 
-## Returning to Stock Android (`boot_a`)
-
-From ABL fastboot:
-```powershell
-fastboot -s <DEVICE_SERIAL> set_active a
-fastboot -s <DEVICE_SERIAL> reboot
-```
+Pass `-AutoDownloadPlatformTools` to download official Google `platform-tools` automatically into `tools\platform-tools\`.
 
 ## Installing Decrypted IPAs
 

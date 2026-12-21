@@ -93,7 +93,7 @@
 ## Quick Start
 
 1. **Windows One-Click Build from Source ZIP:** Download the repository ZIP (`Code -> Download ZIP`), extract it, and double-click **`build.cmd`** (or run `.\build.cmd` in PowerShell). It automatically checks WSL2, normalizes CRLF line endings, compiles `xnuloader` (`loader.efi`, `loader-phone.efi`), `usbcdc` (`libPkr110UsbCdc.a`), and the XNU 12377.121.6 kernel (`mach.development.bcm2837`) — and packs the 96 MiB AVB boot image if optional device files are placed in `inputs/`. Outputs land in `out\` with `SHA256SUMS.txt`. See [Documentation/building.md](Documentation/building.md).
-2. **Test safely with RAM-boot first** (`fastboot boot`) — never modify `boot_a` (stock Android): see [Documentation/flashing.md](Documentation/flashing.md).
+2. **One-Click RAM-Boot / Safe `boot_b` Flash:** Double-click **`ramboot.cmd`** (RAM-boot only, `boot_a` & `boot_b` untouched), **`flash-bootb.cmd`** (writes ONLY `boot_b`, requires typing `YES`), or **`switch-android.cmd`** (returns to stock Android slot `a`). Missing `fastboot.exe` can be downloaded automatically from Google. See [Documentation/flashing.md](Documentation/flashing.md).
 3. **Install decrypted IPAs** (Windows PowerShell, phone booted to iOS 26 over USB):
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\path\to\App.ipa"

@@ -24,7 +24,7 @@ What `build.cmd` does automatically:
 - Copies all built artifacts and `SHA256SUMS.txt` back to **`<REPO_ROOT>\out\`**.
 
 > [!NOTE]
-> Compiling `mach.development.bcm2837` requires an ARM64 Mach-O cross-toolchain (`cctools-port` `ld64`), XNU host deps (`SRC_DEPS`, `HAKIOS_DIR`), `iPhoneOS16.5.sdk`, and `ath12k.o` (built from `kernel/patches/ath12k/*.peach`). If these are not yet installed, `build.cmd` still succeeds after building `xnuloader` (`loader.efi` & `loader-phone.efi`) and prints the exact paths to configure in `pkr110-build.conf`.
+> **Zero-cache cold build support:** All open-source host wrappers (`toolchain/host/`) and LinuxKPI Wi-Fi glue (`wifi/lx/`) are bundled directly in this repository — no external `hakios` checkout is required. On a fresh PC, `scripts/wsl/setup_xnu_deps.sh` automatically fetches pinned Apple open-source deps, DriverKit headers (`MacOSX13.3/26.5.sdk`), `iPhoneOS16.5.sdk`, and prebuilt Linux ARM64 Mach-O `cctools`, and `scripts/wsl/mk_ath12k_pkr110.sh` builds `ath12k.o` from Linux `7.0.14` + all 12 QCC2072 `.peach` overlays + FreeBSD `15.1` LinuxKPI.
 
 ## Manual WSL2 / Linux Build
 
