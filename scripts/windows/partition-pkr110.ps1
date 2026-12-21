@@ -19,24 +19,26 @@ $OutputEncoding           = [System.Text.Encoding]::UTF8
 $ErrorActionPreference    = "Stop"
 
 if ($Help) {
-    Write-Host "一加 Ace 5 Pro (pkr110) GPT 分区表备份、userdata 缩容与原厂还原工具"
+    Write-Host "一加 Ace 5 Pro (pkr110) GPT 备份、TWRP 无损缩容与原厂还原工具"
     Write-Host ""
     Write-Host "常用用法："
-    Write-Host "  .\backup-gpt.cmd                                  # 只读备份 sda GPT 与关键校准分区（推荐先执行）"
-    Write-Host "  .\partition-ios.cmd [-IosGib 64] [-DryRun]        # 缩容安卓 userdata 划分 darwin/darwin_var/darwin_nvram"
-    Write-Host "  .\restore-stock.cmd -BackupDir <目录> [-DryRun]   # 校验并写回原厂 GPT 备份"
+    Write-Host "  .\backup-gpt.cmd                                  # 只读备份 sda GPT 与校准分区（TWRP 或 Root 安卓均可）"
+    Write-Host "  .\partition-ios.cmd [-IosGib 64] [-DryRun]        # TWRP 在线无损缩容 F2FS 并改 GPT（保留安卓数据！）"
+    Write-Host "  .\restore-stock.cmd -BackupDir <目录> [-DryRun]   # 校验并写回原厂 GPT（仅移 iOS 分区，保留安卓数据）"
     Write-Host ""
     Write-Host "安全保障："
     Write-Host "  - backup 模式 100% 只读，不向手机写入任何字节。"
+    Write-Host "  - partition 模式走 TWRP + F2FS_IOC_RESIZE_FS 无损缩容：保留安卓应用与数据，无需格式化。"
     Write-Host "  - 本脚本永不修改原厂 boot_a（安卓）分区。"
     Write-Host "  - partition 模式须英文逐字输入：I UNDERSTAND DATA LOSS RISK"
     Write-Host "  - restore   模式须英文逐字输入：RESTORE STOCK"
     exit 0
 }
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$ToolsPt  = Join-Path $RepoRoot "tools\platform-tools"
-$GptTool  = Join-Path $RepoRoot "scripts\wsl\pkr110_gpt_tool.py"
+$RepoRoot    = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$ToolsPt     = Join-Path $RepoRoot "tools\platform-tools"
+$GptTool     = Join-Path $RepoRoot "scripts\wsl\pkr110_gpt_tool.py"
+$ShrinkBuild = Join-Path $RepoRoot "scripts\wsl\build_f2fs_shrink.sh"
 
 if ([string]::IsNullOrWhiteSpace($BackupDir)) {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -97,66 +99,87 @@ function Ensure-PlatformTools {
     return @((Find-Tool "adb"), (Find-Tool "fastboot"))
 }
 
-$pair = Ensure-PlatformTools
+$pair     = Ensure-PlatformTools
 $Adb      = $pair[0]
 $Fastboot = $pair[1]
 $SelArgs  = @()
 if (-not [string]::IsNullOrWhiteSpace($Serial)) { $SelArgs = @("-s", $Serial) }
 
-Write-Host "=== hakios-pkr110-ios26 GPT 分区与原厂还原工具 ==="
+Write-Host "=== hakios-pkr110-ios26 GPT 分区、TWRP 无损缩容与原厂还原工具 ==="
 Write-Host "运行模式 : $Mode"
 Write-Host "备份目录 : $BackupDir"
-Write-Host "安全原则 : 本脚本永不修改原厂 boot_a（安卓）分区。" -ForegroundColor Cyan
+Write-Host "安全原则 : 正常 TWRP 流程保留安卓数据无需格式化；永不修改原厂 boot_a。" -ForegroundColor Cyan
 
 if ($DryRun) {
     Write-Host ""
     Write-Host "=== 干跑预览模式（不会向手机发送任何命令，也不会修改任何分区） ===" -ForegroundColor Yellow
     switch ($Mode) {
         "backup" {
-            Write-Host "  $Adb $($SelArgs -join ' ') shell su -c 'id -u'   # 验证 Root ADB"
-            Write-Host "  $Adb $($SelArgs -join ' ') shell su -c 'blockdev --getsz /dev/block/sda'"
-            Write-Host "  # 只读导出主 GPT: gpt-primary.live（前 6 x 4 KiB = 24 KiB）"
-            Write-Host "  # 只读导出备 GPT: gpt-backup.live（后 5 x 4 KiB = 20 KiB）"
+            Write-Host "  # 自动适配 TWRP Root ADB 或 Android su -c Root ADB（100% 只读）"
+            Write-Host "  # 只读导出 gpt-primary.live (24 KiB)、gpt-backup.live (20 KiB)"
             Write-Host "  # 只读导出关键校准分区: persist、modemst1、modemst2、fsg、fsc"
             Write-Host "  # 生成 SHA256SUMS.txt 并调用 pkr110_gpt_tool.py verify-backup 校验"
         }
         "partition" {
-            Write-Host "  # 1. 校验备份目录 $BackupDir（不存在则先创建只读备份）"
-            Write-Host "  # 2. WSL 执行: python3 scripts/wsl/pkr110_gpt_tool.py carve --ios-gib $IosGib --darwin-gib $DarwinGib --nvram-mib $NvramMib --min-android-gib $MinAndroidGib"
-            Write-Host "  # 3. 严格校验 userdata 之前全部分区字节级不变且主/备 CRC32 有效"
-            Write-Host "  # 4. 须手动切换英文输入法逐字输入: I UNDERSTAND DATA LOSS RISK"
-            Write-Host "  # 5. 仅向 /dev/block/sda 写回 gpt-primary.new 与 gpt-backup.new（不动 boot_a）"
-            Write-Host "  # 6. 提醒用户重启进入 Recovery 格式化缩容后的安卓 userdata（Format Data / fastboot -w）"
+            Write-Host "  # 1. 校验手机处于兼容 TWRP Recovery 且 /data 已解密读写挂载、MTP 已关闭"
+            Write-Host "  # 2. WSL 调用 scripts/wsl/build_f2fs_shrink.sh 编译静态 AArch64 f2fs-shrink（保留安卓数据！）"
+            Write-Host "  # 3. 推送 /tmp/f2fs-shrink 并执行 probe 读取当前 F2FS 块数与可用空间"
+            Write-Host "  # 4. 调用 pkr110_gpt_tool.py carve --ios-gib $IosGib --darwin-gib $DarwinGib --nvram-mib $NvramMib --min-android-gib $MinAndroidGib"
+            Write-Host "  # 5. 中文提示后英文逐字输入: I UNDERSTAND DATA LOSS RISK"
+            Write-Host "  # 6. 在线无损缩容: /tmp/f2fs-shrink shrink -> 干净卸载 /data -> /tmp/f2fs-shrink offline 复验"
+            Write-Host "  # 7. 立即写回 gpt-primary.new 与 gpt-backup.new 并 sync（写前绝不重启！）"
+            Write-Host "  # 8. 直接重启回安卓，原有应用与数据完好保留，无需格式化！"
         }
         "restore" {
             Write-Host "  # 1. 校验 $BackupDir 中的 SHA256SUMS.txt 与 pkr110_gpt_tool.py verify-backup"
-            Write-Host "  # 2. 须手动切换英文输入法逐字输入: RESTORE STOCK"
-            Write-Host "  # 3. 写回原始 gpt-primary.live 与 gpt-backup.live 到 /dev/block/sda"
-            Write-Host "  # 4. $Fastboot $($SelArgs -join ' ') set_active a（切回原厂安卓）"
-            Write-Host "  # 5. 提醒用户在 Recovery 执行 Format Data 恢复全部容量"
+            Write-Host "  # 2. 英文逐字输入: RESTORE STOCK"
+            Write-Host "  # 3. 写回原始 gpt-primary.live 与 gpt-backup.live 到 /dev/block/sda 并 sync"
+            Write-Host "  # 4. 仅移除 iOS darwin* 分区，保留安卓数据无需格式化；重启后安卓自动扩回满容量"
         }
     }
     exit 0
 }
 
-function Ensure-RootAdb {
-    $state = (& $Adb @SelArgs get-state 2>&1 | Out-String).Trim()
-    if ($state -ne "device") {
-        throw "未检测到在线的安卓 adb 设备（当前状态='$state'）。请检查 USB 调试开关与授权弹窗。"
+$script:IsRootShell = $false
+
+function Invoke-RootShell([string]$Cmd) {
+    if ($script:IsRootShell) {
+        return (& $Adb @SelArgs shell $Cmd)
     }
-    $uid = (& $Adb @SelArgs shell "su -c 'id -u'" 2>&1 | Out-String).Trim()
-    if ($uid -ne "0") {
-        throw "ADB Shell 未取得 Root 权限（返回 '$uid'）。请在 Magisk/KernelSU/APatch 中给 Shell 授权 Root。"
+    return (& $Adb @SelArgs shell "su -c '$Cmd'")
+}
+
+function Ensure-RootAdb([switch]$RequireTwpr) {
+    $state = (& $Adb @SelArgs get-state 2>&1 | Out-String).Trim()
+    if ($state -notin @("device", "recovery")) {
+        throw "未检测到在线 ADB 设备（状态='$state'）。请检查数据线连接、USB 调试或 TWRP 模式。"
+    }
+    $directUid = (& $Adb @SelArgs shell "id -u" 2>&1 | Out-String).Trim()
+    if ($directUid -eq "0") {
+        $script:IsRootShell = $true
+    } else {
+        $suUid = (& $Adb @SelArgs shell "su -c 'id -u'" 2>&1 | Out-String).Trim()
+        if ($suUid -ne "0") {
+            throw "ADB 未取得 Root 权限（直接 uid='$directUid', su uid='$suUid'）。请进入 TWRP 或授予 Shell Root。"
+        }
+        $script:IsRootShell = $false
+    }
+    if ($RequireTwpr) {
+        $twrp = (& $Adb @SelArgs shell "getprop ro.twrp.version" 2>&1 | Out-String).Trim()
+        $bootDone = (& $Adb @SelArgs shell "getprop sys.boot_completed" 2>&1 | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($twrp) -or $bootDone -eq "1") {
+            throw "无损 F2FS 缩容必须在兼容的 TWRP Recovery 中执行（当前 ro.twrp.version='$twrp'）！请先重启进 TWRP、解密 /data 并关闭 MTP。"
+        }
     }
 }
 
 function Save-FileFromAdb([string]$RemoteCmd, [string]$OutPath) {
-    $tmpRemote = "/data/local/tmp/pkr110_gpt_tmp.bin"
-    & $Adb @SelArgs shell "su -c '$RemoteCmd > $tmpRemote && chmod 644 $tmpRemote'" | Out-Host
+    $tmpRemote = if ($script:IsRootShell) { "/tmp/pkr110_gpt_tmp.bin" } else { "/data/local/tmp/pkr110_gpt_tmp.bin" }
+    Invoke-RootShell "$RemoteCmd > $tmpRemote && chmod 644 $tmpRemote" | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "手机端只读导出失败: $RemoteCmd" }
     & $Adb @SelArgs pull $tmpRemote $OutPath | Out-Host
     $pullRc = $LASTEXITCODE
-    & $Adb @SelArgs shell "rm -f $tmpRemote" | Out-Null
+    Invoke-RootShell "rm -f $tmpRemote" | Out-Null
     if ($pullRc -ne 0) { throw "adb pull 拉取失败: $OutPath" }
 }
 
@@ -165,7 +188,7 @@ function Backup-PhoneGpt([string]$TargetDir) {
     New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
 
     $bs = 4096L
-    $sz512 = (& $Adb @SelArgs shell "su -c 'blockdev --getsz /dev/block/sda'" 2>&1 | Out-String).Trim()
+    $sz512 = (Invoke-RootShell "blockdev --getsz /dev/block/sda" | Out-String).Trim()
     if ($sz512 -notmatch '^\d+$') { throw "查询 /dev/block/sda 容量失败: $sz512" }
     $totalBytes = [int64]$sz512 * 512L
     $totalBlocks4k = [int64]($totalBytes / $bs)
@@ -178,7 +201,7 @@ function Backup-PhoneGpt([string]$TargetDir) {
 
     Write-Host "=== 正在只读备份关键校准分区 ==="
     foreach ($p in @("persist", "modemst1", "modemst2", "fsg", "fsc")) {
-        $check = (& $Adb @SelArgs shell "su -c 'test -e /dev/block/by-name/$p && echo OK || echo NO'" | Out-String).Trim()
+        $check = (Invoke-RootShell "test -e /dev/block/by-name/$p && echo OK || echo NO" | Out-String).Trim()
         if ($check -eq "OK") {
             Write-Host "  正在导出 $p ..."
             Save-FileFromAdb "cat /dev/block/by-name/$p" (Join-Path $TargetDir "$p.img")
@@ -206,6 +229,7 @@ switch ($Mode) {
         Backup-PhoneGpt $BackupDir
     }
     "partition" {
+        Ensure-RootAdb -RequireTwpr
         $primFile = Join-Path $BackupDir "gpt-primary.live"
         $backFile = Join-Path $BackupDir "gpt-backup.live"
         if (-not (Test-Path $primFile) -or -not (Test-Path $backFile)) {
@@ -216,44 +240,70 @@ switch ($Mode) {
         $planDir = Join-Path $BackupDir "plan"
         New-Item -ItemType Directory -Force -Path $planDir | Out-Null
 
+        Write-Host "=== 正在 WSL 中编译静态 AArch64 f2fs-shrink（TWRP 在线无损缩容工具） ==="
+        $wslShrinkSh = Convert-ToWslPath $ShrinkBuild
+        $wslRepo     = Convert-ToWslPath $RepoRoot
+        $wslPlan     = Convert-ToWslPath $planDir
+        $rc = Invoke-Wsl "REPO='$wslRepo' OUT_DIR='$wslPlan/tools' bash '$wslShrinkSh'"
+        if ($rc -ne 0) { throw "编译 f2fs-shrink 失败（请确认 WSL 已安装 gcc 与 gcc-aarch64-linux-gnu）。" }
+
+        $rawUd = (Invoke-RootShell "readlink -f /dev/block/by-name/userdata" | Out-String).Trim()
+        & $Adb @SelArgs push (Join-Path $planDir "tools\f2fs-shrink") "/tmp/f2fs-shrink" | Out-Host
+        Invoke-RootShell "chmod 700 /tmp/f2fs-shrink" | Out-Null
+        $probeRaw = (Invoke-RootShell "/tmp/f2fs-shrink probe $rawUd" | Out-String).Trim()
+        if ($LASTEXITCODE -ne 0) { throw "F2FS 探测失败（请确认 TWRP 已解密挂载 /data 且关闭 MTP）：$probeRaw" }
+        $probe = $probeRaw | ConvertFrom-Json
+        Write-Host "当前 F2FS: blocks=$($probe.blocks), available=$($probe.available_blocks), mapped=$($probe.mapped)"
+
         $wslTool = Convert-ToWslPath $GptTool
         $wslPrim = Convert-ToWslPath $primFile
         $wslBack = Convert-ToWslPath $backFile
-        $wslPlan = Convert-ToWslPath $planDir
         $rc = Invoke-Wsl "python3 '$wslTool' carve --primary '$wslPrim' --backup '$wslBack' --out-dir '$wslPlan' --ios-gib $IosGib --darwin-gib $DarwinGib --nvram-mib $NvramMib --min-android-gib $MinAndroidGib --disk-blocks $totalBlocks4k"
         if ($rc -ne 0) { throw "GPT 分区规划失败（已安全中止，手机未被修改）。" }
 
+        $planJson = Get-Content (Join-Path $planDir "gpt-plan.json") -Raw | ConvertFrom-Json
+        $limitBlocks = [int64]$planJson.partitions.userdata.new_blocks
+        $partBytes   = [int64]$probe.partition_bytes
+        $oldBlocks   = [int64]$probe.blocks
+        $rem         = $oldBlocks % 512L
+        $reqBlocks   = [int64]([Math]::Floor(($limitBlocks - $rem) / 512.0) * 512L)
+        $expBlocks   = if ($oldBlocks -le $limitBlocks) { $oldBlocks } else { $oldBlocks - [int64]([Math]::Floor(($oldBlocks - $reqBlocks) / 512.0) * 512L) }
+
         Write-Host ""
-        Write-Host "=================================================================" -ForegroundColor Red
-        Write-Host "  【高危警告】即将向手机 /dev/block/sda 写入新 GPT 分区表！" -ForegroundColor Red
-        Write-Host "  1. 安卓 userdata 内全部资料将 100% 永久清空（写后必须格式化）。" -ForegroundColor Red
-        Write-Host "  2. 写入期间断电/松线可能导致 UFS 变砖（需 EDL 9008 救砖）。" -ForegroundColor Red
-        Write-Host "  3. 请务必妥善保管原厂备份目录: $BackupDir" -ForegroundColor Yellow
+        Write-Host "=================================================================" -ForegroundColor Yellow
+        Write-Host "  【高危提示】即将在 TWRP 中无损缩容 F2FS 并写入新 GPT！" -ForegroundColor Yellow
+        Write-Host "  1. 正常流程会保留安卓全部应用、照片与数据，无需格式化 userdata。" -ForegroundColor Green
+        Write-Host "  2. 但中途断电、松线或内核不兼容仍可能损坏数据，请确保已备份！" -ForegroundColor Red
+        Write-Host "  3. 缩容完成后会立刻写 GPT（切勿在中间重启），原厂备份: $BackupDir" -ForegroundColor Yellow
         Write-Host "  4. 请先切换为【英文输入法】，再逐字输入下方确认短语。" -ForegroundColor Yellow
-        Write-Host "=================================================================" -ForegroundColor Red
+        Write-Host "=================================================================" -ForegroundColor Yellow
         $phrase = Read-Host "请输入确认短语 'I UNDERSTAND DATA LOSS RISK'（其他任意输入取消）"
         if ($phrase -cne "I UNDERSTAND DATA LOSS RISK") {
             Write-Host "已安全取消，手机未被修改。" -ForegroundColor Green
             exit 0
         }
 
-        Ensure-RootAdb
-        $planJson = Get-Content (Join-Path $planDir "gpt-plan.json") -Raw | ConvertFrom-Json
+        Write-Host "=== 步骤 1/3：调用内核 F2FS_IOC_RESIZE_FS 在线无损缩容（保留数据） ===" -ForegroundColor Cyan
+        Invoke-RootShell "/tmp/f2fs-shrink shrink $rawUd $partBytes $oldBlocks $limitBlocks" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "F2FS 缩容失败！原 GPT 未改动，请检查 TWRP dmesg，勿盲目重试。" }
+
+        Write-Host "=== 步骤 2/3：干净卸载 /data 并离线校验双份超级块 ===" -ForegroundColor Cyan
+        Invoke-RootShell "sync && umount /data" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "卸载 /data 失败（严禁强制卸载）！请关闭 MTP 与占用进程后检查；原 GPT 未改动。" }
+        Invoke-RootShell "/tmp/f2fs-shrink offline $rawUd $partBytes $expBlocks $limitBlocks $($probe.mapped)" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "离线校验未通过！已拒绝写入新 GPT，请勿重启并排查 dmesg。" }
+
+        Write-Host "=== 步骤 3/3：写入主/备 GPT（boot_a 不变，写后可直接回安卓） ===" -ForegroundColor Yellow
         $backSeek = [int64]$planJson.backup_start_lba
         $backCnt  = [int64]$planJson.backup_blocks
         $primCnt  = [int64]$planJson.primary_blocks
+        & $Adb @SelArgs push (Join-Path $planDir "gpt-primary.new") "/tmp/gpt-primary.new" | Out-Host
+        & $Adb @SelArgs push (Join-Path $planDir "gpt-backup.new") "/tmp/gpt-backup.new" | Out-Host
+        Invoke-RootShell "dd if=/tmp/gpt-primary.new of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=/tmp/gpt-backup.new of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f /tmp/gpt-primary.new /tmp/gpt-backup.new /tmp/f2fs-shrink" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "GPT 写入异常！请保持 Recovery 勿重启，立即检查主/备 GPT 或用 restore-stock.cmd 写回！" }
 
-        & $Adb @SelArgs push (Join-Path $planDir "gpt-primary.new") "/data/local/tmp/gpt-primary.new" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "推送 gpt-primary.new 失败" }
-        & $Adb @SelArgs push (Join-Path $planDir "gpt-backup.new") "/data/local/tmp/gpt-backup.new" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "推送 gpt-backup.new 失败" }
-
-        Write-Host "=== 正在写入主/备 GPT（boot_a 保持不变） ===" -ForegroundColor Yellow
-        & $Adb @SelArgs shell "su -c 'dd if=/data/local/tmp/gpt-primary.new of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=/data/local/tmp/gpt-backup.new of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f /data/local/tmp/gpt-primary.new /data/local/tmp/gpt-backup.new'" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "GPT 写入异常！请勿重启，立刻使用 restore-stock.cmd 写回备份！" }
-
-        Write-Host "[完成] 新 GPT 分区表已写入并同步！" -ForegroundColor Green
-        Write-Host "[下一步] 请立刻重启进入 Recovery 执行 Format Data（或 fastboot -w），否则安卓无法挂载缩容后的 userdata。" -ForegroundColor Cyan
+        Write-Host "[完成] TWRP 无损缩容 F2FS 与新 GPT 写入全部完成！" -ForegroundColor Green
+        Write-Host "[下一步] 现在可直接重启进入原厂安卓，原有应用与数据完好保留，无需格式化！" -ForegroundColor Cyan
     }
     "restore" {
         $primFile = Join-Path $BackupDir "gpt-primary.live"
@@ -270,7 +320,7 @@ switch ($Mode) {
                     $f = Join-Path $BackupDir $Matches[2]
                     if (-not (Test-Path $f)) { throw "备份文件缺失: $f" }
                     $got = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
-                    if ($got -ne $want) { throw "SHA-256 校验不匹配 ($($Matches[2])): 实际=$got 预期=$want，已拒绝写回！" }
+                    if ($got -ne $want) { throw "SHA-256 校验不匹配 ($($Matches[2]))，已拒绝写回！" }
                 }
             }
         }
@@ -281,8 +331,8 @@ switch ($Mode) {
         if ($rc -ne 0) { throw "备份 GPT 结构/CRC 校验未通过，已拒绝写回以防止变砖！" }
 
         Write-Host ""
-        Write-Host "【警告】还原原厂 GPT 将移除 darwin / darwin_var / darwin_nvram 分区。" -ForegroundColor Yellow
-        Write-Host "        还原后需进入 Recovery 格式化 userdata 以恢复全部容量。请先切换【英文输入法】！" -ForegroundColor Yellow
+        Write-Host "【提示】还原原厂 GPT 仅移除 darwin / darwin_var / darwin_nvram 分区。" -ForegroundColor Yellow
+        Write-Host "        正常情况下安卓 userdata 数据完好保留无需格式化；重启后安卓自动扩回满容量。请切换【英文输入法】！" -ForegroundColor Green
         $phrase = Read-Host "请输入确认短语 'RESTORE STOCK' 写回原厂 GPT（其他任意输入取消）"
         if ($phrase -cne "RESTORE STOCK") {
             Write-Host "已安全取消。" -ForegroundColor Green
@@ -291,15 +341,16 @@ switch ($Mode) {
 
         Ensure-RootAdb
         $totalBlocks4k = [int64]((Get-Content (Join-Path $BackupDir "sda-blocks-4k.txt")).Trim())
-        $primCnt = [int64]((Get-Item $primFile).Length / 4096L)
-        $backCnt = [int64]((Get-Item $backFile).Length / 4096L)
+        $primCnt  = [int64]((Get-Item $primFile).Length / 4096L)
+        $backCnt  = [int64]((Get-Item $backFile).Length / 4096L)
         $backSeek = $totalBlocks4k - $backCnt
-
-        & $Adb @SelArgs push $primFile "/data/local/tmp/gpt-primary.restore" | Out-Host
-        & $Adb @SelArgs push $backFile "/data/local/tmp/gpt-backup.restore" | Out-Host
-        & $Adb @SelArgs shell "su -c 'dd if=/data/local/tmp/gpt-primary.restore of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=/data/local/tmp/gpt-backup.restore of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f /data/local/tmp/gpt-primary.restore /data/local/tmp/gpt-backup.restore'" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "写回原厂 GPT 失败！请勿重启并重新执行或排查连接。" }
-        Write-Host "[完成] 原厂 GPT 已写回。请重启到 Fastboot 运行 switch-android.cmd 切回 Slot A，再进 Recovery 格式化 userdata。" -ForegroundColor Green
+        $tmpP = if ($script:IsRootShell) { "/tmp/gpt-primary.restore" } else { "/data/local/tmp/gpt-primary.restore" }
+        $tmpB = if ($script:IsRootShell) { "/tmp/gpt-backup.restore" } else { "/data/local/tmp/gpt-backup.restore" }
+        & $Adb @SelArgs push $primFile $tmpP | Out-Host
+        & $Adb @SelArgs push $backFile $tmpB | Out-Host
+        Invoke-RootShell "dd if=$tmpP of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=$tmpB of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f $tmpP $tmpB" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "写回原厂 GPT 失败！请勿重启并检查连接。" }
+        Write-Host "[完成] 原厂 GPT 已写回（安卓数据保留）。切回 Slot A 重启后，安卓 fs_mgr 或 TWRP Resize File System 即可扩回满容量。" -ForegroundColor Green
     }
 }
 exit 0

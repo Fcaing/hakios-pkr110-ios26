@@ -30,8 +30,16 @@
 | `GPT 头/分区项表 CRC32 校验不匹配` | ADB 传输中断或文件损坏 | **绝对不要强行写回！** 换主板后置 USB 口与原厂线重新运行 `backup-gpt.cmd` |
 | `GPT 中已存在分区 'darwin'` | 手机已经执行过缩容 | 先用 `pkr110_gpt_tool.py inspect` 查看现状；如需重分，须先用原厂备份执行 `restore-stock.cmd` |
 | `低于安全下限 (32 GiB)` | `-IosGib` 设得过大 | 调小 `-IosGib`（例如 256 GB 机型建议 `64`） |
-| 缩容后安卓卡开机或提示数据损坏 | 未格式化缩容后的 `userdata` | 这是预期行为！进入 Recovery 执行 **Format Data**（或 `fastboot -w`）后即可正常进桌面 |
+| 缩容后安卓卡开机或提示数据损坏 | 误跳过了 `f2fs-shrink` 在线缩容直接改了 GPT | **切勿直接 Format Data！** 先用 `restore-stock.cmd` 还原原厂 GPT 进安卓确认数据仍在，再按 TWRP 无损流程重做 |
 | `SHA-256 校验不匹配，已拒绝写回` | 备份目录中的文件被改过或损坏 | 改用离线双份保存的原厂备份目录重新执行 `restore-stock.cmd` |
+
+
+### TWRP 无损 F2FS 缩容常见报错
+- **`ro.twrp.version` 为空 / 提示须在 TWRP 执行**：请先重启进入兼容 TWRP Recovery，解密 `/data` 并关闭 MTP。
+- **`未开启 checkpoint=disable` / `RW 挂载失败`**：确保在 TWRP 中正确输入锁屏密码解密并读写挂载 `/data`。
+- **`umount /data` 失败**：MTP 或其他进程仍占用 `/data`；**严禁使用 `-l` 或 `-f` 强制卸载**，请关闭 MTP 后重试。
+- **`ENOTTY`（内核不支持 `F2FS_IOC_RESIZE_FS`）**：当前 TWRP 内核不支持在线缩容，请更换兼容 TWRP，**切勿强改 GPT**。
+- **`ENOSPC`（可用空间不足）**：内核搬移尾部块需要额外空间，请先清理安卓缓存或调小 `-IosGib`。
 
 ## 四、IPSW 解密与 APFS 构建报错
 

@@ -11,7 +11,7 @@
 > **仅含源码 — 不包含任何专有固件或系统镜像：** 本仓库仅发布开源驱动、补丁、兼容层、脚本、配置与文档，**不包含** Apple IPSW、dyld 缓存、iOS 系统镜像、高通/一加固件二进制、编译产物、私钥或设备序列号等敏感信息。
 
 > [!CAUTION]
-> **高危操作与免责声明：** 在执行 GPT 缩容、刷写或原厂还原前，请务必先阅读 [**DISCLAIMER.md**](DISCLAIMER.md) 与图文操作/报错排查指南 [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf)。分区修改会**100% 永久清除安卓 `userdata`**，不当操作可能导致设备变砖。
+> **高危操作与免责声明：** 在执行 GPT 缩容、刷写或原厂还原前，请务必先阅读 [**DISCLAIMER.md**](DISCLAIMER.md) 与图文操作/报错排查指南 [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf)。`partition-ios.cmd` 现已集成 **TWRP + `f2fs-shrink`（`F2FS_IOC_RESIZE_FS`）在线无损缩容**，正常流程**保留安卓应用与数据、无需格式化 `userdata`**；但任何 GPT 写操作仍存在断电/松线变砖风险，操作前请务必备份。
 
 ## 目标硬件
 
@@ -74,13 +74,13 @@
 |---|---|---|
 | 1 | **`pull-phone.cmd`** | 100% 只读 Root ADB 拉取 `/sys/firmware/fdt`、当前槽位 `boot/uefi/xbl` 与固件至 `inputs\`（**严禁外传**） |
 | 2 | **`backup-gpt.cmd`** | 100% 只读备份 `sda` 主/备 GPT 与 `persist`/`modemst1`/`modemst2`/`fsg`/`fsc`（附 `SHA256SUMS.txt`） |
-| 3 | **`partition-ios.cmd`** | 缩容安卓 `userdata` 创建 `darwin`/`darwin_var`/`darwin_nvram`（保留 ≥32 GiB 安卓空间，须输入 `I UNDERSTAND DATA LOSS RISK`） |
+| 3 | **`partition-ios.cmd`** | **TWRP 无损在线缩容** `userdata`（`F2FS_IOC_RESIZE_FS`，保留安卓数据无需格式化）并创建 `darwin`/`darwin_var`/`darwin_nvram`（≥32 GiB 安卓空间，须输入 `I UNDERSTAND DATA LOSS RISK`） |
 | 4 | **`unpack-ipsw.cmd`** | 支持拖放 `.ipsw`，自动解析 `BuildManifest.plist`、解密 `.aea`、7z 解包并可选 `-MakeApfs` 调用 `mkapfs.py` |
 | 5 | **`build.cmd`** | 一键调用 WSL2 编译 `xnuloader`、`ath12k.o`、`usbcdc`、XNU 12377、`-Target userland`、`-Target uefi` 并打包 96 MiB AVB 镜像 |
 | 6 | **`ramboot.cmd`** | 内存无损启动 iOS 26（不动 `boot_a`/`boot_b`），支持拖放 `.img` 与自动下载官方 `platform-tools` |
 | 7 | **`flash-bootb.cmd`** | 仅刷入 `boot_b` 并切换到 `b` 槽位（须输入 `YES`，**永不动 `boot_a` 原厂安卓**） |
 | 8 | **`switch-android.cmd`** | Fastboot 下一键切回原厂安卓 `a` 槽位 |
-| 9 | **`restore-stock.cmd`** | 校验备份后写回原厂 GPT 并引导切回安卓（须输入 `RESTORE STOCK`） |
+| 9 | **`restore-stock.cmd`** | 校验备份后写回原厂 GPT，仅移除 `darwin*` 分区（保留安卓数据无需格式化，须输入 `RESTORE STOCK`） |
 
 - **完整保姆级图文指南与报错排查手册**：[Documentation/PKR110-iOS26-Guide.pdf](Documentation/PKR110-iOS26-Guide.pdf)
 - **在线文档入口**：[构建说明](Documentation/building.md) · [刷写与分区安全](Documentation/flashing.md) · [报错排查手册](Documentation/troubleshooting.md) · [风险与免责声明](DISCLAIMER.md)

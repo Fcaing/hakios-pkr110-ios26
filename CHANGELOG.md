@@ -1,5 +1,11 @@
 # 更新日志（CHANGELOG）
 
+## 集成 TWRP 在线无损 F2FS 缩容工具并更正数据保留说明
+
+- 新增 `scripts/wsl/f2fs_shrink.c`（基于 UniXNU BSD-2-Clause-Patent，调用内核 `F2FS_IOC_RESIZE_FS`）与 `scripts/wsl/build_f2fs_shrink.sh`（主机段对齐自检 + 编译静态 AArch64 ELF）。
+- 更新 `scripts/wsl/pkr110_gpt_tool.py`（补充 `new_blocks` 字段并修正提示文案）与 `scripts/windows/partition-pkr110.ps1`（自动识别 TWRP Root / Android Root，串联 `probe -> carve -> shrink -> umount /data -> offline -> GPT write`，还原原厂 GPT 同样保留安卓数据无需格式化）。
+- 更正 `README.md`、`DISCLAIMER.md`、`Documentation/flashing.md`、`Documentation/troubleshooting.md` 与 `Documentation/PKR110-iOS26-Guide.pdf` 中关于缩容会清空数据的不实表述，补齐 TWRP/F2FS 排障指引。
+
 ## 中文优先体验升级与深度图文排障 PDF（当前版本）
 
 - **全量命令行中文化**：根目录 9 个 `.cmd` 启动器（UTF-8 无 BOM + CRLF + `chcp 65001 >nul`）、5 个核心 Windows `.ps1` 脚本（UTF-8 带 BOM + CRLF + 显式 UTF-8 控制台编码）以及 6 个核心 WSL `.sh`/`.py` 脚本的提示、帮助、风险警告与排查建议全面切换为简体中文为主。

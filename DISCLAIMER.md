@@ -10,7 +10,7 @@
 
 | 风险类别 | 严重等级 | 可能后果 |
 |---|---|---|
-| **安卓用户数据永久丢失** | 极高（必然发生） | 执行 `userdata` 缩容（`partition-ios.cmd`）或恢复原厂 GPT（`restore-stock.cmd`）会破坏现有安卓文件系统边界，必须格式化 `userdata`。**手机上的照片、聊天记录、应用与所有本地文件将被 100% 永久清除。** |
+| **安卓用户数据损坏风险** | 中-高（正常无损） | 正常流程通过 **TWRP + `f2fs-shrink`（`F2FS_IOC_RESIZE_FS`）** 在线无损缩容 `userdata`，**保留安卓应用、照片与数据、无需格式化**；还原原厂 GPT 同样保留安卓数据。但若中途断电、松线、跳过 F2FS 缩容直接改 GPT 或 TWRP 内核不兼容，仍可能导致数据损坏甚至无法开机，**操作前仍强烈建议提前备份！** |
 | **UFS / GPT 损坏（变砖）** | 极高 | 写入 GPT 期间若发生断电、数据线松动、选错设备或命令中断，可能导致手机无法进入安卓、Fastboot 或 Recovery，需通过高通 **EDL 9008** 模式救砖（SM8750 新机型通常需售后或付费授权账号）。 |
 | **基带校准 / TEE / DRM 永久损坏** | 高 | 若误操作覆盖或损坏 `persist`、`modemst1`、`modemst2`、`fsg`、`fsc` 或 RPMB，可能导致 IMEI 丢失、无蜂窝信号、Widevine L1 永久降级、指纹/TEE 校验失效或 Wi-Fi/蓝牙地址异常。 |
 | **OTA 失效与回锁变砖** | 高 | 解锁 Bootloader 并修改分区表后无法正常接收官方系统 OTA 更新。**切勿在存在 `darwin*` 分区或非原厂 `boot_b` 时强行重新上锁 Bootloader**，否则将直接无法开机。 |
@@ -35,7 +35,7 @@
 >
 > Modifying bootloaders, GPT partition tables, UFS storage, or running an unofficial operating system (`iOS 26` / `XNU`) on a **OnePlus Ace 5 Pro (`pkr110` / SM8750)** carries **irreversible hardware, data, and legal risks**.
 
-- **Permanent Data Loss (Certain):** Shrinking `userdata` (`partition-ios.cmd`) or restoring stock GPT (`restore-stock.cmd`) requires formatting Android `userdata`. **100% of photos, chats, apps, and local files will be permanently erased.**
+- **Android Data Risk (Non-Destructive via TWRP):** The normal `partition-ios.cmd` flow uses **TWRP + `f2fs-shrink` (`F2FS_IOC_RESIZE_FS`)** to shrink F2FS online and **preserves Android apps and data without formatting**; `restore-stock.cmd` also keeps Android data. However, power loss, cable disconnect, or skipping F2FS shrink can still corrupt data — always back up first.
 - **UFS / GPT Brick Risk:** Power loss or cable disconnect during GPT writes can brick the device into Qualcomm **EDL 9008** mode.
 - **Calibration / TEE / DRM:** Overwriting `persist`, `modemst1`, `modemst2`, `fsg`, `fsc`, or RPMB may permanently damage IMEI, cellular, Widevine L1, or TEE attestation.
 - **OTA / Relock Warning:** Never relock the bootloader while `darwin*` partitions or custom `boot_b` exist.

@@ -145,7 +145,7 @@ HTML_CONTENT = r"""<!DOCTYPE html>
 </div>
 
 <div class="alert alert-danger">
-  <strong>最高风险提醒（务必先读）：</strong>执行 <code>partition-ios.cmd</code>（缩容安卓 userdata）或 <code>restore-stock.cmd</code>（还原原厂 GPT）前，请备份手机上全部重要资料！任何 GPT 写操作都会使安卓 <strong>userdata 数据 100% 永久清除</strong>，写入时断电/断线可能导致 <strong>UFS 变砖（需高通 EDL 9008 救砖）</strong>。完整法律免责声明见本文第 6 章及根目录 <code>DISCLAIMER.md</code>。
+  <strong>风险提醒（务必先读）：</strong>正常流程下，<code>partition-ios.cmd</code> 通过 <strong>TWRP + <code>f2fs-shrink</code>（<code>F2FS_IOC_RESIZE_FS</code>）</strong> 在线无损缩容 <code>userdata</code>，<strong>保留安卓应用、照片与数据且无需格式化</strong>；<code>restore-stock.cmd</code> 还原原厂 GPT 同样保留安卓数据。但任何 GPT 写操作若中途断电、松线或跳过 F2FS 缩容仍可能损坏数据甚至变砖（需高通 EDL 9008 救砖），<strong>操作前仍强烈建议备份！</strong>详见第 6 章及 <code>DISCLAIMER.md</code>。
 </div>
 <div class="alert alert-info">
   <strong>纯源码开源声明：</strong>本仓库仅包含开源内核驱动、补丁、兼容层、全中文一键脚本与文档，<strong>不包含</strong>任何 Apple IPSW、iOS 镜像、dyld 缓存、高通/一加闭源固件二进制、设备序列号或私钥。
@@ -153,7 +153,7 @@ HTML_CONTENT = r"""<!DOCTYPE html>
 <div class="toc-box">
   <h3>全书目录导览</h3>
   <table class="toc-grid">
-    <tr><td style="width:50%"><strong>第 1 章</strong>：双系统启动架构与 UFS 4.0 分区原理（图 1 / 图 2）</td><td><strong>第 4 章</strong>：完整报错排查手册（5 大类 26 项高频真实报错）</td></tr>
+    <tr><td style="width:50%"><strong>第 1 章</strong>：双系统启动架构与 UFS 4.0 分区原理（图 1 / 图 2）</td><td><strong>第 4 章</strong>：完整报错排查手册（5 大类 28 项高频真实报错）</td></tr>
     <tr><td><strong>第 2 章</strong>：Windows 一键流程图与 9 个启动器全参数表（图 3）</td><td><strong>第 5 章</strong>：Stage 58i 硬件实测状态与已知遗留问题</td></tr>
     <tr><td><strong>第 3 章</strong>：保姆级 8 阶段详细步骤演示（含预期输出与止损）</td><td><strong>第 6 章</strong>：高危后果明细矩阵与正式法律免责声明（AS IS）</td></tr>
   </table>
@@ -238,8 +238,8 @@ HTML_CONTENT = r"""<!DOCTYPE html>
     <text x="99" y="131" text-anchor="middle" fill="#1e293b" font-size="9" font-weight="bold">sda1 .. sda14（字节不变）</text>
     <text x="99" y="145" text-anchor="middle" fill="#475569" font-size="7.6">100% 原样保留并通过比对</text>
     <rect x="186" y="114" width="259" height="40" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
-    <text x="315" y="131" text-anchor="middle" fill="#14532d" font-size="9.4" font-weight="bold">userdata（安卓 · ≥32 GiB）</text>
-    <text x="315" y="145" text-anchor="middle" fill="#166534" font-size="7.6">写后须进 Recovery 格式化</text>
+    <text x="315" y="131" text-anchor="middle" fill="#14532d" font-size="9.2" font-weight="bold">userdata（安卓 · ≥32 GiB）</text>
+    <text x="315" y="145" text-anchor="middle" fill="#166534" font-size="7.2">TWRP F2FS 无损缩容 · 保留数据无需格式化</text>
     <rect x="449" y="114" width="95" height="40" rx="5" fill="#bae6fd" stroke="#0284c7" stroke-width="1.5"/>
     <text x="496" y="131" text-anchor="middle" fill="#0c4a6e" font-size="9" font-weight="bold">darwin</text>
     <text x="496" y="145" text-anchor="middle" fill="#0369a1" font-size="7.4">APFS · 16 GiB</text>
@@ -276,7 +276,7 @@ HTML_CONTENT = r"""<!DOCTYPE html>
     <line x1="290" y1="38" x2="308" y2="38" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arr2)"/>
     <rect x="310" y="14" width="138" height="48" rx="7" fill="#fff7ed" stroke="#ea580c" stroke-width="1.4"/>
     <text x="379" y="34" text-anchor="middle" fill="#9a3412" font-size="9" font-weight="bold">3. partition-ios.cmd</text>
-    <text x="379" y="49" text-anchor="middle" fill="#c2410c" font-size="7.6">缩容 userdata（高危确认）</text>
+    <text x="379" y="49" text-anchor="middle" fill="#c2410c" font-size="7.6">TWRP 无损缩容 F2FS</text>
     <line x1="448" y1="38" x2="466" y2="38" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arr2)"/>
     <rect x="468" y="14" width="134" height="48" rx="7" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.4"/>
     <text x="535" y="34" text-anchor="middle" fill="#0c4a6e" font-size="9" font-weight="bold">4. unpack-ipsw.cmd</text>
@@ -321,11 +321,11 @@ HTML_CONTENT = r"""<!DOCTYPE html>
     <tr><td class="nowrap"><code>pull-phone.cmd</code></td><td class="st-ok">低（只读）</td><td>安卓 + Root ADB</td><td>只读导出 <code>/sys/firmware/fdt</code>、<code>boot/uefi/xbl</code> 与固件目录 → <code>inputs\</code></td><td><code>-DryRun</code>、<code>-SkipFirmware</code>、<code>-AutoDownloadPlatformTools</code></td></tr>
     <tr><td class="nowrap"><code>unpack-ipsw.cmd</code></td><td class="st-ok">无（离线）</td><td>无需连接</td><td>解析 <code>BuildManifest.plist</code>、解密 <code>.aea</code>、7z 解包、可选组装 <code>root-pkr110.apfs</code></td><td>支持拖放 <code>.ipsw</code>；<code>-MakeApfs</code>、<code>-OutDir</code>、<code>-DryRun</code></td></tr>
     <tr><td class="nowrap"><code>backup-gpt.cmd</code></td><td class="st-ok">低（只读）</td><td>安卓 + Root ADB</td><td>只读导出主/备 GPT 与 <code>persist/modemst1/2/fsg/fsc</code> + <code>SHA256SUMS.txt</code></td><td><code>-BackupDir</code>、<code>-DryRun</code>、<code>-AutoDownloadPlatformTools</code></td></tr>
-    <tr><td class="nowrap"><code>partition-ios.cmd</code></td><td class="sev-crit">极高（清数据）</td><td>安卓 + Root ADB</td><td>缩容 <code>userdata</code> 创建 <code>darwin/darwin_var/darwin_nvram</code>（≥32 GiB 安卓下限）</td><td><code>-IosGib 64</code>、<code>-DryRun</code>；须输入 <code>I UNDERSTAND DATA LOSS RISK</code></td></tr>
+    <tr><td class="nowrap"><code>partition-ios.cmd</code></td><td class="sev-high">中-高（无损）</td><td>TWRP 已解密 <code>/data</code></td><td>调用 <code>f2fs-shrink</code> 在线无损缩容 F2FS、卸载后改 GPT 建 <code>darwin*</code>（<strong>保留安卓数据</strong>）</td><td><code>-IosGib 64</code>、<code>-DryRun</code>；须输入 <code>I UNDERSTAND DATA LOSS RISK</code></td></tr>
     <tr><td class="nowrap"><code>ramboot.cmd</code></td><td class="st-ok">低（无损）</td><td>ABL Fastboot</td><td><code>fastboot boot</code> 内存启动（不动任何分区），28 秒后探测 <code>COM5</code></td><td>支持拖放 <code>.img</code>；<code>-FromAdb</code>、<code>-DryRun</code>；校验 96 MiB</td></tr>
     <tr><td class="nowrap"><code>flash-bootb.cmd</code></td><td class="st-part">中（改 boot_b）</td><td>ABL Fastboot</td><td>仅刷入 <code>boot_b</code> 并设活动槽位为 <code>b</code>（<strong>永不动 <code>boot_a</code></strong>）</td><td>支持拖放 <code>.img</code>；须输入 <code>YES</code>；强制校验 96 MiB</td></tr>
     <tr><td class="nowrap"><code>switch-android.cmd</code></td><td class="st-ok">低（切槽位）</td><td>ABL Fastboot</td><td>执行 <code>set_active a</code> 并重启回原厂 ColorOS 安卓</td><td><code>-Serial &lt;id&gt;</code>、<code>-DryRun</code></td></tr>
-    <tr><td class="nowrap"><code>restore-stock.cmd</code></td><td class="sev-crit">极高（清数据）</td><td>安卓 + Root ADB</td><td>校验 <code>SHA256SUMS.txt</code> 与 CRC32 后写回原厂主/备 GPT</td><td><code>-BackupDir &lt;目录&gt;</code>；须输入 <code>RESTORE STOCK</code></td></tr>
+    <tr><td class="nowrap"><code>restore-stock.cmd</code></td><td class="sev-high">中-高（保留）</td><td>TWRP 或 Root 安卓</td><td>校验 <code>SHA256SUMS.txt</code> 与 CRC32 后写回原厂 GPT，仅移 <code>darwin*</code>（<strong>保留安卓数据</strong>）</td><td><code>-BackupDir &lt;目录&gt;</code>；须输入 <code>RESTORE STOCK</code></td></tr>
   </tbody>
 </table>
 <div class="alert alert-info">
@@ -382,18 +382,18 @@ wsl --install -d Ubuntu-24.04            # 若未安装，执行此命令并重�
 </div>
 
 <div class="page-break"></div>
-<div class="stage danger">
-  <div class="sh">阶段 3：缩容安卓 userdata 创建 iOS 分区（极高危！必然清空安卓数据！）</div>
+<div class="stage">
+  <div class="sh">阶段 3：在 TWRP 中在线无损缩容 userdata 创建 iOS 分区（保留安卓数据！）</div>
   <ul>
-    <li><strong>前置条件：</strong>已完整备份全部个人数据；阶段 2 备份已校验通过并保存双份；手机电量 ≥60%；USB 线插稳<strong>全程绝不能碰线或断电</strong>。</li>
+    <li><strong>前置条件：</strong>已进入兼容的 <strong>TWRP Recovery</strong>，输入锁屏密码<strong>解密并读写挂载 <code>/data</code></strong>，并在 TWRP 挂载菜单中<strong>关闭 MTP</strong>；阶段 2 备份已校验保存双份；电量 ≥60%，全程不断电/不碰线。</li>
     <li><strong>操作命令：</strong></li>
   </ul>
-  <pre>.\partition-ios.cmd -IosGib 64 -DryRun   # 第 1 次：干跑检查（绝不碰手机）
-.\partition-ios.cmd -IosGib 64 -BackupDir backups\gpt-你的时间戳   # 第 2 次：生成方案并二次确认写入</pre>
+  <pre>.\partition-ios.cmd -IosGib 64 -DryRun   # 第 1 次：干跑预览 TWRP 无损缩容步骤
+.\partition-ios.cmd -IosGib 64 -BackupDir backups\gpt-你的时间戳   # 第 2 次：自动编 f2fs-shrink → shrink → 卸载 → 写 GPT</pre>
   <ul>
-    <li><strong>预期正常输出：</strong>终端先打印缩容前/后分区表（显示 <code>userdata ≥32 GiB</code>、<code>darwin 16 GiB</code>、<code>darwin_var</code>、<code>darwin_nvram 32 MiB</code>）并生成 <code>plan\gpt-plan.json</code>；此时<strong>不要急着输入确认</strong>，先打开 <code>plan\gpt-plan.json</code> 确认 <code>"pre_userdata_byte_identical": true</code>！确认无误后切换英文输入法逐字输入：<code>I UNDERSTAND DATA LOSS RISK</code>。写入完成后必须显示 <code>[完成] 新 GPT 分区表已写入并同步！</code>。</li>
-    <li><strong>写入后必做动作（验收标准）：</strong>立刻重启进入手机 Recovery 执行 <strong>Format Data（格式化数据）</strong>（或在 Fastboot 执行 <code>fastboot -w</code>），然后开机确认安卓能够正常进入初始化界面且存储容量已按预期缩容。</li>
-    <li><strong>失败止损：</strong>若在输入确认前发现容量规划不合适，直接回车即可<strong>安全取消（手机未修改）</strong>；若写入过程中出现异常报错，<strong>切勿立即重启！</strong>先保持 ADB 连接，立即重新运行 <code>restore-stock.cmd -BackupDir backups\gpt-你的时间戳</code> 写回原厂备份。</li>
+    <li><strong>脚本自动执行的无损顺序：</strong>① 编译并推送静态 AArch64 <code>f2fs-shrink</code> 到 <code>/tmp</code>；② <code>probe</code> 读取当前 F2FS 块数；③ <code>carve</code> 规划 1 MiB 对齐方案（确认 <code>pre_userdata_byte_identical: true</code>）；④ 输入英文 <code>I UNDERSTAND DATA LOSS RISK</code> 后调用内核 <code>F2FS_IOC_RESIZE_FS</code> <strong>在线无损搬移尾部数据</strong>；⑤ 干净卸载 <code>/data</code>（绝不强制卸载）并通过 <code>offline</code> 校验双份超级块；⑥ <strong>立即写入新主/备 GPT（中间绝不重启！）</strong>。</li>
+    <li><strong>验收标准：</strong>看到 <code>[完成] TWRP 无损缩容 F2FS 与新 GPT 写入全部完成！</code> 后，<strong>直接重启回原厂安卓</strong>，原有应用、照片与数据完好无损，无需格式化！</li>
+    <li><strong>失败止损：</strong>若 <code>shrink</code> 或 <code>umount</code> 报错，<strong>原 GPT 尚未改动</strong>，直接查 TWRP <code>dmesg</code> 或关闭 MTP 后处理（见第 4.3 节）；若 GPT 写一半出错，保持 TWRP 勿重启并立刻写回原厂备份。</li>
   </ul>
 </div>
 
@@ -460,23 +460,23 @@ wsl --install -d Ubuntu-24.04            # 若未安装，执行此命令并重�
   </ul>
 </div>
 
-<div class="stage danger">
-  <div class="sh">阶段 8：彻底退出并恢复手机原厂状态（必然清空安卓数据！）</div>
+<div class="stage">
+  <div class="sh">阶段 8：彻底退出并恢复手机原厂 GPT（保留安卓数据！）</div>
   <ul>
-    <li><strong>前置条件：</strong>已提前备份安卓数据；已从 <code>backups\gpt-*\</code> 找到阶段 2 保存的原厂备份目录且 <code>SHA256SUMS.txt</code> 完整无篡改；先在 Fastboot 执行 <code>.\switch-android.cmd</code> 确认处于原厂安卓 Slot A 且已获得 Root ADB。</li>
+    <li><strong>前置条件：</strong>已从 <code>backups\gpt-*\</code> 找到阶段 2 保存的原厂备份目录且 <code>SHA256SUMS.txt</code> 完整无篡改；处于 TWRP 或原厂安卓 Slot A（Root ADB）状态。</li>
     <li><strong>操作命令：</strong></li>
   </ul>
   <pre>.\restore-stock.cmd -BackupDir backups\gpt-你的时间戳 -DryRun   # 先干跑预览
 .\restore-stock.cmd -BackupDir backups\gpt-你的时间戳           # 英文输入法逐字输入 RESTORE STOCK</pre>
   <ul>
-    <li><strong>预期正常输出：</strong>先校验 <code>SHA256SUMS.txt</code> 与主/备 GPT CRC32 全部通过，然后写回 <code>gpt-primary.live</code> 与 <code>gpt-backup.live</code>，移除 <code>darwin</code> / <code>darwin_var</code> / <code>darwin_nvram</code> 分区并打印 <code>[完成] 原厂 GPT 已写回</code>。</li>
-    <li><strong>恢复后必做动作（验收标准）：</strong>重启进入 Recovery 执行 <strong>Format Data</strong>，让安卓重新识别完整原始容量；如需彻底清理 <code>boot_b</code>，请刷回官方完整 ColorOS 线刷包覆盖 <code>boot_b</code>。</li>
+    <li><strong>预期正常输出：</strong>先校验 <code>SHA256SUMS.txt</code> 与主/备 GPT CRC32 全部通过，写回 <code>gpt-primary.live</code> 与 <code>gpt-backup.live</code>，仅移除 <code>darwin</code> / <code>darwin_var</code> / <code>darwin_nvram</code> 分区并打印 <code>[完成] 原厂 GPT 已写回（安卓数据保留）</code>。</li>
+    <li><strong>恢复后验收：</strong>切回 Slot A 重启进入安卓，<strong>原有数据完好保留无需格式化</strong>，安卓 <code>fs_mgr</code>（或 TWRP Resize File System）会自动将 <code>userdata</code> 扩回原始满容量；如需清理 <code>boot_b</code>，可刷回官方完整 ColorOS 包。</li>
     <li><strong>最高警告：</strong><strong>在确认原厂 GPT 与官方 <code>boot_a</code>/<code>boot_b</code> 均已完全恢复之前，绝对禁止重新上锁 Bootloader！</strong>否则设备会立即触发 AVB 校验失败变砖。</li>
   </ul>
 </div>
 
 <div class="page-break"></div>
-<h2><span class="num">04</span>完整报错排查手册（5 大类 26 项高频真实报错）</h2>
+<h2><span class="num">04</span>完整报错排查手册（5 大类 28 项高频真实报错）</h2>
 <p>遇到报错时请先定位其所属阶段，再按下方表格逐项核查根因与修复命令。绝大部分问题都无需重头来过。</p>
 
 <h3>4.1 Windows / WSL2 / 编译构建报错（7 项）</h3>
@@ -510,7 +510,7 @@ wsl --install -d Ubuntu-24.04            # 若未安装，执行此命令并重�
 </table>
 
 <div class="page-break"></div>
-<h3>4.3 GPT 备份 / 缩容 / 还原原厂报错（5 项）</h3>
+<h3>4.3 GPT 备份 / TWRP 无损缩容 / 还原原厂报错（7 项）</h3>
 <table>
   <thead>
     <tr><th style="width:27%">报错信息 / 现象</th><th style="width:22%">常见原因</th><th style="width:51%">检查方法与修复步骤</th></tr>
@@ -519,7 +519,9 @@ wsl --install -d Ubuntu-24.04            # 若未安装，执行此命令并重�
     <tr><td><code>GPT 头/分区项表 CRC32 校验不匹配</code></td><td>ADB 传输中途出错或备份文件截断损坏</td><td><strong>绝对不要继续缩容或写回！</strong>换主板后置 USB 口与原厂线，重新执行 <code>.\backup-gpt.cmd</code> 直至结尾出现 <code>OK: GPT 备份校验通过</code>。</td></tr>
     <tr><td><code>GPT 中已存在分区 'darwin'</code></td><td>设备之前已经被缩容分区过</td><td>运行 <code>python3 scripts/wsl/pkr110_gpt_tool.py inspect --primary gpt-primary.live --backup gpt-backup.live</code> 查看现状；如需重新调整大小，先用原厂备份执行 <code>restore-stock.cmd</code>。</td></tr>
     <tr><td><code>低于安全下限 (32 GiB)</code></td><td><code>-IosGib</code> 参数设定超过可用范围</td><td>调小 <code>-IosGib</code>（例如 256 GB 机型建议设 <code>64</code>，也可设为 <code>0</code> 由脚本自动按 45% 规划）。</td></tr>
-    <tr><td>缩容/还原后安卓卡开机或提示数据加密损坏</td><td>未格式化边界已变化的 <code>userdata</code></td><td>这是正常预期现象！长按电源+音量减进 Fastboot 或进 Recovery 执行 <strong>Format Data</strong>（或 <code>fastboot -w</code>），格式化后即可正常开机。</td></tr>
+    <tr><td>缩容后安卓卡开机或提示数据损坏</td><td>误跳过了 <code>f2fs-shrink</code> 在线缩容直接改了 GPT</td><td><strong>切勿直接 Format Data！</strong>先运行 <code>restore-stock.cmd</code> 还原原厂 GPT 进安卓确认数据完好，再按 TWRP 无损流程重做。</td></tr>
+    <tr><td><code>ro.twrp.version</code> 为空 / <code>umount /data</code> 失败</td><td>未进入 TWRP、未解密或 MTP 仍占用 <code>/data</code></td><td>先进入兼容 TWRP 解密挂载 <code>/data</code> 并<strong>关闭 MTP</strong>；<strong>严禁使用 <code>umount -l/-f</code> 强制卸载</strong>，原 GPT 未受影响。</td></tr>
+    <tr><td><code>F2FS_IOC_RESIZE_FS</code> 报 <code>ENOTTY</code> / <code>ENOSPC</code></td><td>TWRP 内核不支持在线缩容或剩余空间不足</td><td><code>ENOTTY</code> 须更换支持在线缩容的兼容 TWRP；<code>ENOSPC</code> 请清理安卓大文件缓存或调小 <code>-IosGib</code>（勿强改 GPT）。</td></tr>
     <tr><td><code>SHA-256 校验不匹配，已拒绝写回</code></td><td>备份文件被误改或磁盘静默损坏</td><td>脚本已自动拦截防止变砖！请改用之前离线复制到 U 盘/网盘的第二份原始备份目录重新执行 <code>restore-stock.cmd</code>。</td></tr>
   </tbody>
 </table>
@@ -596,7 +598,7 @@ python scripts\windows\hot.py --port COM5 ps                                    
     <tr><th style="width:23%">风险类别</th><th style="width:12%">等级</th><th style="width:65%">可能产生的不可逆后果</th></tr>
   </thead>
   <tbody>
-    <tr><td><strong>安卓用户数据清空</strong></td><td class="sev-crit">必然发生</td><td><code>userdata</code> 缩容（<code>partition-ios.cmd</code>）或还原原厂 GPT（<code>restore-stock.cmd</code>）会破坏现有文件系统边界，必须执行 Format Data。照片、聊天记录、应用与本地文件将被<strong>100% 永久擦除</strong>。</td></tr>
+    <tr><td><strong>安卓用户数据损坏风险</strong></td><td class="sev-high">中-高</td><td>正常流程通过 <strong>TWRP + <code>f2fs-shrink</code>（<code>F2FS_IOC_RESIZE_FS</code>）</strong> 在线无损缩容，<strong>保留安卓数据无需格式化</strong>；还原原厂 GPT 同样保留数据。但若中途断电、松线或跳过 F2FS 缩容仍可能导致数据损坏，<strong>建议提前备份</strong>。</td></tr>
     <tr><td><strong>UFS / GPT 损坏变砖</strong></td><td class="sev-crit">极高</td><td>写 GPT 期间断电、数据线松动、选错设备或命令中断，可能导致手机无法进入 Android、Fastboot 或 Recovery，需高通 <strong>EDL 9008</strong> 授权救砖。</td></tr>
     <tr><td><strong>校准 / 基带 / DRM 丢失</strong></td><td class="sev-high">高危</td><td>误覆写 <code>persist</code>、<code>modemst1</code>、<code>modemst2</code>、<code>fsg</code>、<code>fsc</code> 或 RPMB 可能导致 IMEI 丢失、无信号、Widevine L1 永久降级或指纹/TEE 失效。</td></tr>
     <tr><td><strong>OTA 失效与回锁变砖</strong></td><td class="sev-high">高危</td><td>解锁 BL 并修改分区表后无法接收官方 OTA。<strong>切勿在存在 <code>darwin*</code> 分区或非原厂 <code>boot_b</code> 时强行回锁 Bootloader！</strong></td></tr>

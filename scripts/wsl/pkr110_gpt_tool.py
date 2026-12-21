@@ -355,6 +355,7 @@ def cmd_carve(args: argparse.Namespace) -> int:
                 "part": f"sda{ud_idx + 1}",
                 "old_first_lba": ud_start, "old_last_lba": ud_end,
                 "new_first_lba": ud_start, "new_last_lba": new_ud_end,
+                "new_blocks": new_ud_blocks,
                 "new_gib": round(new_ud_blocks * BS / (1024 ** 3), 3),
             },
             "darwin": {
@@ -377,8 +378,8 @@ def cmd_carve(args: argparse.Namespace) -> int:
             },
         },
         "warnings": [
-            "缩容安卓 userdata 会使原有安卓 F2FS/ext4 文件系统边界失效。",
-            "写入 GPT 后必须进入 Recovery 执行 Format Data（或 fastboot -w）格式化 userdata。",
+            "无损缩容必须在已解密且关闭 MTP 的 TWRP 中先运行 f2fs-shrink（F2FS_IOC_RESIZE_FS）并干净卸载 /data，再写入新 GPT。",
+            "按 TWRP 流程先缩 F2FS 再改 GPT 可保留安卓应用与数据，无需格式化 userdata；写入 GPT 前切勿重启以免 fs_mgr 自动扩回。",
             "严禁修改 boot_a 或任何 userdata 之前的校准分区（persist/modemst1/modemst2/fsg/fsc）。",
         ],
     }
