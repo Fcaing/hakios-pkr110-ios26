@@ -1,5 +1,22 @@
 # Changelog
 
+## Complete End-to-End Windows Tooling, Illustrated PDF Guide & Disclaimer (Stage 58i)
+
+- **Module A — GPT Backup, `userdata` Shrink & Stock Restore:**
+  - Added `scripts/wsl/pkr110_gpt_tool.py` (generic 4 KiB-sector `sda` 256 GB / 512 GB / 1 TB `inspect`, `verify-backup`, `carve` with 32 GiB Android floor, 1 MiB alignment, byte-identical pre-`userdata` assertion, CRC32 sealing & re-parse verification).
+  - Added `scripts/windows/partition-pkr110.ps1` and root launchers `backup-gpt.cmd`, `partition-ios.cmd`, `restore-stock.cmd` (strict confirmation phrases `I UNDERSTAND DATA LOSS RISK` and `RESTORE STOCK`, never touches `boot_a`).
+- **Module B — IPSW Decrypt/Unpack, Userland Build & APFS Assembly:**
+  - Bundled `scripts/wsl/aea-key.py` (RFC 9180 HPKE key unwrap) and `scripts/wsl/mkapfs.py` (pure-Python APFS builder).
+  - Added `scripts/wsl/unpack_ipsw_pkr110.sh`, `scripts/windows/unpack-ipsw.ps1`, `unpack-ipsw.cmd` (drag-and-drop, `BuildManifest.plist`, `.aea` decrypt, `7z` extract, optional `-MakeApfs`).
+  - Added `scripts/wsl/build_userland_pkr110.sh` (compiles 11/11 core ARM64 iOS binaries & `libmetal_compat.dylib` cleanly with zero failures).
+  - Wired `-Target userland` and `-Target ipsw` into `pkr110-build.sh` and `build-pkr110.ps1`.
+- **Module C — Phone Firmware/DTB Pull & UEFI/BootShim Auto-Build:**
+  - Added read-only `scripts/windows/pull-phone.ps1` and `pull-phone.cmd`.
+  - Added `scripts/wsl/build_uefi_pkr110.sh` (builds exact 256 B `BootShim.bin` matching reference byte-for-byte; supports optional `Mu-Silicium` 3 MiB `uefi_fd.bin` build when phone DXE drivers are present).
+  - Wired `-Target uefi` into `pkr110-build.sh` and `build-pkr110.ps1`.
+- **Risk Matrix, Legal Disclaimer & Illustrated PDF Guide:**
+  - Added bilingual `DISCLAIMER.md`, `Documentation/generate_guide_pdf.py`, and rendered `Documentation/PKR110-iOS26-Guide.pdf` (5-page A4 with inline vector SVG diagrams, `Microsoft YaHei` CJK typography).
+
 ## Stage 58i+ (Zero-Cache Cold Build & One-Click Flash/RAM-Boot)
 - Bundled self-contained `toolchain/host/` wrappers (`iig`, `xnu-clang`, `hostinc/`, `pthread_inc/`, `iig-impl/`) and clean `wifi/lx/` LinuxKPI glue (removed external `/root/hakios` dependency).
 - Added `scripts/wsl/setup_xnu_deps.sh` (auto-fetches pinned `AvailabilityVersions`, `libdispatch`, `libpthread`, builds `mig`/`tcsh`/`unifdef`, fetches `MacOSX13.3/26.5.sdk` headers, `iPhoneOS16.5.sdk`, and prebuilt Linux `cctools`) and `scripts/wsl/mk_ath12k_pkr110.sh` (builds `ath12k.o` from Linux `7.0.14` + 12 QCC2072 `.peach` overlays + FreeBSD `15.1` LinuxKPI).

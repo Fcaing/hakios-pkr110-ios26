@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Zero-cache capable WSL orchestrator for OnePlus Ace 5 Pro (pkr110) iOS 26.6.2 source ZIP builds.
-# Env vars: REPO, WORK, TARGET (all|check|deps|xnuloader|ath12k|usbcdc|kernel|bootimg),
+# Env vars: REPO, WORK, TARGET (all|check|deps|xnuloader|ath12k|usbcdc|kernel|userland|uefi|ipsw|bootimg),
 #           OUT_DIR, WIN_OUT_DIR, JOBS, NO_APT (0|1), FORCE_FRESH (0|1).
 set -euo pipefail
 
@@ -230,6 +230,35 @@ step_bootimg() {
         ${EXTRA_CMDLINE:+--extra-cmdline "$EXTRA_CMDLINE"}
 }
 
+step_userland() {
+    say "Building core ARM64 iOS userland binaries & libmetal_compat.dylib"
+    export REPO WORK XNU_CLANG_DIR CCTOOLS THEOS_SDK TC_HOST
+    OUT_DIR="$OUT_DIR/userland" bash "$REPO/scripts/wsl/build_userland_pkr110.sh"
+}
+
+step_uefi() {
+    say "Building BootShim.bin (and uefi_fd.bin if phone DXE drivers exist)"
+    export REPO WORK OUT_DIR XNU_CLANG_DIR
+    bash "$REPO/scripts/wsl/build_uefi_pkr110.sh" --out-dir "$OUT_DIR"
+    if [ -f "$OUT_DIR/BootShim.bin" ] && [ ! -f "$INPUTS_DIR/BootShim.bin" ]; then
+        mkdir -p "$INPUTS_DIR"
+        cp -f "$OUT_DIR/BootShim.bin" "$INPUTS_DIR/BootShim.bin"
+    fi
+}
+
+step_ipsw() {
+    say "Checking inputs/ for .ipsw to decrypt & unpack"
+    local ipsw_file="${IPSW_PATH:-}"
+    if [ -z "$ipsw_file" ]; then
+        ipsw_file="$(find "$INPUTS_DIR" -maxdepth 1 -name '*.ipsw' 2>/dev/null | head -n 1 || true)"
+    fi
+    if [ -z "$ipsw_file" ] || [ ! -f "$ipsw_file" ]; then
+        echo "  [SKIP] No .ipsw found in $INPUTS_DIR. Place your iOS 26 IPSW there or run unpack-ipsw.cmd."
+        return 0
+    fi
+    bash "$REPO/scripts/wsl/unpack_ipsw_pkr110.sh" --ipsw "$ipsw_file" --out "$OUT_DIR/ipsw-unpacked"
+}
+
 write_sums_and_export() {
     say "Writing SHA256SUMS.txt"
     (
@@ -256,6 +285,9 @@ case "$TARGET" in
     ath12k)    step_check; step_ath12k ;;
     usbcdc)    step_check; step_usbcdc; write_sums_and_export ;;
     kernel)    step_check; step_deps; step_kernel; write_sums_and_export ;;
+    userland)  step_check; step_userland; write_sums_and_export ;;
+    uefi)      step_check; step_uefi; write_sums_and_export ;;
+    ipsw)      step_ipsw ;;
     bootimg)   step_bootimg; write_sums_and_export ;;
     all)
         step_check

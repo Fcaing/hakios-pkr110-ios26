@@ -90,6 +90,9 @@
 └── scripts/                     # WSL build/pack scripts & Windows host tools (`hot.py`, `install-ipa.ps1`)
 ```
 
+> [!CAUTION]
+> **Risk Notice & Disclaimer:** Read [**DISCLAIMER.md**](DISCLAIMER.md) and the illustrated guide [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf) before running any partitioning, flashing, or restore scripts. Shrinking or restoring GPT **permanently erases Android `userdata`** and improper writes can brick the device.
+
 ## Quick Start
 
 1. **Windows One-Click Build from Source ZIP:** Download the repository ZIP (`Code -> Download ZIP`), extract it, and double-click **`build.cmd`** (or run `.\build.cmd` in PowerShell). It automatically checks WSL2, normalizes CRLF line endings, compiles `xnuloader` (`loader.efi`, `loader-phone.efi`), `usbcdc` (`libPkr110UsbCdc.a`), and the XNU 12377.121.6 kernel (`mach.development.bcm2837`) — and packs the 96 MiB AVB boot image if optional device files are placed in `inputs/`. Outputs land in `out\` with `SHA256SUMS.txt`. See [Documentation/building.md](Documentation/building.md).

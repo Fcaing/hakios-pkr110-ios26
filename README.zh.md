@@ -10,6 +10,9 @@
 > [!IMPORTANT]
 > **仅含源码 — 不包含任何专有固件或系统镜像：** 本仓库仅发布开源驱动、补丁、兼容层、脚本、配置与文档，**不包含** Apple IPSW、dyld 缓存、iOS 系统镜像、高通/一加固件二进制、编译产物、私钥或设备序列号等敏感信息。
 
+> [!CAUTION]
+> **高危操作与免责声明：** 执行 GPT 缩容、刷写或原厂还原前，请先阅读 [**DISCLAIMER.md**](DISCLAIMER.md) 与图文操作指南 [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf)。分区修改会**永久清除安卓 `userdata`**，不当操作可能导致变砖。
+
 ## 目标硬件
 
 | 规格 | 一加 Ace 5 Pro (`pkr110`) |
@@ -65,6 +68,15 @@
 
 - **Windows 下载源码 ZIP 一键构建**：在 GitHub 点击 `Code -> Download ZIP` 解压后，直接双击根目录的 **`build.cmd`**（或在 PowerShell 执行 `.\build.cmd`）。脚本会自动校验 WSL2、转换 CRLF 换行符，一键编译 `xnuloader`（`loader.efi`、`loader-phone.efi`）、`usbcdc`（`libPkr110UsbCdc.a`）与 XNU 12377.121.6 内核（`mach.development.bcm2837`），若 `inputs/` 中放有设备专有文件还会自动打包 96 MiB AVB 启动镜像，产物输出至 `out\` 并附带 `SHA256SUMS.txt`。详见 [Documentation/building.md](Documentation/building.md)。
 - **一键 RAM-boot 测试 / 安全刷入 `boot_b`**：双击 **`ramboot.cmd`**（仅 RAM 启动，不改任何分区）、**`flash-bootb.cmd`**（仅刷入 `boot_b`，需输入 `YES` 确认，永不动 `boot_a` 原厂安卓）或 **`switch-android.cmd`**（切回原厂安卓 `a` 槽位）；支持拖放 `.img` 与自动下载官方 `platform-tools`。详见 [Documentation/flashing.md](Documentation/flashing.md)
+- **手机固件拉取与 GPT 备份 / 缩容 / 还原原厂**（Root 安卓 · 含多重安全确认）：
+  - **`pull-phone.cmd`**：100% 只读拉取 `/sys/firmware/fdt`、当前槽位 `boot/uefi/xbl` 与固件至 `inputs\`（**严禁外传**）
+  - **`backup-gpt.cmd`**：100% 只读备份 `sda` 主/备 GPT 与 `persist`/`modemst1`/`modemst2`/`fsg`/`fsc`（附 `SHA256SUMS.txt`）
+  - **`partition-ios.cmd`**：缩容 `userdata` 创建 `darwin` / `darwin_var` / `darwin_nvram`（保留 ≥32 GiB 安卓空间，须输入 `I UNDERSTAND DATA LOSS RISK`）
+  - **`restore-stock.cmd`**：校验备份后写回原厂 GPT 并引导切回安卓（须输入 `RESTORE STOCK`）
+- **IPSW 解密解包 / Userland / UEFI 构建**：
+  - **`unpack-ipsw.cmd`**：支持拖放 `.ipsw`，自动解析 `BuildManifest.plist`、解密 `.aea`（`ipsw` / `aea-key.py`）、7z 解包并可选 `-MakeApfs` 调用 `mkapfs.py`
+  - **`build.cmd -Target userland`**（编译 11 个核心 ARM64 iOS 工具与 `libmetal_compat.dylib`）、**`-Target uefi`**（编译 256 B `BootShim.bin` 及可选 `uefi_fd.bin`）
+- **图文 PDF 指南与免责声明**：[Documentation/PKR110-iOS26-Guide.pdf](Documentation/PKR110-iOS26-Guide.pdf) · [DISCLAIMER.md](DISCLAIMER.md)
 - **一键安装解密 IPA**（Windows PowerShell，连接 iOS 26 USB）：
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\你的目录\App.ipa"

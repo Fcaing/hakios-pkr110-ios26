@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "bootimg")]
+    [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "userland", "uefi", "ipsw", "bootimg")]
     [string]$Target = "all",
     [string]$Distro = "",
     [string]$WorkDir = "/root/pkr110-oneclick",
@@ -22,6 +22,9 @@ if ($Help) {
     Write-Host "  .\build.cmd -Target xnuloader        # Build loader.efi & loader-phone.efi"
     Write-Host "  .\build.cmd -Target kernel           # Build XNU 12377.121.6 kernel"
     Write-Host "  .\build.cmd -Target usbcdc           # Build libPkr110UsbCdc.a"
+    Write-Host "  .\build.cmd -Target userland         # Build core ARM64 iOS userland & libmetal_compat.dylib"
+    Write-Host "  .\build.cmd -Target uefi             # Build BootShim.bin (+ uefi_fd.bin if DXE drivers exist)"
+    Write-Host "  .\build.cmd -Target ipsw             # Decrypt & unpack inputs\*.ipsw"
     Write-Host "  .\build.cmd -Target bootimg          # Pack 96 MiB AVB boot image (requires inputs/)"
     Write-Host ""
     Write-Host "Options:"
