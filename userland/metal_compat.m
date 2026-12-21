@@ -37,6 +37,231 @@ static void ann_console_log(const char *fmt, ...) {
     }
 }
 
+static int ann_is_sb(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        const char *prog = getprogname();
+        cached = (prog && strcmp(prog, "SpringBoard") == 0) ? 1 : 0;
+    }
+    return cached;
+}
+
+static int ann_sb_grabber_hooked = 0;
+static int ann_sb_hg_view_hooked = 0;
+typedef void (*ann_sb_grabber_void_fn)(id, SEL);
+typedef void (*ann_sb_grabber_set_int_fn)(id, SEL, NSInteger);
+typedef void (*ann_sb_grabber_set_bool_fn)(id, SEL, BOOL);
+static ann_sb_grabber_void_fn orig_sb_grabber_setDefaults = NULL;
+static ann_sb_grabber_set_int_fn orig_sb_grabber_setAutoHideOverride = NULL;
+static ann_sb_grabber_set_bool_fn orig_sb_hgview_setAutoHides = NULL;
+
+static int ann_enc_ret_is_bool(const char *enc) {
+    return enc && (enc[0] == 'B' || enc[0] == 'c');
+}
+
+static int ann_enc_ret_is_double(const char *enc) {
+    return enc && enc[0] == 'd';
+}
+
+static int ann_enc_ret_is_integer(const char *enc) {
+    return enc && (enc[0] == 'q' || enc[0] == 'i' || enc[0] == 'l');
+}
+
+static int ann_enc_void_one_bool_arg(const char *enc) {
+    if (!enc || enc[0] != 'v') return 0;
+    const char *p = strchr(enc, ':');
+    if (!p) return 0;
+    p++;
+    while (*p >= '0' && *p <= '9') p++;
+    return (*p == 'B' || *p == 'c');
+}
+
+static int ann_enc_void_one_int_arg(const char *enc) {
+    if (!enc || enc[0] != 'v') return 0;
+    const char *p = strchr(enc, ':');
+    if (!p) return 0;
+    p++;
+    while (*p >= '0' && *p <= '9') p++;
+    return (*p == 'q' || *p == 'i' || *p == 'l');
+}
+
+static NSInteger hook_sb_grabber_autoHideOverride(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return 0; /* Off: keep in-app Home Indicator visible */
+}
+
+static void hook_sb_grabber_setAutoHideOverride(id self, SEL _cmd, NSInteger val) {
+    (void)val;
+    if (orig_sb_grabber_setAutoHideOverride) orig_sb_grabber_setAutoHideOverride(self, _cmd, 0);
+}
+
+static double hook_sb_grabber_autoHideTime(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return 1e9;
+}
+
+static BOOL hook_sb_grabber_returnNO(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    return NO;
+}
+
+static void hook_sb_hgview_setAutoHides(id self, SEL _cmd, BOOL autoHides) {
+    (void)autoHides;
+    if (orig_sb_hgview_setAutoHides) orig_sb_hgview_setAutoHides(self, _cmd, NO);
+}
+
+static void ann_apply_sb_grabber_fields(id s) {
+    if (s == nil) return;
+    @try {
+        if (orig_sb_grabber_setAutoHideOverride) {
+            orig_sb_grabber_setAutoHideOverride(s, sel_registerName("setAutoHideOverride:"), 0);
+        } else if ([s respondsToSelector:sel_registerName("setAutoHideOverride:")]) {
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(s, sel_registerName("setAutoHideOverride:"), 0);
+        }
+        if ([s respondsToSelector:sel_registerName("setAutoHideTime:")]) {
+            ((void (*)(id, SEL, double))objc_msgSend)(s, sel_registerName("setAutoHideTime:"), 1e9);
+        }
+        if ([s respondsToSelector:sel_registerName("setAutoHideTimeOnAppRequest:")]) {
+            ((void (*)(id, SEL, double))objc_msgSend)(s, sel_registerName("setAutoHideTimeOnAppRequest:"), 1e9);
+        }
+        if ([s respondsToSelector:sel_registerName("setRemoveViewOnHide:")]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(s, sel_registerName("setRemoveViewOnHide:"), NO);
+        }
+    } @catch (id e) {}
+}
+
+static void hook_sb_grabber_setDefaults(id self, SEL _cmd) {
+    if (orig_sb_grabber_setDefaults) orig_sb_grabber_setDefaults(self, _cmd);
+    ann_apply_sb_grabber_fields(self);
+}
+
+static void ann_apply_sb_grabber_root(void) {
+    @try {
+        Class dom = objc_getClass("SBFHomeGrabberDomain");
+        if (dom == Nil) return;
+        id root = ((id (*)(id, SEL))objc_msgSend)((id)dom, sel_registerName("rootSettings"));
+        ann_apply_sb_grabber_fields(root);
+    } @catch (id e) {}
+}
+
+typedef struct { double x; double y; } ann_cgpoint_t;
+typedef struct { double width; double height; } ann_cgsize_t;
+typedef struct { ann_cgpoint_t origin; ann_cgsize_t size; } ann_cgrect_t;
+
+static int ann_sb_cc_hooked = 0;
+typedef BOOL (*ann_sb_cc_should_recv_fn)(id, SEL, id, id);
+static ann_sb_cc_should_recv_fn orig_sb_cc_should_recv = NULL;
+
+static id ann_sb_ui_app(void) {
+    Class uiAppCls = objc_getClass("UIApplication");
+    if (uiAppCls == Nil) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)((id)uiAppCls, sel_registerName("sharedApplication"));
+}
+
+static NSInteger ann_sb_active_orientation(id app) {
+    if (app != nil) {
+        SEL s = sel_registerName("activeInterfaceOrientation");
+        if ([app respondsToSelector:s]) {
+            return ((NSInteger (*)(id, SEL))objc_msgSend)(app, s);
+        }
+    }
+    return 1; /* Portrait fallback */
+}
+
+static BOOL ann_sb_is_rtl(void) {
+    id app = ann_sb_ui_app();
+    if (app != nil) {
+        SEL s = sel_registerName("userInterfaceLayoutDirection");
+        if ([app respondsToSelector:s]) {
+            return ((NSInteger (*)(id, SEL))objc_msgSend)(app, s) == 1;
+        }
+    }
+    return NO;
+}
+
+static double ann_sb_active_top_width(BOOL *isLandscapeOut) {
+    id app = ann_sb_ui_app();
+    NSInteger orient = ann_sb_active_orientation(app);
+    BOOL isLand = (orient == 3 || orient == 4);
+    if (isLandscapeOut != NULL) *isLandscapeOut = isLand;
+
+    double w = 0.0, h = 0.0;
+    Class scrCls = objc_getClass("UIScreen");
+    if (scrCls != Nil) {
+        id scr = ((id (*)(id, SEL))objc_msgSend)((id)scrCls, sel_registerName("mainScreen"));
+        if (scr != nil) {
+            SEL sBounds = sel_registerName("bounds");
+            if ([scr respondsToSelector:sBounds]) {
+                ann_cgrect_t b = ((ann_cgrect_t (*)(id, SEL))objc_msgSend)(scr, sBounds);
+                w = b.size.width;
+                h = b.size.height;
+            }
+        }
+    }
+    if (w < 100.0 || h < 100.0) {
+        return isLand ? 932.0 : 430.0;
+    }
+    double shortSide = (w < h) ? w : h;
+    double longSide = (w > h) ? w : h;
+    return isLand ? longSide : shortSide;
+}
+
+static double hook_sb_cc_trailingWidth(id self, SEL _cmd) {
+    (void)self; (void)_cmd;
+    /* Exact midpoint: 215 pt in portrait (center of Ace 5 Pro camera cutout), 466 pt in landscape. */
+    return ann_sb_active_top_width(NULL) * 0.5;
+}
+
+static BOOL hook_sb_cc_isLocXInTrailing(id self, SEL _cmd, double x, double padding) {
+    (void)self; (void)_cmd; (void)padding;
+    /* Intentionally ignore regionPadding so CC never crosses the cutout center into NC (no dead zone). */
+    double splitX = ann_sb_active_top_width(NULL) * 0.5;
+    return ann_sb_is_rtl() ? (x <= splitX) : (x >= splitX);
+}
+
+static BOOL hook_sb_cc_shouldReceiveTouch(id self, SEL _cmd, id gr, id touch) {
+    BOOL ok = orig_sb_cc_should_recv ? orig_sb_cc_should_recv(self, _cmd, gr, touch) : NO;
+    if (ok) return YES;
+
+    BOOL isLand = NO;
+    double activeW = ann_sb_active_top_width(&isLand);
+    if (!isLand) return NO;
+
+    SEL sPres = sel_registerName("isPresentedOrDismissing");
+    if ([self respondsToSelector:sPres] && ((BOOL (*)(id, SEL))objc_msgSend)(self, sPres)) {
+        return NO;
+    }
+    SEL sPull = sel_registerName("statusBarPullGestureRecognizer");
+    if (![self respondsToSelector:sPull]) return NO;
+    id sbPullGr = ((id (*)(id, SEL))objc_msgSend)(self, sPull);
+    if (gr == nil || gr != sbPullGr) return NO;
+
+    SEL sLoc = sel_registerName("_locationOfTouchInActiveInterfaceOrientation:gestureRecognizer:");
+    if (![self respondsToSelector:sLoc]) return NO;
+    ann_cgpoint_t pt = ((ann_cgpoint_t (*)(id, SEL, id, id))objc_msgSend)(self, sLoc, touch, gr);
+
+    id app = ann_sb_ui_app();
+    NSInteger orient = ann_sb_active_orientation(app);
+    double sbh = 0.0;
+    if (app != nil) {
+        SEL sSbh = sel_registerName("statusBarHeightForOrientation:");
+        if ([app respondsToSelector:sSbh]) {
+            sbh = ((double (*)(id, SEL, NSInteger))objc_msgSend)(app, sSbh, orient);
+        }
+    }
+    double reach = 0.0;
+    SEL sReach = sel_registerName("_reachabilityOffset");
+    if ([self respondsToSelector:sReach]) {
+        reach = ((double (*)(id, SEL))objc_msgSend)(self, sReach);
+    }
+    double topBand = (sbh > 48.0 ? sbh : 48.0) + reach;
+    if (pt.x >= 0.0 && pt.x <= activeW && pt.y >= 0.0 && pt.y <= topBand) {
+        double splitX = activeW * 0.5;
+        return ann_sb_is_rtl() ? (pt.x <= splitX) : (pt.x >= splitX);
+    }
+    return NO;
+}
+
 static int ann_is_prox_ui(void) {
     static int cached = -1;
     if (cached < 0) {
@@ -1365,7 +1590,143 @@ static void ann_try_install_late_hooks(void) {
             }
         }
     }
+    int apply_sb_grabber_root = 0;
+    int sb_hg_s_mask = 0;
+    int sb_hg_v_mask = 0;
+    int sb_hg_v_newly = 0;
+    char sb_hg_extra[256];
+    sb_hg_extra[0] = '\0';
+    if (ann_is_sb() && (!ann_sb_grabber_hooked || !ann_sb_hg_view_hooked)) {
+        Class hgCls = objc_getClass("SBFHomeGrabberSettings");
+        if (hgCls != Nil) {
+            Method mOv = class_getInstanceMethod(hgCls, sel_registerName("autoHideOverride"));
+            if (mOv && ann_enc_ret_is_integer(method_getTypeEncoding(mOv)) &&
+                method_getImplementation(mOv) != (IMP)hook_sb_grabber_autoHideOverride) {
+                (void)method_setImplementation(mOv, (IMP)hook_sb_grabber_autoHideOverride);
+                sb_hg_s_mask |= 1;
+            }
+            Method mSetOv = class_getInstanceMethod(hgCls, sel_registerName("setAutoHideOverride:"));
+            if (mSetOv && ann_enc_void_one_int_arg(method_getTypeEncoding(mSetOv)) &&
+                method_getImplementation(mSetOv) != (IMP)hook_sb_grabber_setAutoHideOverride) {
+                orig_sb_grabber_setAutoHideOverride = (ann_sb_grabber_set_int_fn)method_setImplementation(
+                    mSetOv, (IMP)hook_sb_grabber_setAutoHideOverride);
+                sb_hg_s_mask |= 2;
+            }
+            Method mT1 = class_getInstanceMethod(hgCls, sel_registerName("autoHideTime"));
+            if (mT1 && ann_enc_ret_is_double(method_getTypeEncoding(mT1)) &&
+                method_getImplementation(mT1) != (IMP)hook_sb_grabber_autoHideTime) {
+                (void)method_setImplementation(mT1, (IMP)hook_sb_grabber_autoHideTime);
+                sb_hg_s_mask |= 4;
+            }
+            Method mT2 = class_getInstanceMethod(hgCls, sel_registerName("autoHideTimeOnAppRequest"));
+            if (mT2 && ann_enc_ret_is_double(method_getTypeEncoding(mT2)) &&
+                method_getImplementation(mT2) != (IMP)hook_sb_grabber_autoHideTime) {
+                (void)method_setImplementation(mT2, (IMP)hook_sb_grabber_autoHideTime);
+                sb_hg_s_mask |= 8;
+            }
+            Method mRm = class_getInstanceMethod(hgCls, sel_registerName("removeViewOnHide"));
+            if (mRm && ann_enc_ret_is_bool(method_getTypeEncoding(mRm)) &&
+                method_getImplementation(mRm) != (IMP)hook_sb_grabber_returnNO) {
+                (void)method_setImplementation(mRm, (IMP)hook_sb_grabber_returnNO);
+                sb_hg_s_mask |= 16;
+            }
+            Method mDef = class_getInstanceMethod(hgCls, sel_registerName("setDefaultValues"));
+            if (mDef && method_getImplementation(mDef) != (IMP)hook_sb_grabber_setDefaults) {
+                orig_sb_grabber_setDefaults = (ann_sb_grabber_void_fn)method_setImplementation(
+                    mDef, (IMP)hook_sb_grabber_setDefaults);
+                sb_hg_s_mask |= 32;
+            }
+            if (sb_hg_s_mask != 0) {
+                ann_sb_grabber_hooked = 1;
+                apply_sb_grabber_root = 1;
+            }
+        }
+    }
+    if (ann_is_sb() && !ann_sb_hg_view_hooked) {
+        Class hvCls = objc_getClass("SBHomeGrabberView");
+        if (hvCls != Nil) {
+            Method mSetAH = class_getInstanceMethod(hvCls, sel_registerName("setAutoHides:"));
+            if (mSetAH && ann_enc_void_one_bool_arg(method_getTypeEncoding(mSetAH)) &&
+                method_getImplementation(mSetAH) != (IMP)hook_sb_hgview_setAutoHides) {
+                orig_sb_hgview_setAutoHides = (ann_sb_grabber_set_bool_fn)method_setImplementation(
+                    mSetAH, (IMP)hook_sb_hgview_setAutoHides);
+                sb_hg_v_mask |= 1;
+            }
+            Method mAH = class_getInstanceMethod(hvCls, sel_registerName("autoHides"));
+            if (mAH && ann_enc_ret_is_bool(method_getTypeEncoding(mAH)) &&
+                method_getImplementation(mAH) != (IMP)hook_sb_grabber_returnNO) {
+                (void)method_setImplementation(mAH, (IMP)hook_sb_grabber_returnNO);
+                sb_hg_v_mask |= 2;
+            }
+            Method mEff = class_getInstanceMethod(hvCls, sel_registerName("_autohideEffectivelyEnabled"));
+            if (mEff && ann_enc_ret_is_bool(method_getTypeEncoding(mEff)) &&
+                method_getImplementation(mEff) != (IMP)hook_sb_grabber_returnNO) {
+                (void)method_setImplementation(mEff, (IMP)hook_sb_grabber_returnNO);
+                sb_hg_v_mask |= 4;
+            }
+            if ((sb_hg_v_mask & 5) != 5) {
+                unsigned int mc = 0;
+                Method *ml = class_copyMethodList(hvCls, &mc);
+                size_t pos = 0;
+                for (unsigned int i = 0; i < mc && pos + 2 < sizeof(sb_hg_extra); i++) {
+                    const char *sn = sel_getName(method_getName(ml[i]));
+                    if (sn && (strcasestr(sn, "autohide") != NULL || strcasestr(sn, "shouldhide") != NULL ||
+                               strcasestr(sn, "calculatepresence") != NULL)) {
+                        int w = snprintf(sb_hg_extra + pos, sizeof(sb_hg_extra) - pos, "%s%s",
+                                         pos ? "," : "", sn);
+                        if (w > 0 && (size_t)w < sizeof(sb_hg_extra) - pos) pos += (size_t)w;
+                    }
+                }
+                if (ml) free(ml);
+            }
+            ann_sb_hg_view_hooked = 1;
+            sb_hg_v_newly = 1;
+        }
+    }
+    int sb_cc_mask = 0;
+    int sb_cc_newly = 0;
+    if (ann_is_sb() && !ann_sb_cc_hooked) {
+        Class ccCls = objc_getClass("SBControlCenterController");
+        if (ccCls != Nil) {
+            Method mW = class_getInstanceMethod(ccCls, sel_registerName("_trailingStatusBarRegionWidth"));
+            if (mW && ann_enc_ret_is_double(method_getTypeEncoding(mW)) &&
+                method_getImplementation(mW) != (IMP)hook_sb_cc_trailingWidth) {
+                (void)method_setImplementation(mW, (IMP)hook_sb_cc_trailingWidth);
+                sb_cc_mask |= 1;
+            }
+            Method mLoc = class_getInstanceMethod(ccCls, sel_registerName("_isLocationXWithinTrailingStatusBarRegion:regionPadding:"));
+            if (mLoc && ann_enc_ret_is_bool(method_getTypeEncoding(mLoc)) &&
+                method_getImplementation(mLoc) != (IMP)hook_sb_cc_isLocXInTrailing) {
+                (void)method_setImplementation(mLoc, (IMP)hook_sb_cc_isLocXInTrailing);
+                sb_cc_mask |= 2;
+            }
+            Method mRecv = class_getInstanceMethod(ccCls, sel_registerName("gestureRecognizer:shouldReceiveTouch:"));
+            if (mRecv && ann_enc_ret_is_bool(method_getTypeEncoding(mRecv)) &&
+                method_getImplementation(mRecv) != (IMP)hook_sb_cc_shouldReceiveTouch) {
+                orig_sb_cc_should_recv = (ann_sb_cc_should_recv_fn)method_setImplementation(
+                    mRecv, (IMP)hook_sb_cc_shouldReceiveTouch);
+                sb_cc_mask |= 4;
+            }
+            if (sb_cc_mask != 0) {
+                ann_sb_cc_hooked = 1;
+                sb_cc_newly = 1;
+            }
+        }
+    }
     os_unfair_lock_unlock(&ann_late_lock);
+    if (sb_cc_newly) {
+        ann_console_log("annibale-metal-compat[SpringBoard]: SBControlCenterController mask=0x%x\n", sb_cc_mask);
+    }
+    if (apply_sb_grabber_root) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ann_apply_sb_grabber_root();
+        });
+        ann_console_log("annibale-metal-compat[SpringBoard]: SBFHomeGrabberSettings mask=0x%x\n", sb_hg_s_mask);
+    }
+    if (sb_hg_v_newly) {
+        ann_console_log("annibale-metal-compat[SpringBoard]: SBHomeGrabberView mask=0x%x extra=[%s]\n",
+                        sb_hg_v_mask, sb_hg_extra);
+    }
     if (nb_lib_newly_installed > 0) {
         const char *prog = getprogname();
         if (prog && (strcmp(prog, "Aweme") == 0 || strcmp(prog, "bili-universal") == 0 ||
@@ -1385,7 +1746,7 @@ static void ann_try_install_late_hooks(void) {
 
 static void ann_on_dyld_image_add(const struct mach_header *mh, intptr_t vmaddr_slide) {
     (void)mh; (void)vmaddr_slide;
-    if (!ann_nb_lib_hooked || !ann_nb_tex_hooked || !ann_nbheap_hooked || !ann_nbbuf_hooked || !ann_nbtex_view_hooked || !ann_blit_hooked || !ann_nb_cb_hooked || !ann_nb_enc_hooked || !ann_pui_hooked || !ann_xb_hooked || (ann_is_prox_ui() && !ann_hp_avp_hooked)) {
+    if (!ann_nb_lib_hooked || !ann_nb_tex_hooked || !ann_nbheap_hooked || !ann_nbbuf_hooked || !ann_nbtex_view_hooked || !ann_blit_hooked || !ann_nb_cb_hooked || !ann_nb_enc_hooked || !ann_pui_hooked || !ann_xb_hooked || (ann_is_prox_ui() && !ann_hp_avp_hooked) || (ann_is_sb() && !ann_sb_grabber_hooked)) {
         ann_try_install_late_hooks();
     }
 }

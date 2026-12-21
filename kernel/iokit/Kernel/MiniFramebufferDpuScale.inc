@@ -263,19 +263,29 @@ dpu_scale_init(void)
 }
 
 static bool
-flip_config_scale(uint32_t src_w, uint32_t src_h, uint32_t stride, uint32_t fmt)
+flip_config_scale(uint32_t src_w, uint32_t src_h, uint32_t stride, uint32_t fmt, uint32_t slot_cap)
 {
 	struct dpu_scale_plan_t plan;
 
 	if (gDpuScale == 0 || !flip.ready || !dpuScale.capable) {
 		return false;
 	}
-	if ((uint64_t) src_h * (uint64_t) stride > (uint64_t) flip.slot_bytes) {
+	if ((uint64_t) src_h * (uint64_t) stride > (uint64_t) slot_cap) {
 		return false;
 	}
 	if (dpuScale.active && dpuScale.src_w == src_w && dpuScale.src_h == src_h &&
-	    dpuScale.stride == stride && dpuScale.fmt == fmt) {
-		return true;
+	    dpuScale.fmt == fmt) {
+		if (dpuScale.stride == stride) {
+			return true;
+		}
+		if (stride >= src_w * 4u && (stride & 3u) == 0u) {
+			for (unsigned p = 0; p < 2; p++) {
+				flip_wr(FLIP_MDP + flipPipe[p].base + FLIP_SSPP_YSTRIDE0, stride);
+			}
+			dpuScale.stride = stride;
+			return true;
+		}
+		return false;
 	}
 	if (!dpu_scale_plan(src_w, src_h, dpuScale.dst_w[0], dpuScale.dst_w[1], dpuScale.dst_h,
 	    stride, fmt, dpuScale.boot[0].src_format, dpuScale.boot[0].unpack_pattern, &plan)) {
@@ -381,10 +391,11 @@ flip_dpu_scale_prepare(uint8_t * dst_buf, const uint8_t * pixels, uint32_t surf_
 	    (uint32_t) (sx + sw) > surf_w || (uint32_t) (sy + sh) > surf_h) {
 		return false;
 	}
-	bool whole_surf = (sx == 0 && sy == 0 && (uint32_t) sw == surf_w);
-	uint32_t copy_stride = whole_surf ? stride : (uint32_t) sw * 4u;
+	uint32_t packed_stride = ((uint32_t) sw * 4u + 63u) & ~63u;
+	bool whole_surf = (sx == 0 && sy == 0 && (uint32_t) sw == surf_w && stride == packed_stride);
+	uint32_t copy_stride = packed_stride;
 
-	if (!flip_config_scale((uint32_t) sw, (uint32_t) sh, copy_stride, fmt)) {
+	if (!flip_config_scale((uint32_t) sw, (uint32_t) sh, copy_stride, fmt, flip.slot_bytes)) {
 		return false;
 	}
 	*copy_stride_out = copy_stride;
@@ -416,9 +427,10 @@ dpu_scale_copy_rows(uint8_t * dst_buf, const uint8_t * pixels, uint32_t stride, 
 		    pixels + (size_t) r0 * (size_t) stride,
 		    (size_t) (r1 - r0) * (size_t) stride);
 	} else {
+		size_t row_bytes = (size_t) sw * 4u;
 		for (int32_t y = r0; y < r1; y++) {
 			memcpy(dst_buf + (size_t) y * (size_t) copy_stride,
-			    pixels + (size_t) (sy + y) * (size_t) stride + (size_t) sx * 4u, copy_stride);
+			    pixels + (size_t) (sy + y) * (size_t) stride + (size_t) sx * 4u, row_bytes);
 		}
 	}
 }

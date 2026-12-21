@@ -89,6 +89,7 @@ static struct {
 	uint8_t *       va[2];
 	uint32_t        bytes, slot_bytes, rows;
 	int             shown;                  /* the buffer the pipes were last pointed at */
+	int             target_idx;             /* the buffer flip_target() chose for the next CPU frame */
 	bool            ready, needStart, pending, drew;
 	int32_t         band0, band1;           /* the panel rows this frame changed */
 	int32_t         stale0, stale1;         /* the rows the buffer off screen lacks: what the last flip changed */
@@ -108,11 +109,17 @@ static struct {
 
 #define FLIP_ZC_SLOTS_MAX 3u
 #define FLIP_ZC_TAIL_RESERVE 0x100000ULL /* 1 MiB tail at 0xff200000..0xff300000 kept for GPU 0xff2ff000 probe */
+#define FLIP_ZC_COMPACT_TAIL_RESERVE 0x10000ULL /* 64 KiB tail at 0xff2f0000..0xff300000 (keeps GPU 0xff2ff000 probe page) */
+#define FLIP_ZC_COMPACT_CAP0 0x00e80000u /* 14.500 MiB at 0xfd600000..0xfe480000 (fits 5376 B/row 1290x2796 + guard) */
+#define FLIP_ZC_COMPACT_CAP1 0x00e70000u /* 14.4375 MiB at 0xfe480000..0xff2f0000 (fits 5376 B/row 1290x2796 + guard) */
+#define FLIP_ZC_COMPACT_CAP2 0x00e00000u /* 14.000 MiB at 0xfc800000..0xfd600000 (fits boot FB + 5184 B/row 1290x2796) */
 static struct {
 	uint64_t        pa[FLIP_ZC_SLOTS_MAX];
 	uint8_t *       va[FLIP_ZC_SLOTS_MAX];
+	uint32_t        cap[FLIP_ZC_SLOTS_MAX];
 	uint32_t        slots;
-	uint32_t        slot_bytes;
+	uint32_t        boot_slot;
+	uint32_t        max_slot_bytes;
 	uint32_t        disp_w, disp_h;
 	volatile uint32_t claimed;
 	volatile bool   on_panel;
@@ -123,6 +130,7 @@ static struct {
 
 static inline int flip_zc_cur_slot(void) { return flipZc.ready ? (int)flipZc.cur_slot : -1; }
 static inline uint8_t * flip_zc_slot_va(int slot) { return (slot >= 0 && slot < (int)FLIP_ZC_SLOTS_MAX) ? flipZc.va[slot] : NULL; }
+static inline int flip_target_idx(void) { return flip.ready ? flip.target_idx : 0; }
 
 static inline uint32_t
 flip_rd(uint32_t off)
@@ -357,7 +365,7 @@ flip_point(int which)
 	flip.shown = which;
 	if (flipZc.ready) {
 		__atomic_store_n(&flipZc.cur_slot, -1, __ATOMIC_RELEASE);
-		__atomic_store_n(&flipZc.on_panel, (which == 0), __ATOMIC_RELEASE);
+		__atomic_store_n(&flipZc.on_panel, (flip.pa[which] == flipZc.pa[flipZc.boot_slot]), __ATOMIC_RELEASE);
 	}
 	dpu_scale_report_scanout(flip.pa[which]);
 }
@@ -407,10 +415,23 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows, uint32_
 		return;
 	}
 	flip_look(fb);
-	uint32_t slot_bytes = ((gDpuScale != 0 || gScanZc != 0) && bytes <= FLIP_DPU_SCALE_SLOT_BYTES) ? FLIP_DPU_SCALE_SLOT_BYTES : bytes;
+	uint32_t disp_bpr256 = ((dispW * 4u) + 255u) & ~255u;
+	uint64_t disp_need = (uint64_t) disp_bpr256 * (uint64_t) dispH + 0x10000ULL;
+	uint32_t target_slot = FLIP_DPU_SCALE_SLOT_BYTES;
+	bool compact_zc = false;
+	if (disp_need > FLIP_DPU_SCALE_SLOT_BYTES) {
+		if (gScanZc != 0 && fb == FLIP_SPLASH_PHYS && bytes <= FLIP_DPU_SCALE_SLOT_BYTES &&
+		    disp_need <= FLIP_ZC_COMPACT_CAP1) {
+			compact_zc = true;
+		} else {
+			target_slot = (uint32_t) ((disp_need + 0xfffffULL) & ~0xfffffULL);
+		}
+	}
+	uint32_t slot_bytes = ((gDpuScale != 0 || gScanZc != 0) && bytes <= target_slot) ? target_slot : bytes;
+	uint32_t b_bytes = compact_zc ? FLIP_ZC_COMPACT_CAP0 : slot_bytes;
 
 	b = (fb + slot_bytes + 0xfffff) & ~0xfffffULL;
-	if (gFlip < 2 || fb < FLIP_SPLASH_PHYS || b + slot_bytes > FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE) {
+	if (gFlip < 2 || fb < FLIP_SPLASH_PHYS || b + b_bytes > FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE) {
 		return;
 	}
 	/* the pipes that read A, or B where a kernel before this one left them */
@@ -435,7 +456,7 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows, uint32_
 	if (gFBIdleProbe != 0) {
 		__atomic_store_n(&gFBIdleProbeIntf, flip.intf, __ATOMIC_RELEASE);
 	}
-	for (uint64_t at = fb + ((bytes + 0xfffffULL) & ~0xfffffULL); at < b + slot_bytes; at += 0x100000) {
+	for (uint64_t at = fb + ((bytes + 0xfffffULL) & ~0xfffffULL); at < b + b_bytes; at += 0x100000) {
 		if (pmap_valid_address(at)) {
 			IOLog("MiniIOMobileFramebuffer: flip: %#llx is the kernel's memory: no second buffer\n", at);
 			return;
@@ -448,8 +469,10 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows, uint32_
 	if (flip.va[0] == NULL) {
 		flip.va[0] = fbBase;
 		slot_bytes = bytes;
+		compact_zc = false;
+		b_bytes = slot_bytes;
 	}
-	flip.va[1] = (uint8_t *) ml_io_map_wcomb((vm_offset_t) b, slot_bytes);
+	flip.va[1] = (uint8_t *) ml_io_map_wcomb((vm_offset_t) b, b_bytes);
 	flip.bytes = bytes;
 	flip.slot_bytes = slot_bytes;
 	flip.rows = rows;
@@ -472,14 +495,61 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows, uint32_
 	flip.stale1 = (int32_t) rows;
 	flip.band0 = INT32_MAX;
 	flip.band1 = INT32_MIN;
+	flip.target_idx = 1;
 	flip.ready = true;
 	bzero(&flipZc, sizeof(flipZc));
 	flipZc.cur_slot = -1;
+	flipZc.boot_slot = 2u;
 	flipZc.on_panel = true;
 	flipZc.boot_fb_free = false;
 	flipZc.disp_w = dispW;
 	flipZc.disp_h = dispH;
-	if (gScanZc != 0 && slot_bytes <= FLIP_DPU_SCALE_SLOT_BYTES) {
+	if (compact_zc) {
+		uint32_t cap0 = FLIP_ZC_COMPACT_CAP0;
+		uint32_t cap1 = FLIP_ZC_COMPACT_CAP1;
+		uint32_t cap2 = FLIP_ZC_COMPACT_CAP2;
+		uint64_t pa0 = b;
+		uint64_t pa1 = pa0 + cap0;
+		uint64_t limit_hi = FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE - FLIP_ZC_COMPACT_TAIL_RESERVE;
+		if (fb == FLIP_SPLASH_PHYS && fb + cap2 <= pa0 && pa1 + cap1 <= limit_hi) {
+			bool overlap = false;
+			for (uint64_t at = pa0; at < pa1 + cap1; at += 0x10000ULL) {
+				if (pmap_valid_address(at)) {
+					overlap = true;
+					break;
+				}
+			}
+			if (!overlap) {
+				uint8_t * va1 = (uint8_t *) ml_io_map_wcomb((vm_offset_t) pa1, cap1);
+				if (va1 != NULL) {
+					flipZc.pa[0] = pa0;
+					flipZc.va[0] = flip.va[1];
+					flipZc.cap[0] = cap0;
+					flipZc.pa[1] = pa1;
+					flipZc.va[1] = va1;
+					flipZc.cap[1] = cap1;
+					flipZc.slots = 2u;
+					flipZc.max_slot_bytes = cap0;
+					if (gScanZcSlotsCfg >= 3u) {
+						flipZc.pa[2] = fb;
+						flipZc.va[2] = flip.va[0];
+						flipZc.cap[2] = cap2;
+						flipZc.slots = 3u;
+					}
+					flipZc.ready = true;
+					if (flipZc.slots >= 3u) {
+						memcpy(flip.va[1], flip.va[0], bytes);
+						__builtin_arm_dsb(0xf);
+						flipZc.boot_slot = 0u;
+						flip_point(1);
+						(void) flip_taken(50000, true);
+						__atomic_store_n(&flipZc.on_panel, true, __ATOMIC_RELEASE);
+						__atomic_store_n(&flipZc.boot_fb_free, false, __ATOMIC_RELEASE);
+					}
+				}
+			}
+		}
+	} else if (gScanZc != 0 && slot_bytes <= FLIP_DPU_SCALE_SLOT_BYTES) {
 		uint64_t pa0 = b;
 		uint64_t pa1 = (pa0 + slot_bytes + 0xfffffULL) & ~0xfffffULL;
 		uint64_t limit_hi = FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE - FLIP_ZC_TAIL_RESERVE;
@@ -496,13 +566,16 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows, uint32_
 				if (va1 != NULL) {
 					flipZc.pa[0] = pa0;
 					flipZc.va[0] = flip.va[1];
+					flipZc.cap[0] = slot_bytes;
 					flipZc.pa[1] = pa1;
 					flipZc.va[1] = va1;
+					flipZc.cap[1] = slot_bytes;
 					flipZc.slots = 2u;
-					flipZc.slot_bytes = slot_bytes;
+					flipZc.max_slot_bytes = slot_bytes;
 					if (gScanZcSlotsCfg >= 3u && fb == FLIP_SPLASH_PHYS && fb + slot_bytes <= pa0) {
 						flipZc.pa[2] = fb;
 						flipZc.va[2] = flip.va[0];
+						flipZc.cap[2] = slot_bytes;
 						flipZc.slots = 3u;
 					}
 					flipZc.ready = true;
@@ -510,9 +583,13 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows, uint32_
 			}
 		}
 	}
-	IOLog("MiniIOMobileFramebuffer: flip: ctl%u, pipes %#x (flush %#x%s); frames flip between %#llx and %#llx (zc_slots=%u, %u MiB)\n",
+	IOLog("MiniIOMobileFramebuffer: flip: ctl%u, pipes %#x (flush %#x%s); frames flip between %#llx and %#llx (zc_slots=%u, boot=%u, cap=%u/%u/%u KiB)\n",
 	    flip.ctl, flip.pipes, flip.flush, flip.needStart ? ", a start each" : "", fb, b,
-	    flipZc.ready ? flipZc.slots : 0u, slot_bytes >> 20);
+	    flipZc.ready ? flipZc.slots : 0u,
+	    flipZc.ready ? flipZc.boot_slot : 0u,
+	    flipZc.ready ? (flipZc.cap[0] >> 10) : (slot_bytes >> 10),
+	    flipZc.ready ? (flipZc.cap[1] >> 10) : 0u,
+	    flipZc.ready ? (flipZc.cap[2] >> 10) : 0u);
 }
 
 /* Where the next frame is drawn: the buffer off screen, once the last flip has been taken. */
@@ -530,7 +607,23 @@ flip_target(uint8_t * base)
 		return NULL;
 	}
 	flip.pending = false;
-	return flip.va[flip.shown ^ 1];
+	int idx = flip.shown ^ 1;
+	if (flipZc.ready) {
+		uint32_t claimed = __atomic_load_n(&flipZc.claimed, __ATOMIC_ACQUIRE);
+		bool busy0 = (claimed & (1u << 2)) != 0u; /* flip.pa[0] == flipZc.pa[2] == 0xfc800000 */
+		bool busy1 = (claimed & (1u << 0)) != 0u; /* flip.pa[1] == flipZc.pa[0] == 0xfd600000 */
+		int cur_slot = __atomic_load_n(&flipZc.cur_slot, __ATOMIC_ACQUIRE);
+		uint64_t cur_pa = (cur_slot >= 0 && (uint32_t) cur_slot < flipZc.slots) ? flipZc.pa[cur_slot] : flip.pa[flip.shown];
+		if (!busy0 && busy1) {
+			idx = 0;
+		} else if (busy0 && !busy1) {
+			idx = 1;
+		} else {
+			idx = (flip.pa[0] == cur_pa) ? 1 : 0;
+		}
+	}
+	flip.target_idx = idx;
+	return flip.va[idx];
 }
 
 /* A band of rows drawn into the buffer off screen: widened by the rows that buffer missed. */
@@ -568,7 +661,7 @@ flip_present(uint32_t swap)
 	if (!flip.ready || !flip.drew) {
 		return;
 	}
-	flip_point(flip.shown ^ 1);
+	flip_point(flip.target_idx);
 	flip.pending = true;
 	flip.pending_swap = swap;
 	flip.stale0 = flip.band0;
@@ -583,19 +676,23 @@ flip_present(uint32_t swap)
 }
 
 static inline int
-flip_zc_select_slot(uint32_t claimed_mask, uint32_t zc_slots, bool on_panel)
+flip_zc_select_slot(uint32_t claimed_mask, uint32_t zc_slots, bool boot_fb_busy, uint32_t mapped_bytes)
 {
 	uint32_t limit = zc_slots > FLIP_ZC_SLOTS_MAX ? FLIP_ZC_SLOTS_MAX : zc_slots;
+	int best = -1;
+	uint32_t best_cap = 0xffffffffu;
 
-	if (on_panel && limit > 2u) {
-		limit = 2u;
-	}
 	for (uint32_t i = 0u; i < limit; i++) {
-		if ((claimed_mask & (1u << i)) == 0u) {
-			return (int) i;
+		if (boot_fb_busy && i == flipZc.boot_slot) {
+			continue;
+		}
+		if ((claimed_mask & (1u << i)) == 0u && mapped_bytes <= flipZc.cap[i] &&
+		    flipZc.cap[i] < best_cap) {
+			best = (int) i;
+			best_cap = flipZc.cap[i];
 		}
 	}
-	return -1;
+	return best;
 }
 
 extern "C" bool
@@ -607,23 +704,31 @@ annibale_scanout_zc_eligible(uint32_t width, uint32_t height, uint32_t mapped_by
 	if (!annibale_gpu_splash_zc_ready()) {
 		return false;
 	}
-	if (mapped_bytes == 0u || mapped_bytes > flipZc.slot_bytes) {
+	if (mapped_bytes == 0u || mapped_bytes > flipZc.max_slot_bytes) {
 		return false;
 	}
 	return width == flipZc.disp_w && height == flipZc.disp_h;
 }
 
+extern "C" void
+annibale_scanout_zc_diag(uint32_t * claimed_out, uint32_t * on_panel_out, uint32_t * boot_free_out)
+{
+	if (claimed_out != NULL) *claimed_out = __atomic_load_n(&flipZc.claimed, __ATOMIC_ACQUIRE);
+	if (on_panel_out != NULL) *on_panel_out = __atomic_load_n(&flipZc.on_panel, __ATOMIC_ACQUIRE) ? 1u : 0u;
+	if (boot_free_out != NULL) *boot_free_out = __atomic_load_n(&flipZc.boot_fb_free, __ATOMIC_ACQUIRE) ? 1u : 0u;
+}
+
 extern "C" int
 annibale_scanout_claim_slot(uint32_t mapped_bytes, uint64_t * pa_out, uint8_t ** kva_out, uint32_t * cap_out)
 {
-	if (gScanZc == 0u || !flip.ready || !flipZc.ready || mapped_bytes == 0u || mapped_bytes > flipZc.slot_bytes) {
+	if (gScanZc == 0u || !flip.ready || !flipZc.ready || mapped_bytes == 0u || mapped_bytes > flipZc.max_slot_bytes) {
 		return -1;
 	}
 	uint32_t cur = __atomic_load_n(&flipZc.claimed, __ATOMIC_RELAXED);
 	for (;;) {
 		bool boot_fb_busy = __atomic_load_n(&flipZc.on_panel, __ATOMIC_ACQUIRE) ||
 		    !__atomic_load_n(&flipZc.boot_fb_free, __ATOMIC_ACQUIRE);
-		int found = flip_zc_select_slot(cur, flipZc.slots, boot_fb_busy);
+		int found = flip_zc_select_slot(cur, flipZc.slots, boot_fb_busy, mapped_bytes);
 		if (found < 0 || flipZc.va[found] == NULL) {
 			return -1;
 		}
@@ -631,7 +736,7 @@ annibale_scanout_claim_slot(uint32_t mapped_bytes, uint64_t * pa_out, uint8_t **
 		if (__atomic_compare_exchange_n(&flipZc.claimed, &cur, next, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
 			if (pa_out != NULL) *pa_out = flipZc.pa[found];
 			if (kva_out != NULL) *kva_out = flipZc.va[found];
-			if (cap_out != NULL) *cap_out = flipZc.slot_bytes;
+			if (cap_out != NULL) *cap_out = flipZc.cap[found];
 			return found;
 		}
 	}
@@ -685,7 +790,7 @@ flip_point_zc_slot(int slot, uint32_t w, uint32_t h, uint32_t stride, uint32_t f
 		return false;
 	}
 	flip.pending = false;
-	if (!flip_config_scale(w, h, stride, fmt)) {
+	if (!flip_config_scale(w, h, stride, fmt, flipZc.cap[slot])) {
 		return false;
 	}
 	__builtin_arm_dsb(0xf);
@@ -700,7 +805,12 @@ flip_point_zc_slot(int slot, uint32_t w, uint32_t h, uint32_t stride, uint32_t f
 		flip_wr(FLIP_CTL(flip.ctl) + FLIP_CTL_START, 1);
 	}
 	__atomic_store_n(&flipZc.cur_slot, slot, __ATOMIC_RELEASE);
-	__atomic_store_n(&flipZc.on_panel, (slot == 2), __ATOMIC_RELEASE);
+	__atomic_store_n(&flipZc.on_panel, (slot == (int) flipZc.boot_slot), __ATOMIC_RELEASE);
+	if (slot == 0) {
+		flip.shown = 1;
+	} else if (slot == 2) {
+		flip.shown = 0;
+	}
 	flip.pending = true;
 	flip.pending_swap = swap_id;
 	flip.drew = false;

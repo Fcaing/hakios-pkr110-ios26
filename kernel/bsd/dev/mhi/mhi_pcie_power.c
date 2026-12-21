@@ -401,65 +401,12 @@ static const char *const pdc_messages[] = {
 	"{class: wlan_pdc, ss: rf, res: s3g.v, upval: 1866}",
 };
 
-static vm_offset_t aoss, ipcc;
-
-static void
-aop_ring(void)
-{
-	wr(ipcc + IPCC_SEND, 0);
-}
-
-/* Linux's qmp_open(); a mailbox found open (the boot firmware, or a kernel before this one) is used as it is */
-static uint32_t
-aop_open(void)
-{
-	uint32_t box, size;
-
-	aoss = ml_io_map(AOSS_PHYS, AOSS_SIZE);
-	ipcc = ml_io_map(IPCC_PHYS, 0x1000);
-	if (aoss == 0 || ipcc == 0) {
-		printf("pcie: power: the AOP mailbox cannot be mapped\n");
-		return 0;
-	}
-	box = rd(aoss + QMP_OUR_BOX);
-	size = rd(aoss + QMP_OUR_BOX_SIZE);
-	printf("pcie: power: AOP mailbox: magic %#x version %u, ours at %#x (%u bytes); links %#x %#x, channels %#x %#x\n",
-	    rd(aoss + QMP_MAGIC), rd(aoss + QMP_VERSION), box, size, rd(aoss + QMP_OUR_LINK), rd(aoss + QMP_THEIR_LINK),
-	    rd(aoss + QMP_OUR_CHANNEL), rd(aoss + QMP_THEIR_CHANNEL));
-	if (rd(aoss + QMP_MAGIC) != QMP_MAGIC_VALUE || rd(aoss + QMP_VERSION) != 1 || size < QMP_MESSAGE + 4 ||
-	    box < 0x3c || box + size > AOSS_SIZE || (box & 3)) {
-		printf("pcie: power: not a mailbox this knows\n");
-		return 0;
-	}
-	if (rd(aoss + QMP_OUR_LINK) == QMP_UP && rd(aoss + QMP_OUR_LINK_ACK) == QMP_UP &&
-	    rd(aoss + QMP_OUR_CHANNEL) == QMP_UP && rd(aoss + QMP_THEIR_CHANNEL) == QMP_UP &&
-	    rd(aoss + QMP_OUR_CHANNEL_ACK) == QMP_UP) {
-		return box;
-	}
-	wr(aoss + QMP_THEIR_LINK_ACK, rd(aoss + QMP_THEIR_LINK));
-	wr(aoss + QMP_OUR_LINK, QMP_UP);
-	aop_ring();
-	if (!poll(aoss + QMP_OUR_LINK_ACK, ~0u, QMP_UP, 100, 1000000, "AOP's acknowledgement of our link")) {
-		return 0;
-	}
-	wr(aoss + QMP_OUR_CHANNEL, QMP_UP);
-	aop_ring();
-	if (!poll(aoss + QMP_THEIR_CHANNEL, ~0u, QMP_UP, 100, 1000000, "AOP's channel")) {
-		return 0;
-	}
-	wr(aoss + QMP_THEIR_CHANNEL_ACK, QMP_UP);
-	aop_ring();
-	if (!poll(aoss + QMP_OUR_CHANNEL_ACK, ~0u, QMP_UP, 100, 1000000, "AOP's acknowledgement of our channel")) {
-		return 0;
-	}
-	printf("pcie: power: the AOP mailbox is open\n");
-	return box;
-}
+extern bool annibale_aoss_send_msg(const char *msg);
 
 static void
 aop_pdc(void)
 {
-	uint32_t box = aop_open(), taken = 0;
+	uint32_t taken = 0;
 
 	const char *const *msgs = (active_supplies == supplies_peach_hi) ? pdc_messages_peach_hi
 	    : (active_supplies == supplies_peach) ? pdc_messages_peach : pdc_messages;
@@ -468,22 +415,9 @@ aop_pdc(void)
 	    : (active_supplies == supplies_peach)
 	    ? (unsigned)(sizeof(pdc_messages_peach) / sizeof(pdc_messages_peach[0]))
 	    : (unsigned)(sizeof(pdc_messages) / sizeof(pdc_messages[0]));
-	for (unsigned m = 0; box != 0 && m < nmsgs; m++) {
-		uint32_t words[QMP_MESSAGE / 4] = { 0 };
-
-		strlcpy((char *)words, msgs[m], sizeof(words));
-		if (rd(aoss + box) != 0) {
-			printf("pcie: power: our mailbox still holds %u bytes; \"%s\" not sent\n", rd(aoss + box), msgs[m]);
-			break;
-		}
-		for (unsigned i = 0; i < QMP_MESSAGE / 4; i++) {
-			wr(aoss + box + 4 + 4 * i, words[i]);
-		}
-		wr(aoss + box, QMP_MESSAGE);
-		(void)rd(aoss + box);
-		aop_ring();
-		if (!poll(aoss + box, ~0u, 0, 100, 1000000, "AOP's taking of a message")) {
-			wr(aoss + box, 0);
+	for (unsigned m = 0; m < nmsgs; m++) {
+		if (!annibale_aoss_send_msg(msgs[m])) {
+			printf("pcie: power: AOP mailbox rejected or timed out on \"%s\"\n", msgs[m]);
 			break;
 		}
 		taken++;

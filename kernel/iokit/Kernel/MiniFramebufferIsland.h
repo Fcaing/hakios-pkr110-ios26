@@ -41,9 +41,12 @@
 
 #define FB_ISLAND_DISPLAY_WIDTH         1206u   /* ArtworkDeviceSubType 2622, 3 pixels a point */
 #define FB_ISLAND_DISPLAY_HEIGHT        2622u
+#define FB_ISLAND_DISPLAY_WIDTH_2796    1290u   /* ArtworkDeviceSubType 2796 (SBHScreenType 23), 3 pixels a point */
+#define FB_ISLAND_DISPLAY_HEIGHT_2796   2796u
 #define FB_ISLAND_WIDTH                 376     /* 125.333 pt */
 #define FB_ISLAND_HEIGHT                110     /* 36.667 pt */
 #define FB_ISLAND_TOP                   42      /* 14 pt */
+#define FB_ISLAND_TOP_2796              34      /* 11.333 pt (SBHScreenType 23 cutout y=34) */
 
 /*
  * The K90's camera hole: its bounding rectangle in panel pixels (1156 x 2510), as Android's
@@ -93,12 +96,17 @@ static inline bool
 fb_island_shape_for_display(uint32_t W, uint32_t H, struct fb_island_shape * s)
 {
 	int64_t x = ((int64_t) W - FB_ISLAND_WIDTH) / 2;
+	int64_t top;
 
-	if (W != FB_ISLAND_DISPLAY_WIDTH || H != FB_ISLAND_DISPLAY_HEIGHT) {
+	if (W == FB_ISLAND_DISPLAY_WIDTH && H == FB_ISLAND_DISPLAY_HEIGHT) {
+		top = FB_ISLAND_TOP;
+	} else if (W == FB_ISLAND_DISPLAY_WIDTH_2796 && H == FB_ISLAND_DISPLAY_HEIGHT_2796) {
+		top = FB_ISLAND_TOP_2796;
+	} else {
 		return false;
 	}
-	s->island = fb_island_capsule_of(x * FB_ISLAND_Q, (int64_t) FB_ISLAND_TOP * FB_ISLAND_Q,
-	    (x + FB_ISLAND_WIDTH) * FB_ISLAND_Q, (int64_t) (FB_ISLAND_TOP + FB_ISLAND_HEIGHT) * FB_ISLAND_Q);
+	s->island = fb_island_capsule_of(x * FB_ISLAND_Q, top * FB_ISLAND_Q,
+	    (x + FB_ISLAND_WIDTH) * FB_ISLAND_Q, (top + FB_ISLAND_HEIGHT) * FB_ISLAND_Q);
 	/* the panel shows the whole display: panel pixel edge p is at p * W / panel width of it */
 	s->hole = fb_island_capsule_of(
 	    (int64_t) FB_ISLAND_HOLE_LEFT * W * FB_ISLAND_Q / FB_ISLAND_HOLE_PANEL_WIDTH,

@@ -35,6 +35,7 @@
 
 extern "C" bool annibale_scanout_zc_eligible(uint32_t width, uint32_t height, uint32_t mapped_bytes);
 extern "C" int  annibale_scanout_claim_slot(uint32_t mapped_bytes, uint64_t * pa_out, uint8_t ** kva_out, uint32_t * cap_out);
+extern "C" void annibale_scanout_zc_diag(uint32_t * claimed_out, uint32_t * on_panel_out, uint32_t * boot_free_out);
 extern "C" void annibale_scanout_release_slot(int slot);
 
 static inline void
@@ -808,6 +809,12 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 					annibale_scanout_release_slot(splashSlot);
 					splashSlot = -1;
 				}
+			} else {
+				uint32_t zc_claimed = 0, zc_on_panel = 0, zc_boot_free = 0;
+				annibale_scanout_zc_diag(&zc_claimed, &zc_on_panel, &zc_boot_free);
+				IOLog("MiniIOSurface: backboardd surface (%ux%u bpr=%u alloc=%u gpuMapped=%llu) missed ZC slot (claimed=%#x on_panel=%u free=%u)\n",
+				    width, height, bpr, alloc, (unsigned long long) gpuMapped64,
+				    zc_claimed, zc_on_panel, zc_boot_free);
 			}
 		}
 	}

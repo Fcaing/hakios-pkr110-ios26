@@ -27,11 +27,11 @@ OnePlus Ace 5 Pro (**PKR110**, Qualcomm **SM8750** / Snapdragon 8 Elite, **12 GB
   - `etc/` — `inject.conf`、`rc`、`rc.jobs`、`metal-primer-ui.list`、`weights.list`、`var.skel` 等运行配置
 - `xnuloader/` — UEFI / Android Fastboot 驻留引导器与 `mkstandalone.py` / `mkpayload.py` 打包工具
 - `scripts/` —
-  - `scripts/wsl/` — `build_xnu26_wsl.sh`、`build_usbcdc_pkr110.py`、`build_boot_ios_stage55.py`、`build_boot_ios_stage56.py`、相机固件解析与打包脚本
+  - `scripts/wsl/` — `build_xnu26_wsl.sh`、`build_usbcdc_pkr110.py`、`build_boot_ios_stage55.py`、`build_boot_ios_stage56.py`、`build_boot_ios_stage57.py`、相机固件解析与打包脚本
   - `scripts/windows/` — `hot.py`（Dual-CDC 热更新/执行/传输客户端）、`usb_cdc_terminal_v2.py`、`pkr110_cdc_screenshot.py`、`run_wifi_bench.py`、`boot-ios26.ps1`、`install-ipa.ps1`
-- `docs/` — 完整移植日志与各阶段调试报告（最新至 [17-Stage56-蓝牙3.2Mbaud音频与AirPods弹窗完整修复.md](docs/17-Stage56-蓝牙3.2Mbaud音频与AirPods弹窗完整修复.md)）
+- `docs/` — 完整移植日志与各阶段调试报告（最新至 [18-Stage57-显示分辨率1290x2796零拷贝与控制通知中心修复.md](docs/18-Stage57-显示分辨率1290x2796零拷贝与控制通知中心修复.md)）
 
-## 当前已实测可用能力（截至 Stage 56）
+## 当前已实测可用能力（截至 Stage 57）
 
 - **12 GB 内存完整可用**：`hw.memsize=11119099904`（`10.355 GiB`），`net_bench alloc 7500` 实测 `1.73 s` 通过，`/private/var/db/panic.log = 0 B`。
 - **Wi-Fi 7（QCC2072）2.4 GHz + 5 GHz（20/40/80/160 MHz 全频宽零 RDDM）**：
@@ -40,7 +40,7 @@ sw_pwr_mask:0x35;
 `；
   - 实测 `20/40/80/160 MHz` 全频宽稳定连接（`BLOCK ACK 256`、`11ax-he160`、`boot_b` 冷启动 `1.20 Gbps`），TX 峰值 **`824.40 Mbps`**（冷启动 **`822.97 Mbps`** / `102.87 MB/s`），详见 [16-Stage45-55-WiFi7-QCC2072-5GHz-40-80-160MHz完整修复.md](docs/16-Stage45-55-WiFi7-QCC2072-5GHz-40-80-160MHz完整修复.md)。
 - **Dual-CDC USB 调试与 `hotd` 高速通道**：支持热更新文件推送/拉取、远程命令执行、`sysctl` 读取、屏幕截图与网络测速。
-- **显示、GPU 与媒体**：120 Hz DPU 缩放无撕裂（支持 `l10r` HDR 与 BGRA 合成）、Adreno 830 GPU + Metal Primer、Iris VPU H.264/HEVC 硬解与硬编（VideoToolbox 插件）。
+- **显示、GPU 与媒体（Stage 57）**：`1290×2796`（`artwork-device-subtype=2796`）120 Hz 三槽紧凑零拷贝 DPU 硬件缩放（`zc_slots=3, boot=0`，3/3 `backboardd` 表面零拷贝、无闪烁/无撕裂、无黑边）；竖屏按前摄挖孔中线分屏、横屏左右平分下拉通知/控制中心；第三方 App 底部 Home 条常显；Adreno 830 GPU + Metal Primer、Iris VPU H.264/HEVC 硬解与硬编（VideoToolbox 插件）。详见 [18-Stage57-显示分辨率1290x2796零拷贝与控制通知中心修复.md](docs/18-Stage57-显示分辨率1290x2796零拷贝与控制通知中心修复.md)。
 - **蓝牙 3.2 Mbaud A2DP 音频与 AirPods 完整弹窗（Stage 56）**：QCC2072 SE14 PERI UART `3.2 Mbaud` 稳定运行（`ovr=0 rx_lost=0 h4_drop=0 tx_err=0`），A2DP 音频传输实测正常；打通 AirPods 开盖弹窗五层修复链（纯 BLE `SFProximityEstimator` 回退、`mobileassetd` 设备资源加载、`iris_vt_decoder` 拒绝双层 HEVC-with-Alpha、`AVPlayerLayer` 原生桥接并暂停隐藏冗余 `SCNView`、`CFPrefs_GetInt64` 放宽至 `-54/-68 dBm`），约 `10-20 cm` 正常触发，流畅 3D 旋转动画与电量显示实测通过，详见 [17-Stage56-蓝牙3.2Mbaud音频与AirPods弹窗完整修复.md](docs/17-Stage56-蓝牙3.2Mbaud音频与AirPods弹窗完整修复.md)。
 - **音频、触控、传感器与外设**：双扬声器外放、WCD9395 SoundWire 麦克风录音、Goodix 触控、环境光自动亮度、BMI26x 加速度计与 `accel26-service`、GNSS/定位融合服务 (`redwood_gnssd`)、前摄 Sony IMX471（52 种格式，`frontcamrot=270`）。
 - **基带、充电、应用生态与双系统**：蜂窝基带兼容层、充电图标与 `qcom_battmgr` 24B 遥测、FairPlay/Anisette 与 TrollStore 一键装 IPA、Android (`boot_a`) + iOS (`boot_b`) 安全双启动。

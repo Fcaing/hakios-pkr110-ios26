@@ -708,6 +708,15 @@ IOMobileFramebuffer::start(IOService * provider)
 			}
 		}
 	}
+	if (fWidth == 1290u && fHeight == 2796u) {
+		IORegistryEntry * prod = IORegistryEntry::fromPath("/product", gIODTPlane);
+		if (prod != NULL) {
+			uint32_t subtype = 2796u;
+			prod->setProperty("artwork-device-subtype", &subtype, sizeof(subtype));
+			prod->release();
+			IOLog("MiniIOMobileFramebuffer: /product artwork-device-subtype set to %u for 1290x2796\n", subtype);
+		}
+	}
 	fColumn = IONewZero(uint32_t, fPanelWidth);
 	fColumnWeight = IONewZero(uint16_t, fPanelWidth);
 	islandMask(&fIsland, fPanelWidth, fPanelHeight);
@@ -1440,7 +1449,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		}
 		fBase = target;
 		fLastBy0 = fLastBy1 = -1;
-		fLastBufSeqBefore = fLastBufSeqAfter = fBufferSeq[flip.ready ? (flip.shown ^ 1) : 0];
+		fLastBufSeqBefore = fLastBufSeqAfter = fBufferSeq[flip_target_idx()];
 		fLastAllDirty = false;
 		noteLatch(copy_began);
 		showLayers(swap, set, cleared, report, &layers, &recorded, &cleared_black);
