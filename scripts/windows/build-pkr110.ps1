@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "userland", "uefi", "ipsw", "bootimg")]
     [string]$Target = "all",
     [string]$Distro = "",
@@ -10,29 +10,34 @@ param(
     [switch]$Help
 )
 
-$ErrorActionPreference = "Stop"
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding           = [System.Text.Encoding]::UTF8
+$ErrorActionPreference    = "Stop"
 
 if ($Help) {
-    Write-Host "OnePlus Ace 5 Pro (pkr110) iOS 26 One-Click Windows Build (via WSL2)"
+    Write-Host "一加 Ace 5 Pro (pkr110) iOS 26 Windows 一键构建工具（基于 WSL2）"
     Write-Host ""
-    Write-Host "Usage:"
-    Write-Host "  .\build.cmd                          # Build xnuloader + kernel + usbcdc (+ bootimg if inputs/ ready)"
-    Write-Host "  .\build.cmd -Target check            # Verify WSL2 toolchain & inputs"
-    Write-Host "  .\build.cmd -Target deps             # Install Ubuntu build dependencies & fetch upstream repos"
-    Write-Host "  .\build.cmd -Target xnuloader        # Build loader.efi & loader-phone.efi"
-    Write-Host "  .\build.cmd -Target kernel           # Build XNU 12377.121.6 kernel"
-    Write-Host "  .\build.cmd -Target usbcdc           # Build libPkr110UsbCdc.a"
-    Write-Host "  .\build.cmd -Target userland         # Build core ARM64 iOS userland & libmetal_compat.dylib"
-    Write-Host "  .\build.cmd -Target uefi             # Build BootShim.bin (+ uefi_fd.bin if DXE drivers exist)"
-    Write-Host "  .\build.cmd -Target ipsw             # Decrypt & unpack inputs\*.ipsw"
-    Write-Host "  .\build.cmd -Target bootimg          # Pack 96 MiB AVB boot image (requires inputs/)"
+    Write-Host "常用用法："
+    Write-Host "  .\build.cmd                          # 全量构建 xnuloader + 内核 + usbcdc（inputs\ 齐全时自动打包 bootimg）"
+    Write-Host "  .\build.cmd -Target check            # 检查 WSL2 工具链、依赖缓存与 inputs\ 文件状态"
+    Write-Host "  .\build.cmd -Target deps             # 安装 Ubuntu 编译依赖并拉取固定版本上游仓库"
+    Write-Host "  .\build.cmd -Target xnuloader        # 仅编译 loader.efi 与 loader-phone.efi"
+    Write-Host "  .\build.cmd -Target ath12k           # 仅编译 QCC2072 Wi-Fi 7 驱动 ath12k.o"
+    Write-Host "  .\build.cmd -Target usbcdc           # 仅编译 Dual-CDC 静态库 libPkr110UsbCdc.a"
+    Write-Host "  .\build.cmd -Target kernel           # 仅编译 XNU 12377.121.6 内核"
+    Write-Host "  .\build.cmd -Target userland         # 编译 11 个核心 ARM64 iOS 用户态工具与 libmetal_compat.dylib"
+    Write-Host "  .\build.cmd -Target uefi             # 编译 BootShim.bin（256 字节）；有 DXE 驱动时同时编 uefi_fd.bin"
+    Write-Host "  .\build.cmd -Target ipsw             # 解密并解包 inputs\*.ipsw"
+    Write-Host "  .\build.cmd -Target bootimg          # 打包 96 MiB AVB 启动镜像（需先准备好 inputs\）"
     Write-Host ""
-    Write-Host "Options:"
-    Write-Host "  -Distro <name>     WSL distro name (default: system default)"
-    Write-Host "  -WorkDir <path>    WSL ext4 work dir (default: /root/pkr110-oneclick)"
-    Write-Host "  -OutDir <path>     Windows output dir (default: <repo>\out)"
-    Write-Host "  -Jobs <N>          Parallel build jobs (default: nproc)"
-    Write-Host "  -NoApt             Skip apt-get install"
+    Write-Host "可选参数："
+    Write-Host "  -Distro <名称>     指定 WSL 发行版名称（默认使用系统默认发行版）"
+    Write-Host "  -WorkDir <路径>    指定 WSL ext4 编译工作目录（默认 /root/pkr110-oneclick）"
+    Write-Host "  -OutDir <路径>     指定 Windows 产物输出目录（默认 <仓库根目录>\out）"
+    Write-Host "  -Jobs <N>          并行编译线程数（默认 nproc）"
+    Write-Host "  -NoApt             跳过 apt-get 安装步骤（离线/已安装依赖时使用）"
+    Write-Host "  -ForceFresh        忽略已有缓存强制重新拉取与构建"
     exit 0
 }
 
@@ -61,27 +66,27 @@ function Convert-ToWslPath {
         $rest = $Matches[2] -replace '\\', '/'
         return "/mnt/$drive/$rest"
     }
-    throw "Cannot convert path to WSL format: $WinPath"
+    throw "无法将 Windows 路径转换为 WSL 路径: $WinPath"
 }
 
-Write-Host "=== hakios-pkr110-ios26 One-Click Build ==="
-Write-Host "Repo   : $RepoRoot"
-Write-Host "Target : $Target"
-Write-Host "WorkDir: $WorkDir (WSL)"
-Write-Host "OutDir : $OutDir"
+Write-Host "=== hakios-pkr110-ios26 Windows 一键构建工具 ==="
+Write-Host "仓库目录 : $RepoRoot"
+Write-Host "构建目标 : $Target"
+Write-Host "WSL 目录 : $WorkDir"
+Write-Host "输出目录 : $OutDir"
 
-# Check WSL availability
 $wslExe = Get-Command wsl.exe -ErrorAction SilentlyContinue
 if (-not $wslExe) {
-    Write-Host "[ERROR] WSL2 is not installed. Run in Admin PowerShell:" -ForegroundColor Red
-    Write-Host "        wsl --install -d Ubuntu-24.04"
+    Write-Host "[错误] 未检测到 WSL2。请以管理员身份打开 PowerShell 执行：" -ForegroundColor Red
+    Write-Host "       wsl --install -d Ubuntu-24.04"
+    Write-Host "[排查] 安装完成后重启电脑一次，再重新运行 .\build.cmd。"
     exit 2
 }
 
 $rc = Invoke-Wsl "echo WSL_OK >/dev/null"
 if ($rc -ne 0) {
-    Write-Host "[ERROR] Failed to start WSL distro. Install or configure Ubuntu first:" -ForegroundColor Red
-    Write-Host "        wsl --install -d Ubuntu-24.04"
+    Write-Host "[错误] 无法启动 WSL 发行版（退出码 $rc）。" -ForegroundColor Red
+    Write-Host "[排查] 请运行 'wsl -l -v' 检查是否已安装 Ubuntu-24.04 且 VERSION 为 2。"
     exit 3
 }
 
@@ -93,8 +98,7 @@ $JobsVal = if ($Jobs -gt 0) { "$Jobs" } else { "" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-# Sync extracted Windows ZIP to fast Linux ext4 & normalize CRLF on scripts/patches
-Write-Host "=== Syncing source tree to WSL ($WorkDir/repo) and normalizing line endings ==="
+Write-Host "=== 正在同步源码到 WSL 高速 ext4 目录（$WorkDir/repo）并规范换行符 ==="
 $syncCmd = @"
 set -euo pipefail
 mkdir -p '$WorkDir/repo' '$WorkDir/out'
@@ -111,12 +115,12 @@ chmod +x '$WorkDir/repo/scripts/wsl/'*.sh '$WorkDir/repo/xnuloader/build.sh' 2>/
 "@
 $rc = Invoke-Wsl $syncCmd
 if ($rc -ne 0) {
-    Write-Host "[ERROR] Failed to sync source tree into WSL." -ForegroundColor Red
+    Write-Host "[错误] 同步源码到 WSL 失败（退出码 $rc）。" -ForegroundColor Red
+    Write-Host "[排查] 请检查磁盘剩余空间（建议 ≥40 GB）以及仓库路径是否包含特殊字符。"
     exit $rc
 }
 
-# Run WSL orchestrator
-Write-Host "=== Running scripts/wsl/pkr110-build.sh (TARGET=$Target) ==="
+Write-Host "=== 正在执行 WSL 构建编排脚本 scripts/wsl/pkr110-build.sh（TARGET=$Target）==="
 $runCmd = "set -euo pipefail; export REPO='$WorkDir/repo' WORK='$WorkDir' OUT_DIR='$WorkDir/out' TARGET='$Target' NO_APT='$NoAptVal' FORCE_FRESH='$FreshVal' WIN_OUT_DIR='$WslOutDir'; "
 if (-not [string]::IsNullOrWhiteSpace($JobsVal)) {
     $runCmd += "export JOBS='$JobsVal'; "
@@ -125,10 +129,13 @@ $runCmd += "bash '$WorkDir/repo/scripts/wsl/pkr110-build.sh'"
 
 $rc = Invoke-Wsl $runCmd
 if ($rc -ne 0) {
-    Write-Host "[ERROR] WSL build failed (exit $rc)." -ForegroundColor Red
+    Write-Host "[错误] WSL 构建失败（退出码 $rc）。" -ForegroundColor Red
+    Write-Host "[排查] 1) 若提示网络/下载超时，请配置代理后重跑；"
+    Write-Host "       2) 若提示缺少 clang-19/cctools，请先执行 .\build.cmd -Target deps；"
+    Write-Host "       3) 完整排查步骤见 Documentation\PKR110-iOS26-Guide.pdf 第 4.1 节。"
     exit $rc
 }
 
-Write-Host "=== Build completed successfully ==="
+Write-Host "=== 构建已全部完成！输出文件列表： ===" -ForegroundColor Green
 Get-ChildItem -Path $OutDir | Format-Table Name, Length, LastWriteTime -AutoSize
 exit 0

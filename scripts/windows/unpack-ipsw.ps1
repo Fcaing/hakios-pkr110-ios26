@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Ipsw = "",
     [string]$OutDir = "",
     [string]$Distro = "",
@@ -7,15 +7,18 @@ param(
     [switch]$Help
 )
 
-$ErrorActionPreference = "Stop"
+[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding           = [System.Text.Encoding]::UTF8
+$ErrorActionPreference    = "Stop"
 
 if ($Help) {
-    Write-Host "OnePlus Ace 5 Pro (pkr110) iOS 26 IPSW Decrypt / Unpack Tool"
+    Write-Host "一加 Ace 5 Pro (pkr110) iOS 26 IPSW 解密解包与 APFS 组装工具"
     Write-Host ""
-    Write-Host "Usage:"
-    Write-Host "  .\unpack-ipsw.cmd                            # Auto-find inputs\*.ipsw"
-    Write-Host "  .\unpack-ipsw.cmd C:\path\to\iOS26.ipsw      # Drag-and-drop or explicit path"
-    Write-Host "  .\unpack-ipsw.cmd -MakeApfs [-DryRun]        # Also assemble root-pkr110.apfs"
+    Write-Host "常用用法："
+    Write-Host "  .\unpack-ipsw.cmd                            # 自动查找 inputs\*.ipsw 并解密解包"
+    Write-Host "  .\unpack-ipsw.cmd C:\路径\iOS26.ipsw         # 支持直接拖放 .ipsw 到图标上或指定路径"
+    Write-Host "  .\unpack-ipsw.cmd -MakeApfs [-DryRun]        # 同时调用 mkapfs.py 组装 root-pkr110.apfs"
     exit 0
 }
 
@@ -27,7 +30,8 @@ if ([string]::IsNullOrWhiteSpace($Ipsw)) {
     } elseif ($DryRun) {
         $Ipsw = Join-Path $RepoRoot "inputs\iOS26.ipsw"
     } else {
-        Write-Host "[ERROR] No .ipsw found in inputs\. Pass a path or drag-and-drop an .ipsw onto unpack-ipsw.cmd." -ForegroundColor Red
+        Write-Host "[错误] 在 inputs\ 中未找到任何 .ipsw 文件。" -ForegroundColor Red
+        Write-Host "[排查] 请将合法获取的 iOS 26.6.2 (23G90) .ipsw 放入 inputs\，或直接拖放到 unpack-ipsw.cmd 上。"
         exit 2
     }
 }
@@ -41,7 +45,7 @@ function Convert-ToWslPath([string]$WinPath) {
     if ($full -match '^([A-Za-z]):\\(.*)$') {
         return "/mnt/$($Matches[1].ToLower())/$($Matches[2] -replace '\\', '/')"
     }
-    throw "Cannot convert path to WSL format: $WinPath"
+    throw "无法转换路径为 WSL 格式: $WinPath"
 }
 
 function Invoke-Wsl([string]$Command) {
@@ -60,13 +64,16 @@ $extraArgs = ""
 if ($MakeApfs) { $extraArgs += " --make-apfs" }
 if ($DryRun)   { $extraArgs += " --dry-run" }
 
-Write-Host "=== hakios-pkr110-ios26 IPSW Unpack ==="
-Write-Host "IPSW   : $Ipsw"
-Write-Host "OutDir : $OutDir"
+Write-Host "=== hakios-pkr110-ios26 IPSW 解密解包工具 ==="
+Write-Host "IPSW 文件 : $Ipsw"
+Write-Host "输出目录  : $OutDir"
 
 $rc = Invoke-Wsl "sed -i 's/\r$//' '$wslScript' 2>/dev/null || true; chmod +x '$wslScript' 2>/dev/null || true; bash '$wslScript' --ipsw '$wslIpsw' --out '$wslOut'$extraArgs"
 if ($rc -ne 0) {
-    Write-Host "[ERROR] IPSW unpack failed (exit $rc)." -ForegroundColor Red
+    Write-Host "[错误] IPSW 解密/解包失败（退出码 $rc）。" -ForegroundColor Red
+    Write-Host "[排查] 1) 请确认 WSL 中 7z 版本 ≥23（支持 APFS）；"
+    Write-Host "       2) 若 .aea 解密报错，请检查是否可访问 wkms-public.apple.com；"
+    Write-Host "       3) 详情见 Documentation\PKR110-iOS26-Guide.pdf 第 4.4 节。"
     exit $rc
 }
 exit 0

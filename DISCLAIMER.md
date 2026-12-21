@@ -1,34 +1,6 @@
-# Disclaimer & Risk Notice / 免责声明与风险告知
+# 免责声明与风险告知 / Disclaimer & Risk Notice
 
-**English** · [简体中文](#简体中文免责声明与风险告知)
-
-> **STOP AND READ CAREFULLY BEFORE RUNNING ANY PARTITIONING, FLASHING, OR BOOT SCRIPT.**
->
-> Modifying bootloaders, GPT partition tables, UFS storage, or running an unofficial operating system (`iOS 26` / `XNU`) on a **OnePlus Ace 5 Pro (`pkr110` / SM8750)** carries **irreversible hardware, data, and legal risks**. By downloading, building, modifying, or running any script or source code in this repository, you confirm that you understand and voluntarily accept all risks below.
-
-## Risk & Consequence Matrix
-
-| Risk Category | Severity | Possible Consequences |
-|---|---|---|
-| **Android `userdata` Loss** | Critical (Certain) | Shrinking `userdata` (`partition-ios.cmd`) or restoring stock GPT (`restore-stock.cmd`) invalidates the existing Android filesystem boundary and requires formatting `userdata`. **100% of photos, chats, app data, and files on the phone will be permanently erased.** |
-| **UFS / GPT Corruption (Soft or Hard Brick)** | Critical | Power loss, USB cable disconnect, wrong device selection, or interrupted `dd` during GPT writes can render the device unbootable into Android, Fastboot, or Recovery, requiring Qualcomm **EDL 9008** recovery (often paid/authorized service center only on SM8750). |
-| **Loss of TEE / Calibration / DRM** | High | Accidentally overwriting or corrupting `persist`, `modemst1`, `modemst2`, `fsg`, `fsc`, or RPMB can permanently break IMEI/cellular baseband, Widevine L1 DRM, fingerprint/TEE attestation, or Wi-Fi/BT MAC calibration. |
-| **OTA & Bootloader Lock Issues** | High | Modified partitions and unlocked bootloader disable official ColorOS/OxygenOS OTA updates. **Never attempt to relock the bootloader** while custom partitions (`boot_b`, `darwin*`) or modified GPT are present. |
-| **Warranty Void** | High | Unlocking the bootloader, rooting Android, modifying GPT, or running third-party OS software voids official manufacturer warranty and may void extended care plans. |
-| **Emergency Calls / Carrier / VoLTE** | High | This experimental port is **NOT** a certified mobile phone OS. Cellular voice, VoLTE, SMS, roaming, and emergency numbers (**110 / 119 / 120 / 911 / 112**) may fail silently or disconnect unexpectedly. **Do NOT rely on this device as your primary phone or for emergency communications.** |
-| **Battery, Thermal & Hardware Wear** | Medium | Experimental SCMI/thermal/charging drivers may cause abnormal heat, accelerated battery degradation, unexpected shutdowns, or higher power draw during gaming or fast charging. |
-| **Account & Security Exposure** | Medium | Running unsigned/research iOS userland code without Secure Enclave / full sandbox guarantees exposes stored credentials and tokens to elevated risk. **Do NOT use primary banking, payment, or sensitive personal accounts.** |
-
-## Formal "AS IS" Legal Disclaimer
-
-1. **No Warranty:** This repository and all accompanying scripts, patches, documentation, and PDF guides are provided **"AS IS"** and **"AS AVAILABLE"**, without warranty of any kind, express or implied, including but not limited to merchantability, fitness for a particular purpose, stability, or non-infringement.
-2. **Limitation of Liability:** Under no circumstances shall the authors, maintainers, or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages — including but not limited to bricked devices, permanent data loss, loss of IMEI/calibration, missed emergency calls, carrier charges, voided warranties, hardware damage, or financial loss — arising out of the use or inability to use this project.
-3. **No Proprietary Software Distributed:** This repository contains **source code, build/automation scripts, patches, and documentation only**. It does **not** include Apple IPSW firmware, iOS system images, dyld caches, Qualcomm/OnePlus proprietary binaries, or device-specific calibration dumps. Users are solely responsible for legally obtaining any required firmware from their own devices or official sources and complying with applicable laws and licenses.
-4. **Trademarks:** Apple, iOS, macOS, XNU, APFS, AirPods, and Metal are trademarks of Apple Inc. OnePlus and ColorOS are trademarks of OnePlus Technology (Shenzhen) Co., Ltd. Qualcomm, Snapdragon, Adreno, and QCC2072 are trademarks of Qualcomm Incorporated. Android is a trademark of Google LLC. This project is independent, unofficial, and not affiliated with, endorsed by, or sponsored by any of these companies.
-
----
-
-# 简体中文：免责声明与风险告知
+**简体中文** · [English](#english-disclaimer--risk-notice)
 
 > **在执行任何分区、刷写或启动脚本前，请务必完整阅读本声明。**
 >
@@ -54,3 +26,19 @@
 3. **不含任何专有商业固件：** 本仓库**仅包含开源代码、补丁、脚本与文档**，不包含 Apple IPSW、iOS 系统镜像、dyld 缓存、高通/一加闭源固件或个人设备备份数据。使用者应自行合法获取相关文件并遵守所在地区法律法规及软件许可协议。
 4. **严格安全准则：** 请始终先备份原厂 GPT 与校准分区（`backup-gpt.cmd`）；优先使用 **`ramboot.cmd`** 进行无损 RAM 启动测试；**永远不要**修改或覆盖原厂 **`boot_a`** 分区。
 5. **商标声明：** Apple、iOS、macOS、XNU、APFS、AirPods、Metal 为 Apple Inc. 的商标；OnePlus、ColorOS 为一加科技商标；Qualcomm、Snapdragon、Adreno、QCC2072 为高通公司商标；Android 为 Google LLC 商标。本项目为独立研究项目，与上述任何公司无隶属或背书关系。
+
+---
+
+## English Disclaimer & Risk Notice
+
+> **STOP AND READ CAREFULLY BEFORE RUNNING ANY PARTITIONING, FLASHING, OR BOOT SCRIPT.**
+>
+> Modifying bootloaders, GPT partition tables, UFS storage, or running an unofficial operating system (`iOS 26` / `XNU`) on a **OnePlus Ace 5 Pro (`pkr110` / SM8750)** carries **irreversible hardware, data, and legal risks**.
+
+- **Permanent Data Loss (Certain):** Shrinking `userdata` (`partition-ios.cmd`) or restoring stock GPT (`restore-stock.cmd`) requires formatting Android `userdata`. **100% of photos, chats, apps, and local files will be permanently erased.**
+- **UFS / GPT Brick Risk:** Power loss or cable disconnect during GPT writes can brick the device into Qualcomm **EDL 9008** mode.
+- **Calibration / TEE / DRM:** Overwriting `persist`, `modemst1`, `modemst2`, `fsg`, `fsc`, or RPMB may permanently damage IMEI, cellular, Widevine L1, or TEE attestation.
+- **OTA / Relock Warning:** Never relock the bootloader while `darwin*` partitions or custom `boot_b` exist.
+- **Emergency Calls:** Experimental OS — voice, VoLTE, and emergency numbers (**110 / 119 / 120 / 911 / 112**) may fail. Do NOT use as a primary phone.
+- **AS IS Warranty Waiver:** Provided **"AS IS"** without warranty of any kind. Authors and contributors accept no liability for bricked devices, data loss, hardware damage, or financial loss.
+- **No Proprietary Redistribution:** Contains source code, scripts, patches, and documentation only — no Apple IPSW, dyld caches, or Qualcomm/OnePlus firmware blobs.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Zero-cache capable WSL orchestrator for OnePlus Ace 5 Pro (pkr110) iOS 26.6.2 source ZIP builds.
-# Env vars: REPO, WORK, TARGET (all|check|deps|xnuloader|ath12k|usbcdc|kernel|userland|uefi|ipsw|bootimg),
-#           OUT_DIR, WIN_OUT_DIR, JOBS, NO_APT (0|1), FORCE_FRESH (0|1).
+# 一加 Ace 5 Pro (pkr110) iOS 26.6.2 零缓存 WSL 构建编排脚本
+# 环境变量: REPO, WORK, TARGET (all|check|deps|xnuloader|ath12k|usbcdc|kernel|userland|uefi|ipsw|bootimg),
+#           OUT_DIR, WIN_OUT_DIR, JOBS, NO_APT (0|1), FORCE_FRESH (0|1)
 set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -56,31 +56,31 @@ fi
 INPUTS_DIR="${INPUTS_DIR:-$REPO/inputs}"
 mkdir -p "$WORK" "$OUT_DIR"
 
-say() { echo; echo "=== pkr110-build: $*"; }
-die() { echo "ERROR: pkr110-build: $*" >&2; exit 1; }
+say() { echo; echo "=== pkr110 构建: $*"; }
+die() { echo "ERROR: pkr110 构建: $*" >&2; exit 1; }
 have_cctools() { [ -x "$CCTOOLS/aarch64-apple-darwin-ld" ] || [ -x "$CCTOOLS/ld" ]; }
 
 step_check() {
-    say "check (REPO=$REPO, WORK=$WORK, TARGET=$TARGET, JOBS=$JOBS, FORCE_FRESH=$FORCE_FRESH)"
+    say "环境检查 (REPO=$REPO, WORK=$WORK, TARGET=$TARGET, JOBS=$JOBS, FORCE_FRESH=$FORCE_FRESH)"
     echo "  XNU_CLANG_DIR = $XNU_CLANG_DIR"
-    echo "  TC_HOST       = $TC_HOST ($( [ -d "$TC_HOST/bin" ] && echo OK || echo MISSING ))"
-    echo "  WIFI_LX       = $REPO/wifi/lx ($( [ -d "$REPO/wifi/lx" ] && echo OK || echo MISSING ))"
-    echo "  XNU_SRC       = $XNU_SRC ($( [ -d "$XNU_SRC/osfmk" ] && echo OK || echo WILL_FETCH ))"
-    echo "  XNUDEPS       = $XNUDEPS ($( [ -d "$XNUDEPS" ] && echo OK || echo WILL_CREATE ))"
-    echo "  SRC_DEPS      = $SRC_DEPS ($( [ -d "$SRC_DEPS/libdispatch" ] && echo OK || echo WILL_FETCH ))"
-    echo "  CCTOOLS       = $CCTOOLS ($( have_cctools && echo OK || echo WILL_FETCH ))"
-    echo "  THEOS_SDK     = $THEOS_SDK ($( [ -d "$THEOS_SDK/usr/include" ] && echo OK || echo WILL_FETCH ))"
-    echo "  K90_KERNEL    = $K90_KERNEL ($( [ -d "$K90_KERNEL/prebuilt" ] && echo OK || echo WILL_FETCH ))"
-    echo "  ATH12K_OBJ    = $ATH12K_OBJ ($( [ -f "$ATH12K_OBJ" ] && echo OK || echo WILL_BUILD ))"
-    echo "  USBCDC_LIB    = $USBCDC_LIB ($( [ -f "$USBCDC_LIB" ] && echo OK || echo WILL_BUILD ))"
+    echo "  TC_HOST       = $TC_HOST ($( [ -d "$TC_HOST/bin" ] && echo 已就绪 || echo 缺失 ))"
+    echo "  WIFI_LX       = $REPO/wifi/lx ($( [ -d "$REPO/wifi/lx" ] && echo 已就绪 || echo 缺失 ))"
+    echo "  XNU_SRC       = $XNU_SRC ($( [ -d "$XNU_SRC/osfmk" ] && echo 已就绪 || echo 将自动克隆 ))"
+    echo "  XNUDEPS       = $XNUDEPS ($( [ -d "$XNUDEPS" ] && echo 已就绪 || echo 将自动创建 ))"
+    echo "  SRC_DEPS      = $SRC_DEPS ($( [ -d "$SRC_DEPS/libdispatch" ] && echo 已就绪 || echo 将自动拉取 ))"
+    echo "  CCTOOLS       = $CCTOOLS ($( have_cctools && echo 已就绪 || echo 将自动下载 ))"
+    echo "  THEOS_SDK     = $THEOS_SDK ($( [ -d "$THEOS_SDK/usr/include" ] && echo 已就绪 || echo 将自动拉取 ))"
+    echo "  K90_KERNEL    = $K90_KERNEL ($( [ -d "$K90_KERNEL/prebuilt" ] && echo 已就绪 || echo 将自动克隆 ))"
+    echo "  ATH12K_OBJ    = $ATH12K_OBJ ($( [ -f "$ATH12K_OBJ" ] && echo 已就绪 || echo 将自动编译 ))"
+    echo "  USBCDC_LIB    = $USBCDC_LIB ($( [ -f "$USBCDC_LIB" ] && echo 已就绪 || echo 将自动编译 ))"
 }
 
 step_deps() {
-    say "Bootstrapping open-source build dependencies (setup_xnu_deps.sh)"
+    say "准备开源构建依赖（scripts/wsl/setup_xnu_deps.sh）"
     export WORK SRC_DEPS THEOS_SDK CCTOOLS FORCE_FRESH NO_APT JOBS
     bash "$REPO/scripts/wsl/setup_xnu_deps.sh"
     if [ ! -d "$K90_KERNEL/prebuilt" ]; then
-        say "Cloning hackios-xnu-kernel (for mkbootimg.py/avbtool.py) into $K90_KERNEL"
+        say "正在克隆 hackios-xnu-kernel（用于 mkbootimg.py / avbtool.py）-> $K90_KERNEL"
         git clone --depth 1 https://github.com/iola1999/hackios-xnu-kernel.git "$K90_KERNEL"
     fi
     if ! have_cctools && [ -x "$WORK/cctools-theos/linux/iphone/bin/ld" ]; then
@@ -89,15 +89,15 @@ step_deps() {
 }
 
 step_xnuloader() {
-    say "Building xnuloader (loader.efi & loader-phone.efi)"
+    say "正在编译 xnuloader（loader.efi 与 loader-phone.efi）"
     local shim_bin="$WORK/xl-bin"
     mkdir -p "$shim_bin"
     local c_bin="$XNU_CLANG_DIR/clang"
     [ -x "$c_bin" ] || c_bin="$(command -v clang-19 || command -v clang)"
     local l_bin="$XNU_CLANG_DIR/lld-link"
     [ -x "$l_bin" ] || l_bin="$(command -v lld-link-19 || command -v lld-link)"
-    [ -x "$c_bin" ] || die "clang not found for xnuloader"
-    [ -x "$l_bin" ] || die "lld-link not found for xnuloader"
+    [ -x "$c_bin" ] || die "未找到编译 xnuloader 所需的 clang"
+    [ -x "$l_bin" ] || die "未找到编译 xnuloader 所需的 lld-link"
     ln -sf "$c_bin" "$shim_bin/clang"
     ln -sf "$l_bin" "$shim_bin/lld-link"
     (
@@ -113,19 +113,19 @@ step_xnuloader() {
 
 step_ath12k() {
     if [ "$FORCE_FRESH" != "1" ] && [ -f "$ATH12K_OBJ" ]; then
-        say "ath12k.o already present at $ATH12K_OBJ"
+        say "检测到已有 ath12k.o: $ATH12K_OBJ"
         return 0
     fi
-    say "Building QCC2072 ath12k.o from Linux 7.0.14 + 12 .peach overlays + FreeBSD 15.1 LinuxKPI"
+    say "正在编译 QCC2072 ath12k.o（Linux 7.0.14 + 12 个 .peach 补丁 + FreeBSD 15.1 LinuxKPI）"
     export REPO WORK XNUDEPS CCTOOLS XNU_CLANG_DIR JOBS ATH12K_OBJ
     bash "$REPO/scripts/wsl/mk_ath12k_pkr110.sh"
 }
 
 step_prepare_xnu() {
     if [ -d "$XNU_SRC/osfmk" ] && [ -f "$XNU_SRC/bsd/dev/annibale/annibale_modem.c" ]; then
-        say "Syncing repo kernel/ overlay into existing $XNU_SRC"
+        say "正在将仓库 kernel/ 覆盖层同步到已有 $XNU_SRC"
     else
-        say "Cloning Apple xnu-12377.121.6 into $XNU_SRC"
+        say "正在克隆 Apple xnu-12377.121.6 到 $XNU_SRC"
         rm -rf "$XNU_SRC"
         git clone --depth 1 --branch xnu-12377.121.6 https://github.com/apple-oss-distributions/xnu.git "$XNU_SRC"
         echo 'BUILD/' >> "$XNU_SRC/.git/info/exclude"
@@ -141,13 +141,13 @@ step_prepare_xnu() {
 }
 
 step_usbcdc() {
-    say "Building libPkr110UsbCdc.a from repo usbcdc/"
+    say "正在编译 Dual-CDC USB 静态库 libPkr110UsbCdc.a"
     export XNU_SRC XNUDEPS CCTOOLS XNU_CLANG_DIR
     export USBCDC_DIR="$REPO/usbcdc"
     export USBCDC_OUT_DIR="$XNUDEPS/build/usbcdc"
     local c_rec="$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
     if [ ! -f "$c_rec" ]; then
-        die "Missing $c_rec — run kernel build first so osfmk compile record exists."
+        die "缺少 $c_rec —— 请先执行内核编译以生成 osfmk 编译记录。"
     fi
     python3 "$REPO/scripts/wsl/build_usbcdc_pkr110.py"
     cp -f "$USBCDC_OUT_DIR/libPkr110UsbCdc.a" "$OUT_DIR/libPkr110UsbCdc.a"
@@ -156,13 +156,13 @@ step_usbcdc() {
 
 step_kernel() {
     step_prepare_xnu
-    have_cctools || die "Missing ARM64 Mach-O cctools at $CCTOOLS (run build.cmd -Target deps)"
+    have_cctools || die "缺少 ARM64 Mach-O cctools ($CCTOOLS)，请先运行 build.cmd -Target deps"
     [ -f "$ATH12K_OBJ" ] || step_ath12k
 
     export REPO TC_HOST XNU_SRC XNUDEPS SRC_DEPS CCTOOLS THEOS_SDK ATH12K_OBJ USBCDC_LIB JOBS XNU_CLANG_DIR
     local c_rec="$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
     if [ ! -f "$USBCDC_LIB" ]; then
-        say "Cold build: compiling kernel objects first to generate startup.o.json"
+        say "冷构建：先编译内核目标文件以生成 startup.o.json，随后构建 libPkr110UsbCdc.a"
         mkdir -p "$(dirname "$USBCDC_LIB")"
         ANNIBALE_OBJECTS="$ATH12K_OBJ" bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build || true
         if [ -f "$c_rec" ]; then
@@ -170,14 +170,14 @@ step_kernel() {
         fi
     fi
 
-    say "Building XNU 12377.121.6 kernel (mach.development.bcm2837)"
+    say "正在编译 XNU 12377.121.6 内核（mach.development.bcm2837）"
     bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build
     cp -f "$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837" "$OUT_DIR/mach.development.bcm2837"
     ls -lh "$OUT_DIR/mach.development.bcm2837"
 }
 
 step_bootimg() {
-    say "Checking inputs/ for 96 MiB AVB boot image packing"
+    say "正在检查 inputs/ 以打包 96 MiB AVB 启动镜像"
     local fdt="${FDT_PATH:-$INPUTS_DIR/pkr110.fdt}"
     local bootshim="${BOOTSHIM_PATH:-$INPUTS_DIR/BootShim.bin}"
     local ramdisk="${RAMDISK_PATH:-$INPUTS_DIR/root-pkr110.apfs}"
@@ -190,22 +190,22 @@ step_bootimg() {
     local loader="$OUT_DIR/loader-phone.efi"
 
     local missing=()
-    [ -f "$fdt" ] || missing+=("inputs/pkr110.fdt")
-    [ -f "$bootshim" ] || missing+=("inputs/BootShim.bin")
-    [ -f "$ramdisk" ] || missing+=("inputs/root-pkr110.apfs")
+    [ -f "$fdt" ] || missing+=("inputs/pkr110.fdt（可通过 pull-phone.cmd 只读提取）")
+    [ -f "$bootshim" ] || missing+=("inputs/BootShim.bin（可通过 build.cmd -Target uefi 自动生成）")
+    [ -f "$ramdisk" ] || missing+=("inputs/root-pkr110.apfs（可通过 unpack-ipsw.cmd -MakeApfs 生成）")
     [ -f "$flashboot" ] || missing+=("inputs/flashboot.apfs")
     if [ ! -f "$uefi_fd" ] && [ ! -f "$base_loader" ]; then
-        missing+=("inputs/uefi_fd.bin OR inputs/pkr110-boot-loader.img")
+        missing+=("inputs/uefi_fd.bin 或 inputs/pkr110-boot-loader.img")
     fi
-    [ -f "$mkbootimg" ] || missing+=("mkbootimg.py (in K90_KERNEL/prebuilt/uefi/)")
-    [ -f "$avbtool" ] || missing+=("avbtool.py (in K90_KERNEL/prebuilt/avb/)")
+    [ -f "$mkbootimg" ] || missing+=("mkbootimg.py（位于 K90_KERNEL/prebuilt/uefi/）")
+    [ -f "$avbtool" ] || missing+=("avbtool.py（位于 K90_KERNEL/prebuilt/avb/）")
     [ -f "$kern" ] || missing+=("out/mach.development.bcm2837")
     [ -f "$loader" ] || missing+=("out/loader-phone.efi")
 
     if [ "${#missing[@]}" -gt 0 ]; then
-        echo "  [SKIP] Boot image packing skipped (missing device-specific inputs):"
+        echo "  [跳过] 暂未打包启动镜像（缺少以下设备专有输入文件）："
         for m in "${missing[@]}"; do echo "    - $m"; done
-        echo "  Place your extracted files in inputs/ (see inputs/README.md) and run: build.cmd -Target bootimg"
+        echo "  请将合法提取的文件放入 inputs/（详见 inputs/README.md），然后执行: build.cmd -Target bootimg"
         return 0
     fi
 
@@ -231,13 +231,13 @@ step_bootimg() {
 }
 
 step_userland() {
-    say "Building core ARM64 iOS userland binaries & libmetal_compat.dylib"
+    say "正在编译核心 ARM64 iOS 用户态工具与 libmetal_compat.dylib"
     export REPO WORK XNU_CLANG_DIR CCTOOLS THEOS_SDK TC_HOST
     OUT_DIR="$OUT_DIR/userland" bash "$REPO/scripts/wsl/build_userland_pkr110.sh"
 }
 
 step_uefi() {
-    say "Building BootShim.bin (and uefi_fd.bin if phone DXE drivers exist)"
+    say "正在编译 BootShim.bin（存在手机 DXE 驱动时同时编译 uefi_fd.bin）"
     export REPO WORK OUT_DIR XNU_CLANG_DIR
     bash "$REPO/scripts/wsl/build_uefi_pkr110.sh" --out-dir "$OUT_DIR"
     if [ -f "$OUT_DIR/BootShim.bin" ] && [ ! -f "$INPUTS_DIR/BootShim.bin" ]; then
@@ -247,20 +247,20 @@ step_uefi() {
 }
 
 step_ipsw() {
-    say "Checking inputs/ for .ipsw to decrypt & unpack"
+    say "正在检查 inputs/ 中是否存在待解密解包的 .ipsw 文件"
     local ipsw_file="${IPSW_PATH:-}"
     if [ -z "$ipsw_file" ]; then
         ipsw_file="$(find "$INPUTS_DIR" -maxdepth 1 -name '*.ipsw' 2>/dev/null | head -n 1 || true)"
     fi
     if [ -z "$ipsw_file" ] || [ ! -f "$ipsw_file" ]; then
-        echo "  [SKIP] No .ipsw found in $INPUTS_DIR. Place your iOS 26 IPSW there or run unpack-ipsw.cmd."
+        echo "  [跳过] 在 $INPUTS_DIR 中未找到 .ipsw。请将合法获取的 iOS 26 IPSW 放入该目录，或直接运行 unpack-ipsw.cmd。"
         return 0
     fi
     bash "$REPO/scripts/wsl/unpack_ipsw_pkr110.sh" --ipsw "$ipsw_file" --out "$OUT_DIR/ipsw-unpacked"
 }
 
 write_sums_and_export() {
-    say "Writing SHA256SUMS.txt"
+    say "正在生成 SHA256SUMS.txt"
     (
         cd "$OUT_DIR"
         rm -f SHA256SUMS.txt
@@ -272,7 +272,7 @@ write_sums_and_export() {
         fi
     )
     if [ -n "$WIN_OUT_DIR" ]; then
-        say "Copying artifacts to Windows output dir: $WIN_OUT_DIR"
+        say "正在复制构建产物到 Windows 输出目录: $WIN_OUT_DIR"
         mkdir -p "$WIN_OUT_DIR"
         cp -f "$OUT_DIR/"* "$WIN_OUT_DIR/" 2>/dev/null || true
     fi
@@ -301,12 +301,12 @@ case "$TARGET" in
             step_usbcdc
             new_sha="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
             if [ "$prev_sha" != "$new_sha" ]; then
-                say "libPkr110UsbCdc.a updated; relinking kernel"
+                say "libPkr110UsbCdc.a 已更新，正在重新链接内核"
                 step_kernel
             fi
         fi
         step_bootimg
         write_sums_and_export
         ;;
-    *) die "Unknown TARGET=$TARGET" ;;
+    *) die "未知构建目标 TARGET=$TARGET" ;;
 esac

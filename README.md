@@ -1,107 +1,94 @@
 # hakios-pkr110-ios26
 
-**English** · [简体中文](README.zh.md)
+**简体中文** · [English](README.en.md)
 
-**iOS 26.6.2 (23G90 / XNU 12377.121.6) port for the OnePlus Ace 5 Pro (`pkr110` / Qualcomm SM8750)**
+**一加 Ace 5 Pro（`pkr110` / 高通 SM8750 / 12 GB LPDDR5X）移植运行 iOS 26.6.2（23G90 / XNU 12377.121.6）完整源码仓库**
 
 > [!NOTE]
-> **Maintenance Status (Final Release — Stage 58i):** This repository is published as a complete, reproducible source snapshot concluding active bringup on `pkr110`. All working kernel drivers, UEFI/loader glue, userland daemons/shims, build scripts, and documentation are included. Known residual issues (game movement jitter, landscape Control Center backdrop refraction, and portrait↔landscape transition stutter) are honestly documented in [Documentation/known-issues.md](Documentation/known-issues.md).
+> **维护状态（最终归档版 — Stage 58i）：** 本仓库是 `pkr110` 移植工作的完整开源源码快照与最终归档。包含全部实测可用的内核驱动、UEFI/驻留引导器、用户态插件与守护进程、一键构建/解包/备份/缩容/刷写/还原脚本以及完整中文文档。未继续修复的遗留问题（游戏移动抖动、横屏控制中心毛玻璃折射异常、竖屏↔横屏打开游戏过渡卡顿）均已如实记录在 [Documentation/known-issues.md](Documentation/known-issues.md)。
 
 > [!IMPORTANT]
-> **Source Only — No Proprietary Blobs:** This repository contains **only** open-source drivers, patches, shims, scripts, configs, and documentation. It does **not** include Apple IPSWs, dyld shared caches, iOS system images, Qualcomm/OnePlus firmware binaries, compiled binaries, private keys, or device-identifying data.
-
-## Device Target
-
-| Specification | OnePlus Ace 5 Pro (`pkr110`) |
-|---|---|
-| SoC | Qualcomm Snapdragon 8 Elite (**SM8750**) |
-| Memory | 12 GB LPDDR5X (`hw.memsize=11119099904`, `10.355 GiB` usable) |
-| Display | 1264×2780 OLED, 120 Hz (`1290×2796` logical / `artwork-device-subtype=2796`, 3-slot zero-copy DPU `QSEED3LITE` scaling) |
-| GPU | Adreno 830 (Mesa Turnip Vulkan + `metal2vulkan` + `AnnibaleGPU` / `adreno8`) |
-| Wi-Fi / BT | Qualcomm QCC2072 (Wi-Fi 7 2.4/5 GHz 20/40/80/160 MHz via `ath12k` `.peach`; BT 3.2 Mbaud UART) |
-| Cellular | SM8750 MPSS 5G/LTE + IPA v5.5 (`modem=3 bb=1`) |
-| Storage | UFS 4.0 (native XNU UFS driver with write support & auto-hibern8) |
-| Battery / Gauge | Dual-cell BQ28Z610 + `qcom_battmgr` telemetry |
-| Audio | Dual speakers (ADSP AudioReach) + WCD9395 SoundWire mic |
-| Camera / Video | Front Sony IMX471 + Iris VPU H.264/HEVC HW decode & encode |
-| Debug Link | SM8750 DWC3 Dual-CDC USB (`COM4` console log, `COM5` `hotd` RPC) |
-
-## Feature Status
-
-| Subsystem | Status | Notes |
-|---|---|---|
-| Boot & Dual-Boot | ✅ Working | `boot_a` untouched stock Android, `boot_b` iOS 26 via `xnuloader` (`fastboot boot` RAM-boot supported) |
-| CPU SMP & DVFS | ✅ Working | 8 cores (`cpus=8`), PSCI idle/CL5, SCMI frequency scaling, battery thermal throttling |
-| Display | ✅ Working | `1290×2796` @ 120 Hz, 3-slot zero-copy DPU scanout, `display-corner-radius=55`, `libEDR` 1.0× |
-| Control / Notification Center | ⚠️ Partial | Portrait cutout split & Home Indicator work; **landscape CC Liquid Glass backdrop refraction has a 90° transpose bug** |
-| Touch & Buttons | ✅ Working | Goodix S3910 multitouch, power/volume keys |
-| GPU & Metal | ⚠️ Partial | Adreno 830 + Turnip + 256-IB chunking, **98.6% GMEM**, `mean=2.30 ms`, 0 DeviceLost/panic; some games (`czrxd`) still exhibit movement jitter |
-| Wi-Fi 7 (QCC2072) | ✅ Working | 2.4 GHz & 5 GHz, **20/40/80/160 MHz** (`11ax-he160`, `1.20 Gbps` link, TX up to `824.4 Mbps`, 0 RDDM via `etb_lp`) |
-| Bluetooth (QCC2072) | ✅ Working | 3.2 Mbaud SE14 UART (`ovr=0`), A2DP audio, AirPods popup with 3D animation & battery |
-| Cellular (5G/LTE) | ✅ Working | MPSS + IPA v5.5 + QMI/QRTR (`pdp_ip0`), Stage 58i adds `Z_WAITOK` GLINK RX & `QRTR_NEW_LOOKUP` auto-recovery for missing DMS (`0x02`) |
-| Audio & Mic | ✅ Working | Dual speakers (ADSP watchdog fixed), WCD9395 SoundWire mic recording |
-| Front Camera | ✅ Working | Sony IMX471, 52 formats, `frontcamrot=270` |
-| Video Decode / Encode | ✅ Working | Iris VPU H.264/HEVC VideoToolbox plugins |
-| Sensors & GPS | ✅ Working | ALS auto-brightness, BMI26x accel (`accel26-service`), GNSS/GPS (`redwood_gnssd`) |
-| Battery & Charging | ✅ Working | BQ28Z610 telemetry, charging UI, thermal protection |
-| USB Dual-CDC & `hotd` | ✅ Working | Remote shell/exec, push/pull, `sysctl`, screenshot, throughput benchmark |
-| App Store / FairPlay / IPA | ✅ Working | Anisette/FairPlay shims, TrollStore helper, one-click `install-ipa.ps1` |
-| Portrait ↔ Landscape Transitions | ⚠️ Partial | App launch transition animation stutters/lags on rotated surfaces |
-| Face ID / NFC / Dual-SIM / Apple Intelligence | ❌ Not Supported | Not implemented |
-
-## Repository Layout
-
-```text
-.
-├── README.md                    # English overview (this file)
-├── README.zh.md                 # Chinese overview
-├── CHANGELOG.md                 # Milestone changelog through Stage 58i
-├── NOTICE.md                    # Upstream credits, licenses & redistribution policy
-├── Documentation/               # Structured technical documentation (ios-hyper style)
-│   ├── README.md                # Documentation index
-│   ├── architecture.md          # Boot chain, XNU, GPU, display, radio & userland architecture
-│   ├── building.md              # Building XNU 12377, usbcdc, xnuloader & boot images
-│   ├── flashing.md              # Safe RAM-boot & boot_b flashing workflow (NEVER touch boot_a)
-│   ├── boot-args.md             # Recommended Stage 58i cmdline & boot-arg reference
-│   ├── hardware-bringup.md      # Per-subsystem technical summary (Display, GPU, Wi-Fi, BT, Modem)
-│   ├── known-issues.md          # Honest root-cause notes for unfixed issues
-│   ├── troubleshooting.md       # Diagnostics via COM4/COM5, hot.py, sysctl & bb_ctl
-│   └── history/                 # Archived chronological bringup notes (Stages 1–57)
-├── kernel/                      # XNU 12377.121.6 pkr110 drivers, overrides & patches
-│   ├── bsd/dev/annibale/        # Modem, QRTR, IPA, Wi-Fi, BT, audio, mic, Iris, cam, GPS, battery, cpufreq
-│   ├── bsd/dev/adreno8/         # Adreno 830 / GMU / HFI DVFS & context handling
-│   ├── bsd/dev/mhi/             # Qualcomm MHI PCIe transport
-│   ├── iokit/Kernel/            # AnnibaleGPU, AnnibaleBaseband, MiniIOMobileFramebuffer, etc.
-│   ├── osfmk/                   # ARM64, PSCI SMP, minicrypto, GICv3
-│   └── patches/                 # Diff patches vs upstream XNU & ath12k QCC2072 `.peach` sources
-├── userland/                    # Daemons, Metal/UI/baseband/AirPods shims & configs
-│   ├── metal_compat.m           # Metal/BackBoard rotation & compatibility shim
-│   ├── bb_compat* / cell26_*    # Baseband & CoreTelephony compatibility layer
-│   ├── stage34/                 # FairPlay / Anisette / App Store support
-│   ├── stage35/                 # hangwatch, locationd & wallpaper hooks
-│   ├── stage37/                 # GNSS EKF daemon (`redwood_gnssd`)
-│   ├── stage56/                 # AirPods BLE popup fallback & RSSI shim
-│   ├── vt/ & vt_v2/             # Iris VPU VideoToolbox HW decode/encode plugins & tests
-│   ├── tools/                   # `net_bench`, `var_clean`
-│   └── etc/                     # `inject.conf`, `var.skel`, `rc`, `preferences/com.apple.libEDR.plist`
-├── uefi/                        # BootShim & pkr110Pkg UEFI board package
-├── usbcdc/                      # SM8750 DWC3 / PHY & Dual-CDC USB Debug library
-├── xnuloader/                   # Resident UEFI/fastboot payload loader & packers
-└── scripts/                     # WSL build/pack scripts & Windows host tools (`hot.py`, `install-ipa.ps1`)
-```
+> **仅含源码 — 不包含任何专有固件或系统镜像：** 本仓库仅发布开源驱动、补丁、兼容层、脚本、配置与文档，**不包含** Apple IPSW、dyld 缓存、iOS 系统镜像、高通/一加固件二进制、编译产物、私钥或设备序列号等敏感信息。
 
 > [!CAUTION]
-> **Risk Notice & Disclaimer:** Read [**DISCLAIMER.md**](DISCLAIMER.md) and the illustrated guide [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf) before running any partitioning, flashing, or restore scripts. Shrinking or restoring GPT **permanently erases Android `userdata`** and improper writes can brick the device.
+> **高危操作与免责声明：** 在执行 GPT 缩容、刷写或原厂还原前，请务必先阅读 [**DISCLAIMER.md**](DISCLAIMER.md) 与图文操作/报错排查指南 [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf)。分区修改会**100% 永久清除安卓 `userdata`**，不当操作可能导致设备变砖。
 
-## Quick Start
+## 目标硬件
 
-1. **Windows One-Click Build from Source ZIP:** Download the repository ZIP (`Code -> Download ZIP`), extract it, and double-click **`build.cmd`** (or run `.\build.cmd` in PowerShell). It automatically checks WSL2, normalizes CRLF line endings, compiles `xnuloader` (`loader.efi`, `loader-phone.efi`), `usbcdc` (`libPkr110UsbCdc.a`), and the XNU 12377.121.6 kernel (`mach.development.bcm2837`) — and packs the 96 MiB AVB boot image if optional device files are placed in `inputs/`. Outputs land in `out\` with `SHA256SUMS.txt`. See [Documentation/building.md](Documentation/building.md).
-2. **One-Click RAM-Boot / Safe `boot_b` Flash:** Double-click **`ramboot.cmd`** (RAM-boot only, `boot_a` & `boot_b` untouched), **`flash-bootb.cmd`** (writes ONLY `boot_b`, requires typing `YES`), or **`switch-android.cmd`** (returns to stock Android slot `a`). Missing `fastboot.exe` can be downloaded automatically from Google. See [Documentation/flashing.md](Documentation/flashing.md).
-3. **Install decrypted IPAs** (Windows PowerShell, phone booted to iOS 26 over USB):
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\path\to\App.ipa"
-   ```
+| 规格 | 一加 Ace 5 Pro (`pkr110`) |
+|---|---|
+| 处理器 | 高通骁龙 8 Elite（**SM8750**） |
+| 内存 | 12 GB LPDDR5X（`hw.memsize=11119099904`，`10.355 GiB` 可用） |
+| 屏幕 | 1264×2780 OLED 120 Hz（逻辑分辨率 `1290×2796` / `artwork-device-subtype=2796`，三槽零拷贝 DPU `QSEED3LITE` 缩放） |
+| GPU | Adreno 830（Mesa Turnip Vulkan + `metal2vulkan` + `AnnibaleGPU` / `adreno8`） |
+| Wi-Fi / 蓝牙 | 高通 QCC2072（Wi-Fi 7 2.4/5 GHz 20/40/80/160 MHz，`ath12k` `.peach`；蓝牙 3.2 Mbaud UART） |
+| 蜂窝基带 | SM8750 MPSS 5G/LTE + IPA v5.5（`modem=3 bb=1`） |
+| 存储 | UFS 4.0（原生 XNU UFS 驱动，支持写入与 auto-hibern8） |
+| 电池 / 电量计 | 双电芯 BQ28Z610 + `qcom_battmgr` 遥测 |
+| 音频 | 双扬声器（ADSP AudioReach）+ WCD9395 SoundWire 麦克风 |
+| 相机 / 视频 | 前摄 Sony IMX471 + Iris VPU H.264/HEVC 硬解与硬编 |
+| USB 调试 | SM8750 DWC3 Dual-CDC（`COM4` 串口日志，`COM5` `hotd` RPC 通道） |
 
-## Credits & License
+## 功能状态总览
 
-Built on top of **HakiOS** / **hackios-redmi-k90-annibale**, **ios-hyper**, **nx789j**, **Mesa Turnip**, **metal2vulkan**, **Linux `ath12k`**, and **Apple XNU 12377**. See [NOTICE.md](NOTICE.md) for full attribution and license terms.
+| 子系统 | 状态 | 说明 |
+|---|---|---|
+| 启动与双系统 | ✅ 正常 | `boot_a` 保留原厂安卓，`boot_b` 启动 iOS 26（强烈推荐先用 `ramboot.cmd` 内存无损测试） |
+| CPU SMP 与调频 | ✅ 正常 | 8 核（`cpus=8`）、PSCI idle/CL5、SCMI 调频与电池温控保护 |
+| 屏幕显示 | ✅ 正常 | `1290×2796` @ 120 Hz，三槽零拷贝 DPU 缩放，`display-corner-radius=55`，`libEDR` 1.0× |
+| 控制中心 / 通知中心 | ⚠️ 部分正常 | 竖屏前摄挖孔中线分屏与底部 Home 条常显正常；**横屏控制中心 Liquid Glass 毛玻璃背景存在 90° 转置采样异常** |
+| 触控与按键 | ✅ 正常 | Goodix S3910 多点触控、电源键、音量键 |
+| GPU 与 Metal | ⚠️ 部分正常 | Adreno 830 + Turnip + 256-IB 分块提交，**98.6% GMEM**，`mean=2.30 ms`，零 DeviceLost/崩溃；部分游戏（如 `czrxd`）仍有移动抖动 |
+| Wi-Fi 7 (QCC2072) | ✅ 正常 | 2.4 GHz & 5 GHz，**20/40/80/160 MHz**（`11ax-he160`，`1.20 Gbps` 握手，TX 峰值 `824.4 Mbps`，`etb_lp` 零 RDDM） |
+| 蓝牙 (QCC2072) | ✅ 正常 | 3.2 Mbaud SE14 UART（`ovr=0`），A2DP 音频传输正常，AirPods 开盖弹窗含 3D 旋转动画与电量显示 |
+| 蜂窝网络 (5G/LTE) | ✅ 正常 | MPSS + IPA v5.5 + QMI/QRTR（`pdp_ip0`）；Stage 58i 修复 GLINK RX `Z_NOWAIT` 静默丢包并新增缺失服务（如 DMS `0x02`）`QRTR_NEW_LOOKUP` 自动重查恢复 |
+| 音频与麦克风 | ✅ 正常 | 双扬声器外放（已修 ADSP 120s 看门狗），WCD9395 SoundWire 录音 |
+| 前置摄像头 | ✅ 正常 | Sony IMX471，52 种格式，`frontcamrot=270` |
+| 视频硬解 / 硬编 | ✅ 正常 | Iris VPU H.264/HEVC VideoToolbox 插件 |
+| 传感器与 GPS | ✅ 正常 | 环境光自动亮度、BMI26x 加速度计（`accel26-service`）、GNSS/GPS（`redwood_gnssd`） |
+| 电池与充电 | ✅ 正常 | BQ28Z610 遥测、充电 UI、温控限频 |
+| USB Dual-CDC 与 `hotd` | ✅ 正常 | 远程命令执行、文件推拉、`sysctl` 查询、截图与网络测速 |
+| App Store / FairPlay / IPA | ✅ 正常 | Anisette/FairPlay 兼容层、TrollStore 辅助、一键脚本 `install-ipa.ps1` |
+| 竖屏↔横屏过渡动画 | ⚠️ 部分正常 | 打开横屏游戏时过渡动画存在卡顿/不自然 |
+| Face ID / NFC / 双卡 / Apple Intelligence | ❌ 未支持 | 尚未实现 |
+
+## 目录结构
+
+| 路径 | 内容 |
+|---|---|
+| `Documentation/` | 完整中文文档（架构、编译、刷写安全、启动参数、硬件适配、已知问题、报错排查、历史归档 `history/`）及图文指南 [PKR110-iOS26-Guide.pdf](Documentation/PKR110-iOS26-Guide.pdf) |
+| `kernel/` | XNU 12377.121.6 `pkr110` 定制驱动、修改文件与补丁（含 `ath12k` QCC2072 `.peach` 补丁） |
+| `userland/` | 用户态守护进程、兼容插件（`metal_compat.m`、`bb_compat*`、`stage34/35/37/56`、`vt/vt_v2`）与 `etc/` 配置 |
+| `uefi/` | `BootShim` 汇编源码与 `pkr110Pkg` UEFI 设备包 |
+| `usbcdc/` | SM8750 DWC3 / PHY 与 Dual-CDC USB Debug 源码 |
+| `xnuloader/` | 驻留引导器与 `mkstandalone.py` / `mkpayload.py` 打包工具 |
+| `toolchain/host/` | 开源主机工具包装脚本（无需外部 `hakios` 目录） |
+| `wifi/lx/` | LinuxKPI Wi-Fi 7 兼容胶水源码（41 个文件） |
+| `scripts/` | WSL 编译/打包/GPT/IPSW/UEFI 脚本与 Windows 一键启动后端及调试工具 |
+
+## 快速开始（Windows 一键全链路工具）
+
+在 GitHub 点击 `Code -> Download ZIP` 并解压到不含中文和空格的路径（如 `C:\pkr110-ios26\`），即可使用根目录全部中文一键启动器：
+
+| 顺序 | 启动器 | 用途说明 |
+|---|---|---|
+| 1 | **`pull-phone.cmd`** | 100% 只读 Root ADB 拉取 `/sys/firmware/fdt`、当前槽位 `boot/uefi/xbl` 与固件至 `inputs\`（**严禁外传**） |
+| 2 | **`backup-gpt.cmd`** | 100% 只读备份 `sda` 主/备 GPT 与 `persist`/`modemst1`/`modemst2`/`fsg`/`fsc`（附 `SHA256SUMS.txt`） |
+| 3 | **`partition-ios.cmd`** | 缩容安卓 `userdata` 创建 `darwin`/`darwin_var`/`darwin_nvram`（保留 ≥32 GiB 安卓空间，须输入 `I UNDERSTAND DATA LOSS RISK`） |
+| 4 | **`unpack-ipsw.cmd`** | 支持拖放 `.ipsw`，自动解析 `BuildManifest.plist`、解密 `.aea`、7z 解包并可选 `-MakeApfs` 调用 `mkapfs.py` |
+| 5 | **`build.cmd`** | 一键调用 WSL2 编译 `xnuloader`、`ath12k.o`、`usbcdc`、XNU 12377、`-Target userland`、`-Target uefi` 并打包 96 MiB AVB 镜像 |
+| 6 | **`ramboot.cmd`** | 内存无损启动 iOS 26（不动 `boot_a`/`boot_b`），支持拖放 `.img` 与自动下载官方 `platform-tools` |
+| 7 | **`flash-bootb.cmd`** | 仅刷入 `boot_b` 并切换到 `b` 槽位（须输入 `YES`，**永不动 `boot_a` 原厂安卓**） |
+| 8 | **`switch-android.cmd`** | Fastboot 下一键切回原厂安卓 `a` 槽位 |
+| 9 | **`restore-stock.cmd`** | 校验备份后写回原厂 GPT 并引导切回安卓（须输入 `RESTORE STOCK`） |
+
+- **完整保姆级图文指南与报错排查手册**：[Documentation/PKR110-iOS26-Guide.pdf](Documentation/PKR110-iOS26-Guide.pdf)
+- **在线文档入口**：[构建说明](Documentation/building.md) · [刷写与分区安全](Documentation/flashing.md) · [报错排查手册](Documentation/troubleshooting.md) · [风险与免责声明](DISCLAIMER.md)
+- **一键安装解密 IPA**（连接已进入 iOS 26 的 USB `COM5`）：
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\你的目录\App.ipa"
+  ```
+
+## 致谢与许可
+
+本项目基于 **HakiOS** / **hackios-redmi-k90-annibale**、**ios-hyper**、**nx789j**、**Project-Silicium (Mu-Silicium)**、**Mesa Turnip**、**metal2vulkan**、**Linux `ath12k`** 与 **Apple XNU 12377** 开发。详细致谢与授权见 [NOTICE.md](NOTICE.md)。

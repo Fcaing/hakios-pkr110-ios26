@@ -1,19 +1,19 @@
-# Known Issues & Limitations
+# 已知遗留问题与限制说明
 
-This repository concludes active bringup on `pkr110` at Stage 58i. The following issues remain intentionally unfixed and are documented transparently for anyone continuing this work:
+本仓库于 **Stage 58i** 停止活跃移植维护并归档。以下已知遗留问题故意如实保留记录，方便后续开发者接手研究：
 
-## 1. Landscape Control Center Liquid Glass Refraction (90° Transpose)
-- **Symptom:** In landscape orientation, all Liquid Glass / `CABackdropLayer` controls inside Control Center (and the AirPlay dark box) sample a transposed backdrop region.
-- **Verified Root Cause:** Captured live landscape CC frames (`u, v`) and confirmed mathematically (`err = 0.067`) that backdrop controls sample **`L(v, 1 - u)`** (a 90° coordinate transpose between the rotated render target and the portrait-backed `IOSurface`).
-- **Status:** Experimental `portraitView` (`surfTex`) substitution hooks exist in `userland/metal_compat.m` (`rot-enc hooks`), but the full UV/backdrop coordinate fix in the compositor/Metal shim is incomplete.
+## 1. 横屏控制中心 Liquid Glass 毛玻璃折射异常（90° 转置采样）
+- **现象：** 横屏状态下，控制中心内所有 Liquid Glass / `CABackdropLayer` 控件（及隔空播放暗色框）的背景模糊采样方向旋转了 90°。
+- **已验证根因：** 抓取横屏控制中心实时帧 `(u, v)` 并进行数学比对（误差 `err = 0.067`），确认控件实际采样的是 **`L(v, 1 - u)`**（旋转渲染目标与竖屏底层 `IOSurface` 之间存在 90° 坐标转置）。
+- **当前状态：** `userland/metal_compat.m` 中已留有实验性 `portraitView`（`surfTex`）替换钩子，但合成器/Metal 兼容层的完整 UV 坐标修正尚未完成。
 
-## 2. Game Movement Jitter (e.g., `czrxd`)
-- **Symptom:** Despite **98.6% GMEM**, `mean=2.30 ms`, `max=15 ms`, and zero GPU faults/resets, some games (`czrxd`) still exhibit character movement jitter during gameplay.
-- **Notes:** Appears unrelated to raw GPU frame time or GMEM residency; likely tied to input/display pacing, frame presentation timing, or game-engine vsync/delta-time interaction on the rotated/scaled display pipeline.
+## 2. 部分游戏移动抖动（如 `czrxd`）
+- **现象：** 尽管 GPU 达到 **98.6% GMEM**、`mean=2.30 ms`、`max=15 ms` 且零故障/零复位，部分游戏（如 `czrxd`）在移动操作时仍会出现角色抖动。
+- **排查备注：** 似乎与纯 GPU 渲染耗时或 GMEM 驻留无关，更可能与旋转/缩放显示管线上的输入事件节拍、帧呈现时机或游戏引擎 vsync/delta-time 交互有关。
 
-## 3. Portrait ↔ Landscape Launch Transition Stutter
-- **Symptom:** Launching a landscape game from portrait Home Screen shows a laggy/unnatural rotation transition animation.
-- **Notes:** Driven by the software/GPU rotation copy path and surface re-allocation overhead in `metal_compat.m` during simultaneous orientation change and first-frame bringup.
+## 3. 竖屏↔横屏启动游戏过渡动画卡顿
+- **现象：** 从竖屏桌面打开横屏游戏时，屏幕旋转过渡动画卡顿、不够自然。
+- **排查备注：** 主要源于方向切换与首帧创建同时发生时，`metal_compat.m` 中软件/GPU 旋转拷贝路径与表面重分配带来的开销。
 
-## 4. Unsupported Features
-- Face ID, NFC reader, Dual-SIM (DSDS active dual-data), Siri / Apple Intelligence, USB data/iTunes sync while iOS is running (Dual-CDC debug only).
+## 4. 尚未支持的硬件与功能
+- Face ID、NFC 读卡、双卡双待双通（DSDS 双卡数据）、Siri / Apple Intelligence、iOS 运行期间的 USB 数据传输/iTunes 同步（目前 USB 仅用于 Dual-CDC 调试）。

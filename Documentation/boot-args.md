@@ -1,6 +1,6 @@
-# Boot Arguments Reference (Stage 58i)
+# 内核启动参数参考（Stage 58i）
 
-The verified Stage 58i kernel command line is **870 characters** (must remain `< 934` chars to leave room for `xnuloader`'s 89-byte prefix within the 1024-byte limit):
+已验证的 Stage 58i 内核命令行长度为 **870 字符**（必须严格 **< 934 字符**，以便为 `xnuloader` 的 89 字节前缀在 1024 字节缓冲区内留出空间）：
 
 ```text
 rootdev=md0 root_apfs=ufs_darwin ufs=2 ufs_native=1 ufs_write=1
@@ -19,20 +19,20 @@ m2v-dyn-fb=1 tu-autotune=4 tu-rt-h=0 psci_idle=1 fb_idle_probe=3
 ufs_native_auto_hibern8=1 psci_cl5=1 gpu-prime-delay=35 c0off=1 fb_queue=1
 ```
 
-## Critical Tokens — Do Not Remove
+## 关键参数（请勿删除）
 
-| Token(s) | Purpose |
+| 参数 | 作用说明 |
 |---|---|
-| `qcom-usb-debug=1 qcom-usb-ctl=1` | Dual-CDC USB debug (`COM4` serial log + `COM5` `hotd`) |
-| `modem=3 bb=1` | MPSS/IPA v5.5 boot and AppleBaseband/QMUX bridge for `CommCenter` |
-| `bt=4 pcie_bt_en=1` | QCC2072 SE14 UART Bluetooth at 3.2 Mbaud |
-| `cam=5 frontcamrot=270` | Front Sony IMX471 camera with proper rotation |
-| `gpu-prime-delay=35 c0off=1` | Safe Adreno 830 bringup timing & core0 handling |
-| `m2v-dyn-fb=1 tu-autotune=4` | Restores **98.6% GMEM** (`prefer_gmem`) and dynamic framebuffer sizing |
-| `fb_beat=0 fb_queue=1` | Smooth 120 Hz pacing with zero-copy flip queue |
-| `fbwidth=1290 fbheight=2796` | Logical resolution scaled via DPU `QSEED3LITE` to 1264×2780 |
+| `qcom-usb-debug=1 qcom-usb-ctl=1` | 启用 Dual-CDC USB 调试（`COM4` 串口日志 + `COM5` `hotd`） |
+| `modem=3 bb=1` | 启动 MPSS / IPA v5.5 并桥接 AppleBaseband / QMUX 供 `CommCenter` 使用 |
+| `bt=4 pcie_bt_en=1` | 启用 QCC2072 SE14 UART 蓝牙（3.2 Mbaud） |
+| `cam=5 frontcamrot=270` | 启用前置 Sony IMX471 摄像头并修正 270° 旋转方向 |
+| `gpu-prime-delay=35 c0off=1` | 保证 Adreno 830 启动时序与大核初始化稳定 |
+| `m2v-dyn-fb=1 tu-autotune=4` | 恢复 **98.6% GMEM**（`prefer_gmem`）与动态帧缓冲尺寸 |
+| `fb_beat=0 fb_queue=1` | 开启零拷贝翻转队列并稳定 120 Hz 帧率节奏 |
+| `fbwidth=1290 fbheight=2796` | 逻辑分辨率，由 DPU `QSEED3LITE` 硬件缩放到物理 1264×2780 |
 
-## Avoided Tokens
+## 禁止使用的参数
 
-- **Do NOT** set `tu-autotune=0` (disables GMEM tuning, causes heavy GPU slowdown).
-- **Do NOT** add `caenv=CA_DISABLE_INLINE_SDFS=1` or `caenv=CA_DISABLE_FILTER_MERGING=1` (tested and unnecessary; Liquid Glass renders without opaque black boxes).
+- **不要**设置 `tu-autotune=0`（会关闭 GMEM 调优，导致 GPU 明显掉帧变慢）。
+- **不要**添加 `caenv=CA_DISABLE_INLINE_SDFS=1` 或 `caenv=CA_DISABLE_FILTER_MERGING=1`（实测非必需且会引入额外开销）。

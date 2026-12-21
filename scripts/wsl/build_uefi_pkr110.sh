@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# build_uefi_pkr110.sh — Build BootShim.bin (256 B) and optionally Project-Silicium
-# Mu-Silicium UEFI firmware volume (3 MiB uefi_fd.bin) for OnePlus Ace 5 Pro (pkr110).
+# build_uefi_pkr110.sh — 为一加 Ace 5 Pro (pkr110) 构建 BootShim.bin（256 字节）
+# 并在存在手机 UEFI DXE 驱动时可选构建 Project-Silicium Mu-Silicium (3 MiB uefi_fd.bin)。
 #
-# Usage:
-#   build_uefi_pkr110.sh --bootshim-only [--out-dir DIR]
-#   build_uefi_pkr110.sh [--phone-uefi DIR] [--mu-dir DIR] [--out-dir DIR]
+# 用法：
+#   build_uefi_pkr110.sh --bootshim-only [--out-dir 目录]
+#   build_uefi_pkr110.sh [--phone-uefi 目录] [--mu-dir 目录] [--out-dir 目录]
 #
-# BootShim parameters (verified against reference pkr110 BootShim.bin):
-#   REQUIRES_KERNEL_HEADER=1
-#   FD_BASE=0xa7100000
-#   FD_SIZE=0x300000
-#   PAYLOAD_BASE=0xf0000000
+# BootShim 参数（与参考 BootShim.bin 逐字节校验一致）：
+#   REQUIRES_KERNEL_HEADER=1  FD_BASE=0xa7100000  FD_SIZE=0x300000  PAYLOAD_BASE=0xf0000000
 set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -32,11 +29,11 @@ while [ $# -gt 0 ]; do
         --mu-dir)        MU_DIR="$2"; shift 2 ;;
         --phone-uefi)    PHONE_UEFI="$2"; shift 2 ;;
         -h|--help)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
-            echo "ERROR: Unknown argument: $1" >&2
+            echo "ERROR: 未知参数: $1" >&2
             exit 1
             ;;
     esac
@@ -53,21 +50,21 @@ pick_tool() {
 }
 
 CLANG="$(pick_tool "${XNU_CLANG_DIR:-}/clang" /usr/lib/llvm-19/bin/clang clang-19 clang)" || {
-    echo "ERROR: clang not found (install clang / llvm-19)" >&2; exit 1;
+    echo "ERROR: 未找到 clang（请安装 clang / llvm-19）" >&2; exit 1;
 }
 OBJCOPY="$(pick_tool "${XNU_CLANG_DIR:-}/llvm-objcopy" /usr/lib/llvm-19/bin/llvm-objcopy llvm-objcopy-19 llvm-objcopy aarch64-linux-gnu-objcopy)" || {
-    echo "ERROR: llvm-objcopy / aarch64-linux-gnu-objcopy not found" >&2; exit 1;
+    echo "ERROR: 未找到 llvm-objcopy 或 aarch64-linux-gnu-objcopy" >&2; exit 1;
 }
 
-echo "=== Building BootShim.bin (pkr110) ==="
-echo "  CC           : $CLANG"
+echo "=== 正在构建 BootShim.bin (pkr110) ==="
+echo "  编译器       : $CLANG"
 echo "  OBJCOPY      : $OBJCOPY"
 echo "  FD_BASE      : $FD_BASE"
 echo "  FD_SIZE      : $FD_SIZE"
 echo "  PAYLOAD_BASE : $PAYLOAD_BASE"
 
 BS_SRC="$REPO/uefi/BootShim/BootShim.S"
-[ -f "$BS_SRC" ] || { echo "ERROR: Missing $BS_SRC" >&2; exit 1; }
+[ -f "$BS_SRC" ] || { echo "ERROR: 缺失源文件 $BS_SRC" >&2; exit 1; }
 BS_WORK="$OUT_DIR/.bootshim-build"
 mkdir -p "$BS_WORK"
 
@@ -80,27 +77,27 @@ mkdir -p "$BS_WORK"
 rm -rf "$BS_WORK"
 
 BS_SZ="$(stat -c %s "$OUT_DIR/BootShim.bin")"
-echo "  Built $OUT_DIR/BootShim.bin (${BS_SZ} B, SHA256=$(sha256sum "$OUT_DIR/BootShim.bin" | awk '{print $1}'))"
+echo "  已生成 $OUT_DIR/BootShim.bin（${BS_SZ} B，SHA-256=$(sha256sum "$OUT_DIR/BootShim.bin" | awk '{print $1}')）"
 
 if [ "$BOOTSHIM_ONLY" = "1" ]; then
     exit 0
 fi
 
-echo "=== Checking phone UEFI DXE drivers for Mu-Silicium build ==="
+echo "=== 正在检查手机 UEFI DXE 驱动以构建 Mu-Silicium ==="
 if [ ! -d "$PHONE_UEFI/QcomPkg" ] && [ ! -d "$PHONE_UEFI/Binaries/pkr110/QcomPkg" ]; then
-    echo "  [SKIP] Full uefi_fd.bin build skipped: no extracted phone UEFI drivers at $PHONE_UEFI"
-    echo "         Run pull-phone.cmd first, then extract DXE drivers with scripts/windows/extract-uefi-drivers.py."
-    echo "         BootShim.bin IS ready at $OUT_DIR/BootShim.bin."
+    echo "  [跳过] 未在 $PHONE_UEFI 找到已提取的手机 UEFI DXE 驱动，跳过 uefi_fd.bin 构建。"
+    echo "         如需自行编译 UEFI FD，请先运行 pull-phone.cmd 再使用 scripts/windows/extract-uefi-drivers.py 提取驱动。"
+    echo "         BootShim.bin 已准备就绪: $OUT_DIR/BootShim.bin"
     exit 0
 fi
 
-echo "=== Building Mu-Silicium pkr110Pkg -> uefi_fd.bin (3 MiB) ==="
+echo "=== 正在构建 Mu-Silicium pkr110Pkg -> uefi_fd.bin (3 MiB) ==="
 for t in git python3 make; do
-    command -v "$t" >/dev/null 2>&1 || { echo "ERROR: Missing $t" >&2; exit 1; }
+    command -v "$t" >/dev/null 2>&1 || { echo "ERROR: 缺少构建工具 $t" >&2; exit 1; }
 done
 
 if [ ! -d "$MU_DIR/.git" ]; then
-    echo "  Cloning Project-Silicium/Mu-Silicium into $MU_DIR (this takes several GB)..."
+    echo "  正在克隆 Project-Silicium/Mu-Silicium 到 $MU_DIR（体积较大，请耐心等待）..."
     git clone --depth 1 --recurse-submodules https://github.com/Project-Silicium/Mu-Silicium.git "$MU_DIR"
 fi
 
@@ -127,13 +124,13 @@ fi
 
 FD_OUT="$MU_DIR/Build/pkr110Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
 if [ ! -f "$FD_OUT" ]; then
-    echo "ERROR: Expected UEFI FD not found at $FD_OUT (check $MU_DIR/build-pkr110.log)" >&2
+    echo "ERROR: 未找到生成的 UEFI FD: $FD_OUT（请查看 $MU_DIR/build-pkr110.log）" >&2
     exit 1
 fi
 FD_SZ="$(stat -c %s "$FD_OUT")"
 if [ "$FD_SZ" != "$((0x300000))" ]; then
-    echo "ERROR: Unexpected UEFI FD size $FD_SZ (expected 3145728 B)" >&2
+    echo "ERROR: UEFI FD 大小异常: $FD_SZ 字节（预期 3145728 字节 / 3 MiB）" >&2
     exit 1
 fi
 cp -f "$FD_OUT" "$OUT_DIR/uefi_fd.bin"
-echo "  Built $OUT_DIR/uefi_fd.bin (${FD_SZ} B)"
+echo "  已生成 $OUT_DIR/uefi_fd.bin（${FD_SZ} B）"

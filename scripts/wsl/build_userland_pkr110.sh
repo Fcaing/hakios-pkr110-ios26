@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# build_userland_pkr110.sh — Compile core ARM64 iOS 26 userland binaries & compatibility dylibs
-# from repo userland/ using clang + Theos iPhoneOS16.5.sdk + ld64.
+# build_userland_pkr110.sh — 使用 clang + Theos iPhoneOS16.5.sdk + ld64 编译
+# 仓库 userland/ 中的 11 个核心 ARM64 iOS 26 工具与兼容动态库。
 #
-# Env: REPO, OUT_DIR, XNU_CLANG_DIR, CCTOOLS, THEOS_SDK, TC_HOST
+# 环境变量: REPO, OUT_DIR, XNU_CLANG_DIR, CCTOOLS, THEOS_SDK, TC_HOST
 set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -31,7 +31,7 @@ done
 LIST_ONLY=0
 if [ "${1:-}" = "--list" ]; then LIST_ONLY=1; fi
 
-# Core targets: NAME | SOURCE | EXTRA_CFLAGS | EXTRA_LDFLAGS | TYPE (bin|dylib)
+# 核心目标格式: 名称 | 源码路径 | 额外 CFLAGS | 额外 LDFLAGS | 类型 (bin|dylib)
 TARGETS=(
     "hotd|userland/hotd.c|||"
     "bb_ctl|userland/bb_ctl.c|||"
@@ -54,9 +54,9 @@ if [ "$LIST_ONLY" = "1" ]; then
     exit 0
 fi
 
-[ -x "$CC" ] || { echo "ERROR: clang not found at $CC" >&2; exit 1; }
-[ -d "$THEOS_SDK/usr/include" ] || { echo "ERROR: iPhoneOS SDK not found at $THEOS_SDK" >&2; exit 1; }
-[ -n "$LD_BIN" ] || { echo "ERROR: ARM64 Mach-O linker (ld/ld64) not found in CCTOOLS=$CCTOOLS" >&2; exit 1; }
+[ -x "$CC" ] || { echo "ERROR: 未找到 clang: $CC（请先运行 build.cmd -Target deps）" >&2; exit 1; }
+[ -d "$THEOS_SDK/usr/include" ] || { echo "ERROR: 未找到 iPhoneOS16.5.sdk: $THEOS_SDK（请先运行 build.cmd -Target deps）" >&2; exit 1; }
+[ -n "$LD_BIN" ] || { echo "ERROR: 在 CCTOOLS=$CCTOOLS 中未找到 ARM64 Mach-O 链接器 (ld/ld64)" >&2; exit 1; }
 
 mkdir -p "$OUT_DIR" "$OUT_DIR/obj"
 TMP_LD_DIR="$OUT_DIR/.ldwrap"
@@ -66,15 +66,14 @@ ln -sf "$LD_BIN" "$TMP_LD_DIR/ld"
 BASE_CFLAGS=(-target arm64-apple-ios16.5 -isysroot "$THEOS_SDK" -O2 -Wall -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable -Wno-format)
 BASE_LDFLAGS=(-target arm64-apple-ios16.5 -isysroot "$THEOS_SDK" -fuse-ld=ld -B"$TMP_LD_DIR" -Wl,-platform_version,ios,16.5,16.5)
 
-# Optional ad-hoc codesigner if ldid is installed
 LDID_BIN=""
 command -v ldid >/dev/null 2>&1 && LDID_BIN="$(command -v ldid)"
 
-echo "=== Building pkr110 ARM64 iOS userland ==="
-echo "  CC      : $CC"
-echo "  LD      : $LD_BIN"
+echo "=== 正在编译 pkr110 ARM64 iOS 核心用户态组件 ==="
+echo "  编译器  : $CC"
+echo "  链接器  : $LD_BIN"
 echo "  SDK     : $THEOS_SDK"
-echo "  OUT_DIR : $OUT_DIR"
+echo "  输出目录: $OUT_DIR"
 
 ok_count=0
 fail_count=0
@@ -83,12 +82,12 @@ for spec in "${TARGETS[@]}"; do
     IFS='|' read -r name src extra_cf extra_lf kind <<< "$spec"
     src_path="$REPO/$src"
     if [ ! -f "$src_path" ]; then
-        echo "  [SKIP] $name (missing $src)"
+        echo "  [跳过] $name（缺失 $src）"
         continue
     fi
     obj_path="$OUT_DIR/obj/${name}.o"
     bin_path="$OUT_DIR/${name}"
-    echo -n "  [CC] $name ... "
+    echo -n "  [编译] $name ... "
     read -r -a ecf <<< "${extra_cf:-}"
     read -r -a elf <<< "${extra_lf:-}"
     if "$CC" "${BASE_CFLAGS[@]}" "${ecf[@]}" -c "$src_path" -o "$obj_path" 2>"$OUT_DIR/obj/${name}.err" && \
@@ -98,16 +97,16 @@ for spec in "${TARGETS[@]}"; do
         fi
         rm -f "$OUT_DIR/obj/${name}.err"
         sz="$(stat -c %s "$bin_path")"
-        echo "OK (${sz} B)"
+        echo "成功 (${sz} B)"
         ok_count=$((ok_count + 1))
     else
-        echo "FAILED (see $OUT_DIR/obj/${name}.err)"
+        echo "失败（详见 $OUT_DIR/obj/${name}.err）"
         tail -n 10 "$OUT_DIR/obj/${name}.err" | sed 's/^/       /'
         fail_count=$((fail_count + 1))
     fi
 done
 
-echo "=== Userland summary: ${ok_count} built, ${fail_count} failed ==="
+echo "=== 用户态编译汇总: 成功 ${ok_count} 个，失败 ${fail_count} 个 ==="
 rm -rf "$TMP_LD_DIR"
 [ "$ok_count" -gt 0 ] || exit 1
 [ "$fail_count" -eq 0 ] || exit 2
