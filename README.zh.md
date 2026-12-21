@@ -51,8 +51,6 @@
 
 ## 目录结构
 
-详见 [Documentation/README.md](Documentation/README.md)，整体结构对齐小米 17 Pro Max（`ios-hyper`）开源规范：
-
 | 路径 | 内容 |
 |---|---|
 | `Documentation/` | 完整结构化文档（架构、编译、刷写安全、启动参数、硬件适配、已知问题、排障与历史归档 `history/`） |
