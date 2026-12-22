@@ -1103,7 +1103,14 @@ namespace Pkr110Launcher
                     string d = (dir ?? "").Trim();
                     if (d.Length == 0) continue;
                     string candidate = Path.Combine(d, name);
-                    if (File.Exists(candidate)) return candidate;
+                    if (File.Exists(candidate))
+                    {
+                        try
+                        {
+                            if (new FileInfo(candidate).Length > 0) return candidate;
+                        }
+                        catch { }
+                    }
                 }
             }
             catch { }
@@ -1190,7 +1197,7 @@ namespace Pkr110Launcher
                             "test -e /dev/block/by-name/darwin && has_d=1\n" +
                             "test -e /dev/block/by-name/darwin_var && has_v=1\n" +
                             "if [ \"$has_d\" = \"1\" ]; then sig=$(dd if=/dev/block/by-name/darwin bs=1 skip=32 count=4 2>/dev/null); [ \"$sig\" = \"NXSB\" ] && apfs_ok=1; fi\n" +
-                            "if [ -e /dev/block/by-name/boot_" + res.OppositeSlot + " ]; then grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_" + res.OppositeSlot + " && opp_ios=1; fi\n" +
+                            "if [ -e /dev/block/by-name/boot_" + res.OppositeSlot + " ]; then bmg=$(dd if=/dev/block/by-name/boot_" + res.OppositeSlot + " bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!'); bgz=$(dd if=/dev/block/by-name/boot_" + res.OppositeSlot + " bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \\n'); if [ \"$bmg\" = \"ANDROID!\" ] && [ \"$bgz\" = \"1f8b\" ]; then opp_ios=1; fi; fi\n" +
                             "echo \"D=$has_d V=$has_v APFS=$apfs_ok OPP=$opp_ios\"\n";
                         string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(probeSh));
                         string shTarget = directRoot ? "sh" : "su";

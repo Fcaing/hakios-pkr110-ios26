@@ -88,41 +88,86 @@ def list_serial_ports() -> list[dict]:
                         break
         except OSError:
             pass
-        try:
-            res = subprocess.run(
-                [
-                    'powershell', '-NoProfile', '-Command',
-                    "Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\\(COM\\d+\\)' } | "
-                    "ForEach-Object { \"$($_.Name)|$($_.PNPDeviceID)\" }",
-                ],
-                capture_output=True, text=True, timeout=5,
-            )
-            by_port = {p['port']: p for p in ports}
-            for line in res.stdout.splitlines():
-                m = re.search(r'\((COM\d+)\)', line)
-                if not m:
-                    continue
-                com = m.group(1)
-                desc, _, pnp = line.partition('|')
-                entry = by_port.setdefault(com, {
-                    'port': com, 'source': '', 'match_qud': False,
-                    'match_hotd': False, 'role': '', 'description': '', 'pnp_id': '',
-                })
-                entry['description'] = desc.strip()
-                entry['pnp_id'] = pnp.strip()
-                up = pnp.upper()
-                if f'VID_{DEFAULT_VID:04X}&PID_{LEGACY_PID:04X}' in up:
-                    entry['match_qud'] = True
-                    entry['role'] = 'console'
-                elif f'VID_{DEFAULT_VID:04X}&PID_{DUAL_PID:04X}' in up:
-                    if 'MI_02' in up:
-                        entry['match_hotd'] = True
-                        entry['role'] = 'data'
-                    else:
+        by_port = {p['port']: p for p in ports}
+        # Fast, encoding-safe Windows Registry lookup for active Dual-CDC / legacy QUD COM ports
+        usb_targets = (
+            (f'VID_{DEFAULT_VID:04X}&PID_{LEGACY_PID:04X}', True, False, 'console'),
+            (f'VID_{DEFAULT_VID:04X}&PID_{DUAL_PID:04X}&MI_00', True, False, 'console'),
+            (f'VID_{DEFAULT_VID:04X}&PID_{DUAL_PID:04X}&MI_02', False, True, 'data'),
+        )
+        for usb_key, is_qud, is_hotd, role in usb_targets:
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf'SYSTEM\CurrentControlSet\Enum\USB\{usb_key}') as k:
+                    i = 0
+                    while True:
+                        try:
+                            inst = winreg.EnumKey(k, i)
+                            i += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(k, rf'{inst}\Device Parameters') as dp:
+                                com, _ = winreg.QueryValueEx(dp, 'PortName')
+                        except OSError:
+                            continue
+                        if not isinstance(com, str) or com not in by_port:
+                            continue
+                        entry = by_port[com]
+                        entry['match_qud'] = is_qud
+                        entry['match_hotd'] = is_hotd
+                        entry['role'] = role
+                        entry['pnp_id'] = rf'USB\{usb_key}\{inst}'
+                        try:
+                            with winreg.OpenKey(k, inst) as ik:
+                                fn, _ = winreg.QueryValueEx(ik, 'FriendlyName')
+                                if isinstance(fn, str) and fn.strip():
+                                    entry['description'] = fn.strip()
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        # Fallback to Win32_PnPEntity only if winreg did not match any active QUD/hotd port
+        if not any(p.get('match_qud') or p.get('match_hotd') for p in ports):
+            try:
+                res = subprocess.run(
+                    [
+                        'powershell', '-NoProfile', '-Command',
+                        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+                        "Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\\(COM\\d+\\)' } | "
+                        "ForEach-Object { \"$($_.Name)|$($_.PNPDeviceID)\" }",
+                    ],
+                    capture_output=True, timeout=5,
+                )
+                raw = res.stdout or b''
+                try:
+                    out_text = raw.decode('utf-8')
+                except UnicodeDecodeError:
+                    out_text = raw.decode('mbcs', errors='replace')
+                for line in out_text.splitlines():
+                    m = re.search(r'\((COM\d+)\)', line)
+                    if not m:
+                        continue
+                    com = m.group(1)
+                    desc, _, pnp = line.partition('|')
+                    entry = by_port.setdefault(com, {
+                        'port': com, 'source': '', 'match_qud': False,
+                        'match_hotd': False, 'role': '', 'description': '', 'pnp_id': '',
+                    })
+                    entry['description'] = desc.strip()
+                    entry['pnp_id'] = pnp.strip()
+                    up = pnp.upper()
+                    if f'VID_{DEFAULT_VID:04X}&PID_{LEGACY_PID:04X}' in up:
                         entry['match_qud'] = True
                         entry['role'] = 'console'
-        except Exception:
-            pass
+                    elif f'VID_{DEFAULT_VID:04X}&PID_{DUAL_PID:04X}' in up:
+                        if 'MI_02' in up:
+                            entry['match_hotd'] = True
+                            entry['role'] = 'data'
+                        else:
+                            entry['match_qud'] = True
+                            entry['role'] = 'console'
+            except Exception:
+                pass
         ports.sort(key=lambda x: (not x.get('match_qud', False), not x.get('match_hotd', False), x['port']))
         return ports
 

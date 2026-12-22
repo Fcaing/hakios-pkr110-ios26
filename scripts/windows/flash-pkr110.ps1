@@ -202,14 +202,10 @@ function Backup-StockOppositeBoot([string]$Slot) {
             return
         }
     }
-    $markerCmd = "grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$Slot && echo IOS_BOOT || echo CLEAN_BOOT"
-    $mOut = if ($isRoot) {
-        (Invoke-Native $Adb ($SelArgs + @("shell", $markerCmd))).Output.Trim()
-    } else {
-        (Invoke-Native $Adb ($SelArgs + @("shell", "su -c '$markerCmd'"))).Output.Trim()
-    }
+    $markerSh = "mg=`$(dd if=/dev/block/by-name/boot_$Slot bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!'); gz=`$(dd if=/dev/block/by-name/boot_$Slot bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'); if [ `"`$mg`" = `"ANDROID!`" ] && [ `"`$gz`" = `"1f8b`" ]; then echo IOS_BOOT; else echo CLEAN_BOOT; fi"
+    $mOut = (Invoke-RootQuiet $markerSh $isRoot).Text
     if ($mOut -match 'IOS_BOOT') {
-        Write-Host "[跳过] 检测到当前 boot_$Slot 已含 iOS/xnuloader 特征，不将其覆盖为原厂备份。" -ForegroundColor Yellow
+        Write-Host "[跳过] 检测到当前 boot_$Slot 为 iOS/xnuloader 启动镜像（ANDROID! + gzip），不将其覆盖为原厂备份。" -ForegroundColor Yellow
         return
     }
     Write-Host "=== 正在只读备份对侧原厂 boot_$Slot -> $dst ===" -ForegroundColor Cyan
@@ -460,7 +456,9 @@ if [ "$has_d" = "1" ]; then
   [ "$sig" = "NXSB" ] && apfs_ok=1
 fi
 if [ -e /dev/block/by-name/boot___OPP__ ]; then
-  grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot___OPP__ && opp_ios=1
+  bmg=$(dd if=/dev/block/by-name/boot___OPP__ bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
+  bgz=$(dd if=/dev/block/by-name/boot___OPP__ bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+  if [ "$bmg" = "ANDROID!" ] && [ "$bgz" = "1f8b" ]; then opp_ios=1; fi
 fi
 echo "D=$has_d V=$has_v APFS=$apfs_ok OPP=$opp_ios"
 '@ -replace '__OPP__', $OppSlotHint

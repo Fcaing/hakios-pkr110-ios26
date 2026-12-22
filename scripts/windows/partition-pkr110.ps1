@@ -130,9 +130,12 @@ Write-Host "安全原则 : 正常流程保留安卓数据无需格式化；永�
 function Find-Python {
     foreach ($cand in @("python", "py")) {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) {
-            if ($cand -eq "py") { return @{ Exe = $cmd.Source; Prefix = @("-3") } }
-            return @{ Exe = $cmd.Source; Prefix = @() }
+        if ($cmd -and $cmd.Source) {
+            $fi = Get-Item -LiteralPath $cmd.Source -ErrorAction SilentlyContinue
+            if ($fi -and $fi.Length -gt 0) {
+                if ($cand -eq "py") { return @{ Exe = $cmd.Source; Prefix = @("-3") } }
+                return @{ Exe = $cmd.Source; Prefix = @() }
+            }
         }
     }
     return $null
@@ -553,12 +556,13 @@ function Backup-PhoneGpt([string]$TargetDir) {
         }
         $bootDst = Join-Path $bkRoot "boot_$oSlot.stock.img"
         if (-not (Test-Path -LiteralPath $bootDst)) {
-            $bootChk = (Invoke-RootShell "test -e /dev/block/by-name/boot_$oSlot && (grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$oSlot && echo IOS || echo CLEAN) || echo NONE" | Out-String).Trim()
+            $bChkSh = "if [ ! -e /dev/block/by-name/boot_$oSlot ]; then echo NONE; else mg=`$(dd if=/dev/block/by-name/boot_$oSlot bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!'); gz=`$(dd if=/dev/block/by-name/boot_$oSlot bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'); if [ `"`$mg`" = `"ANDROID!`" ] && [ `"`$gz`" = `"1f8b`" ]; then echo IOS; else echo CLEAN; fi; fi"
+            $bootChk = (Invoke-RootQuiet $bChkSh).Text
             if ($bootChk -eq "CLEAN") {
                 Write-Host "=== 正在只读备份对侧原厂 boot_$oSlot -> $bootDst ===" -ForegroundColor Cyan
                 Save-FileFromAdb "dd if=/dev/block/by-name/boot_$oSlot bs=4194304" $bootDst
             } elseif ($bootChk -eq "IOS") {
-                Write-Host "[跳过] 当前 boot_$oSlot 已含 iOS/xnuloader 特征，不作为原厂 Boot 备份。" -ForegroundColor Yellow
+                Write-Host "[跳过] 当前 boot_$oSlot 为 iOS/xnuloader 启动镜像（ANDROID! + gzip），不作为原厂 Boot 备份。" -ForegroundColor Yellow
             }
         }
     }
@@ -664,6 +668,107 @@ echo "$ps|$st"
     return @{ PartBytes = $ps; FsBytes = $fs; GapBytes = ($ps - $fs) }
 }
 
+function Ensure-LocalTwrpImage {
+    $inputsDir = Join-Path $RepoRoot "inputs"
+    if (Test-Path -LiteralPath $inputsDir) {
+        $cands = Get-ChildItem -LiteralPath $inputsDir -File -Filter "*.img" -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'twrp' -and $_.Length -ge 1048576L } |
+            Sort-Object LastWriteTimeUtc -Descending
+        foreach ($f in $cands) {
+            $meta = Get-LocalImageMeta $f.FullName
+            if ($meta -and $meta.Magic -eq "ANDROID!") {
+                return $f.FullName
+            }
+        }
+    }
+    $vendorDir = Join-Path $RepoRoot "vendor\twrp"
+    if (-not (Test-Path -LiteralPath $vendorDir)) { return $null }
+    $gz = Get-ChildItem -LiteralPath $vendorDir -File -Filter "*.img.gz" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $gz) { return $null }
+    New-Item -ItemType Directory -Force -Path $inputsDir | Out-Null
+    $outName = $gz.Name.Substring(0, $gz.Name.Length - 3)
+    $outPath = Join-Path $inputsDir $outName
+    $tmpPath = "$outPath.tmp"
+    Write-Host "  [内置依赖] 正在解压内置 TWRP: $($gz.Name) -> $outPath ..." -ForegroundColor Cyan
+    $fsIn = [System.IO.File]::OpenRead($gz.FullName)
+    try {
+        $gzStream = New-Object System.IO.Compression.GZipStream($fsIn, [System.IO.Compression.CompressionMode]::Decompress)
+        try {
+            $fsOut = [System.IO.File]::Create($tmpPath)
+            try {
+                $gzStream.CopyTo($fsOut)
+            } finally {
+                $fsOut.Dispose()
+            }
+        } finally {
+            $gzStream.Dispose()
+        }
+    } finally {
+        $fsIn.Dispose()
+    }
+    $metaOut = Get-LocalImageMeta $tmpPath
+    if (-not $metaOut -or $metaOut.Magic -ne "ANDROID!") {
+        Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        throw "解压内置 TWRP 后魔数校验失败（缺少 ANDROID!）！"
+    }
+    if (Test-Path -LiteralPath $outPath) { Remove-Item -LiteralPath $outPath -Force }
+    Move-Item -LiteralPath $tmpPath -Destination $outPath -Force
+    Write-Host "  [完成] 已就绪内置 TWRP 镜像: $outPath ($($metaOut.Size) B)" -ForegroundColor Green
+    return $outPath
+}
+
+function Flash-TempTwrpForExpand([string]$AndroidSlotName) {
+    $liveRec = Get-PartMeta "recovery_$AndroidSlotName"
+    if (-not $liveRec) {
+        Write-Host "  [警告] 未找到分区 recovery_$AndroidSlotName，无法临时刷入 TWRP。" -ForegroundColor Yellow
+        return $false
+    }
+    $bkDir = Join-Path $RepoRoot "backups"
+    $bkRec = Join-Path $bkDir "recovery_$AndroidSlotName.stock.img"
+    if (-not (Test-Path -LiteralPath $bkRec)) {
+        $recChk = (Invoke-RootQuiet "grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$AndroidSlotName && echo TWRP || echo CLEAN").Text
+        if ($recChk -eq "CLEAN" -and $liveRec.Magic -eq "ANDROID!") {
+            New-Item -ItemType Directory -Force -Path $bkDir | Out-Null
+            Write-Host "  [备份] 临时刷入 TWRP 前先只读备份原厂 recovery_$AndroidSlotName -> $bkRec ..." -ForegroundColor Cyan
+            Save-FileFromAdb "dd if=/dev/block/by-name/recovery_$AndroidSlotName bs=4194304" $bkRec
+            $bkMeta = Get-LocalImageMeta $bkRec
+            if (-not $bkMeta -or $bkMeta.Size -ne $liveRec.Size -or $bkMeta.Magic -ne "ANDROID!") {
+                Remove-Item -LiteralPath $bkRec -Force -ErrorAction SilentlyContinue
+                throw "备份原厂 recovery_$AndroidSlotName 校验失败，已安全取消临时刷入 TWRP！"
+            }
+        }
+    }
+    $twrpPath = Ensure-LocalTwrpImage
+    if (-not $twrpPath) {
+        Write-Host "  [跳过] 未找到本地或内置 TWRP 镜像，无法临时刷入执行 F2FS 扩容。" -ForegroundColor Yellow
+        return $false
+    }
+    $twrpMeta = Get-LocalImageMeta $twrpPath
+    if (-not $twrpMeta -or $twrpMeta.Magic -ne "ANDROID!" -or $twrpMeta.Size -gt $liveRec.Size) {
+        Write-Host "  [警告] TWRP 镜像无效或超出 recovery_$AndroidSlotName 容量，已跳过临时刷入。" -ForegroundColor Yellow
+        return $false
+    }
+    $tmp = if ($script:IsRootShell) { "/tmp/pkr110_twrp_tmp.img" } else { "/data/local/tmp/pkr110_twrp_tmp.img" }
+    Write-Host "  [自动准备] 正在临时刷入 TWRP 到 recovery_$AndroidSlotName（步骤 6 将自动还原原厂 Recovery）..." -ForegroundColor Cyan
+    & $Adb @SelArgs push $twrpPath $tmp | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "推送 TWRP 镜像失败！" }
+    $wr = Invoke-RootQuiet "dd if=$tmp of=/dev/block/by-name/recovery_$AndroidSlotName bs=4194304 conv=notrunc && sync && rm -f $tmp"
+    if ($wr.Code -ne 0) { throw "临时刷入 TWRP 到 recovery_$AndroidSlotName 失败: $($wr.Text)" }
+    $after = Get-PartMeta "recovery_$AndroidSlotName"
+    if ($twrpMeta.Size -eq $liveRec.Size) {
+        if (-not $after -or $after.Sha256 -ne $twrpMeta.Sha256) {
+            throw "临时刷入 TWRP 后回读 SHA-256 校验失败！"
+        }
+    } else {
+        $chkTwrp = (Invoke-RootQuiet "grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$AndroidSlotName && echo TWRP || echo NO").Text
+        if ($chkTwrp -ne "TWRP") {
+            throw "临时刷入 TWRP 后未检测到 TWRP 特征！"
+        }
+    }
+    Write-Host "  [完成] 已临时刷入 TWRP 到 recovery_$AndroidSlotName 并校验通过。" -ForegroundColor Green
+    return $true
+}
+
 function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChanged) {
     $oneGib = 1073741824L
     $gapInfo = Get-DataGapBytes
@@ -671,26 +776,29 @@ function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChang
         Write-Host ("  [跳过] /data 文件系统已达满容量（FS={0:N2} GiB / 分区={1:N2} GiB），无需扩容。" -f ($gapInfo.FsBytes / 1GB), ($gapInfo.PartBytes / 1GB)) -ForegroundColor Green
         return $false
     }
-    if ($gapInfo -and $gapInfo.GapBytes -lt $oneGib -and $GptJustChanged) {
-        Write-Host ("  [跳过] /data 文件系统已与原厂分区匹配（FS={0:N2} GiB / 分区={1:N2} GiB），无需扩容。" -f ($gapInfo.FsBytes / 1GB), ($gapInfo.PartBytes / 1GB)) -ForegroundColor Green
-        return $false
-    }
-    if ($gapInfo) {
+    if ($GptJustChanged) {
+        Write-Host "  刚写回原厂 GPT，当前运行内核尚未刷新分区表，将重启进入 TWRP 读取真实分区容量并无损扩回 /data..." -ForegroundColor Cyan
+    } elseif ($gapInfo) {
         Write-Host ("  检测到 /data 尚有约 {0:N2} GiB 未扩回（FS={1:N2} GiB / 分区={2:N2} GiB），准备通过 TWRP 无损扩容..." -f ($gapInfo.GapBytes / 1GB), ($gapInfo.FsBytes / 1GB), ($gapInfo.PartBytes / 1GB)) -ForegroundColor Cyan
     }
 
     $curSt = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
     $curTwrp = if ($curSt -eq "recovery") { Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.twrp.version")) } else { "" }
-    if ([string]::IsNullOrWhiteSpace($curTwrp)) {
+    $needEnterTwrp = ([string]::IsNullOrWhiteSpace($curTwrp) -or $GptJustChanged)
+    if ($needEnterTwrp) {
         $hasTwrp = (Invoke-RootQuiet "grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$AndroidSlotName && echo YES || echo NO").Text
         if ($hasTwrp -ne "YES") {
-            Write-Host "  [跳过] 当前 recovery_$AndroidSlotName 非 TWRP，无法自动执行离线 resize.f2fs；重启回安卓后可手动或刷入 TWRP 再扩回剩余空间。" -ForegroundColor Yellow
-            return $false
+            $flashed = Flash-TempTwrpForExpand $AndroidSlotName
+            if (-not $flashed) {
+                Write-Host "  [跳过] 当前 recovery_$AndroidSlotName 非 TWRP 且未能临时刷入 TWRP，无法自动执行离线 resize.f2fs。" -ForegroundColor Yellow
+                return $false
+            }
         }
         Write-Host "  正在重启进入 TWRP 执行离线无损 F2FS 扩容（在还原原厂 Recovery 之前执行）..." -ForegroundColor Cyan
         [void](Invoke-NativeQuiet $Adb ($SelArgs + @("reboot", "recovery")))
         Start-Sleep -Seconds 5
-        $deadline = (Get-Date).AddSeconds(60)
+        $curTwrp = ""
+        $deadline = (Get-Date).AddSeconds(75)
         while ((Get-Date) -lt $deadline) {
             $st2 = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
             if ($st2 -eq "recovery") {
@@ -733,6 +841,17 @@ function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChang
     $dmBytes = [int64]((Invoke-RootQuiet "blockdev --getsize64 $dmDev").Text)
     if ($dmBytes -ne $sda15Bytes) {
         throw "dm 设备容量 ($dmBytes) 与 userdata 分区 ($sda15Bytes) 不一致，已安全跳过扩容！"
+    }
+
+    $stF = (Invoke-RootQuiet "stat -f -c '%b %S' /data 2>/dev/null").Text
+    if ($stF -match '^(\d+)\s+(\d+)$') {
+        $f2fsBytes = ([int64]$Matches[1]) * ([int64]$Matches[2])
+        $realGap = $dmBytes - $f2fsBytes
+        if ($realGap -lt $oneGib) {
+            Write-Host ("  [跳过] TWRP 新内核下确认 /data 已达满容量（FS={0:N2} GiB / dm={1:N2} GiB），无需扩容。" -f ($f2fsBytes / 1GB), ($dmBytes / 1GB)) -ForegroundColor Green
+            return $false
+        }
+        Write-Host ("  [TWRP 实测] 待无损扩回空间约 {0:N2} GiB（FS={1:N2} GiB / dm={2:N2} GiB）" -f ($realGap / 1GB), ($f2fsBytes / 1GB), ($dmBytes / 1GB)) -ForegroundColor Cyan
     }
 
     $umountSh = @'
@@ -805,12 +924,17 @@ function Restore-OppositeBoot([string]$AndroidSlotName, [string]$OppSlotName) {
         Write-Host "  [跳过] boot_$OppSlotName 与原厂 boot_$AndroidSlotName 完全一致（$($liveOpp.Sha256.Substring(0,12))...），无 iOS 残留。" -ForegroundColor Green
         return $false
     }
-    $isIos = (Invoke-RootQuiet "grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$OppSlotName && echo IOS || echo NO").Text
+    $isIosSh = @'
+mg=$(dd if=/dev/block/by-name/boot___SLOT__ bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
+gz=$(dd if=/dev/block/by-name/boot___SLOT__ bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+if [ "$mg" = "ANDROID!" ] && [ "$gz" = "1f8b" ]; then echo IOS; else echo CLEAN; fi
+'@
+    $isIos = (Invoke-RootQuiet ($isIosSh -replace '__SLOT__', $OppSlotName)).Text
     if ($isIos -ne "IOS") {
-        Write-Host "  [跳过] 未在 boot_$OppSlotName 检测到 iOS/xnuloader 特征，且无本地备份，保持不动。" -ForegroundColor Yellow
+        Write-Host "  [跳过] 未在 boot_$OppSlotName 检测到 iOS/xnuloader 启动镜像特征（ANDROID! + gzip），且无本地备份，保持不动。" -ForegroundColor Yellow
         return $false
     }
-    $andClean = (Invoke-RootQuiet "grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$AndroidSlotName && echo IOS || echo CLEAN").Text
+    $andClean = (Invoke-RootQuiet ($isIosSh -replace '__SLOT__', $AndroidSlotName)).Text
     if (-not $liveAnd -or $liveAnd.Size -ne $liveOpp.Size -or $andClean -ne "CLEAN") {
         Write-Host "  [警告] 源 boot_$AndroidSlotName 未通过纯净检查，跳过自动覆盖 boot_$OppSlotName。" -ForegroundColor Yellow
         return $false
@@ -1207,7 +1331,23 @@ rm -f /tmp/pkr110_disable_mtp.sh
 
         if (-not $skipGptWrite) {
             Write-Host ""
-            Write-Host "=== 步骤 4：写回原厂 GPT 并回读复验 ===" -ForegroundColor Yellow
+            Write-Host "=== 步骤 4：清理 iOS 分区头、写回原厂 GPT 并回读复验 ===" -ForegroundColor Yellow
+            if ($planJson.pre_userdata_byte_identical -eq $true -and $planJson.removed_partitions) {
+                $allowedIosParts = @("darwin", "darwin_var", "darwin_nvram")
+                foreach ($rp in @($planJson.removed_partitions)) {
+                    $rpName = "$rp".Trim()
+                    if ($allowedIosParts -contains $rpName) {
+                        $chkP = (Invoke-RootQuiet "test -e /dev/block/by-name/$rpName && echo YES || echo NO").Text
+                        if ($chkP -eq "YES") {
+                            Write-Host "  [清理] 正在清零 $rpName 头部 4 MiB（擦除 APFS/NVRAM 签名，绝不触碰 userdata）..." -ForegroundColor Cyan
+                            $zRes = Invoke-RootQuiet "dd if=/dev/zero of=/dev/block/by-name/$rpName bs=1048576 count=4 conv=notrunc && sync"
+                            if ($zRes.Code -ne 0) {
+                                Write-Host "  [警告] 清零 $rpName 头部返回非零: $($zRes.Text)" -ForegroundColor Yellow
+                            }
+                        }
+                    }
+                }
+            }
             $primCnt  = [int64]((Get-Item $writePrim).Length / 4096L)
             $backCnt  = [int64]((Get-Item $writeBack).Length / 4096L)
             $backSeek = $totalBlocks4k - $backCnt
@@ -1248,6 +1388,12 @@ rm -f /tmp/pkr110_disable_mtp.sh
             Write-Host "  [跳过] 已指定 -KeepTwrp，保留当前 recovery_$targetAndroidSlot。" -ForegroundColor Yellow
         } else {
             $recChanged = Restore-StockRecovery $targetAndroidSlot $oppAndroidSlot
+        }
+
+        $bootModeMarker = Join-Path $RepoRoot "backups\ios-boot-mode.txt"
+        if (Test-Path -LiteralPath $bootModeMarker) {
+            Remove-Item -LiteralPath $bootModeMarker -Force -ErrorAction SilentlyContinue
+            Write-Host "  [清理] 已移除本地残留标记: $bootModeMarker" -ForegroundColor Cyan
         }
 
         $curStFinal = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
