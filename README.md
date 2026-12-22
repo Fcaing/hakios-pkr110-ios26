@@ -8,7 +8,7 @@
 > **维护状态（最终归档版 — Stage 58i）：** 本仓库是 `pkr110` 移植工作的完整开源源码快照与最终归档。包含全部实测可用的内核驱动、UEFI/驻留引导器、用户态插件与守护进程、一键构建/解包/备份/缩容/刷写/还原脚本以及完整中文文档。未继续修复的遗留问题（游戏移动抖动、横屏控制中心毛玻璃折射异常、竖屏↔横屏打开游戏过渡卡顿）均已如实记录在 [Documentation/known-issues.md](Documentation/known-issues.md)。
 
 > [!IMPORTANT]
-> **仅含源码 — 不包含任何专有固件或系统镜像：** 本仓库仅发布开源驱动、补丁、兼容层、脚本、配置与文档，**不包含** Apple IPSW、dyld 缓存、iOS 系统镜像、高通/一加固件二进制、编译产物、私钥或设备序列号等敏感信息。
+> **零第三方 GitHub 依赖 + 仅含开源组件：** 为防止上游仓库变动导致构建失效，全部构建所需的第三方开源上游依赖（`Mu-Silicium`、`xnu-12377.121.6` 基础树、`iPhoneOS16.5.sdk`、`arm64e-tools`、`apple-auth`、`mbedtls`、`gpu2-v76`、`hackios-k90-v0.2.6` 模板、`mkbootimg`/`avbtool` 与 `TWRP`）均已内置在 **`vendor/`** 目录并标明来源致谢（详见 [NOTICE.md](NOTICE.md)），无需再从他人的 GitHub 仓库下载。本仓库**不包含** Apple IPSW、iOS 系统镜像、高通/一加手机专有固件、私钥或个人序列号。
 
 > [!CAUTION]
 > **高危操作与免责声明：** 在执行 GPT 缩容、刷写或原厂还原前，请务必先阅读 [**DISCLAIMER.md**](DISCLAIMER.md) 与图文操作/报错排查指南 [**Documentation/PKR110-iOS26-Guide.pdf**](Documentation/PKR110-iOS26-Guide.pdf)。`partition-ios.cmd` 现已集成 **TWRP + `f2fs-shrink`（`F2FS_IOC_RESIZE_FS`）在线无损缩容**，正常流程**保留安卓应用与数据、无需格式化 `userdata`**；但任何 GPT 写操作仍存在断电/松线变砖风险，操作前请务必备份。
@@ -43,12 +43,13 @@
 | 蓝牙 (QCC2072) | ✅ 正常 | 3.2 Mbaud SE14 UART（`ovr=0`），A2DP 音频传输正常，AirPods 开盖弹窗含 3D 旋转动画与电量显示 |
 | 蜂窝网络 (5G/LTE) | ✅ 正常 | MPSS + IPA v5.5 + QMI/QRTR（`pdp_ip0`）；Stage 58i 修复 GLINK RX `Z_NOWAIT` 静默丢包并新增缺失服务（如 DMS `0x02`）`QRTR_NEW_LOOKUP` 自动重查恢复 |
 | 音频与麦克风 | ✅ 正常 | 双扬声器外放（已修 ADSP 120s 看门狗），WCD9395 SoundWire 录音 |
-| 前置摄像头 | ✅ 正常 | Sony IMX471，52 种格式，`frontcamrot=270` |
+| 前置摄像头 | ✅ 正常 | `libannibale-camapp.dylib`（预览层尺寸修复）+ 自动生成 `camera-ov20b-front-mode4.tab` / `camera-ovx8000-wide-mode24.tab` |
 | 视频硬解 / 硬编 | ✅ 正常 | Iris VPU H.264/HEVC VideoToolbox 插件 |
 | 传感器与 GPS | ✅ 正常 | 环境光自动亮度、BMI26x 加速度计（`accel26-service`）、GNSS/GPS（`redwood_gnssd`） |
 | 电池与充电 | ✅ 正常 | BQ28Z610 遥测、充电 UI、温控限频 |
 | USB Dual-CDC 与 `hotd` | ✅ 正常 | 远程命令执行、文件推拉、`sysctl` 查询、截图与网络测速 |
-| App Store / FairPlay / IPA | ✅ 正常 | Anisette/FairPlay 兼容层、TrollStore 辅助、一键脚本 `install-ipa.ps1` |
+| App Store / FairPlay / IPA | ✅ 正常 | 完整开源编译 `redwood_anisetted`（`127.0.0.1:6969` + **`8099 SAP/Mescal`**）+ `redwood_fpdec` + `libannibale-store26.dylib`，`pkr_store_ctl doctor` **0 警告全绿** |
+| 拨打电话 / 基带服务 | ✅ 正常 | 已纳入并规范化 `com.apple.avconferenced.plist`，与 `CommCenter` / `callservicesd` / `AnnibaleAudio` 协同 |
 | 竖屏↔横屏过渡动画 | ⚠️ 部分正常 | 打开横屏游戏时过渡动画存在卡顿/不自然 |
 | Face ID / NFC / 双卡 / Apple Intelligence | ❌ 未支持 | 尚未实现 |
 
@@ -65,6 +66,7 @@
 | `toolchain/host/` | 开源主机工具包装脚本（无需外部 `hakios` 目录） |
 | `wifi/lx/` | LinuxKPI Wi-Fi 7 兼容胶水源码（41 个文件） |
 | `scripts/` | WSL 编译/打包/GPT/IPSW/UEFI 脚本与 Windows 一键启动后端及调试工具 |
+| `vendor/` | **已内置的全部第三方开源上游依赖包**（含 `SHA256SUMS.txt` 校验，免从他人 GitHub 下载，来源与协议见 [NOTICE.md](NOTICE.md)） |
 
 ## 快速开始（集成图形向导 `.exe` + 独立还原脚本）
 

@@ -28,7 +28,7 @@ pick_dir() {
 
 export XNUDEPS="${XNUDEPS:-$(pick_dir "${XNUDEPS:-}" /root/k90-port/xnu26-deps "$WORK/xnu26-deps")}"
 export SRC_DEPS="${SRC_DEPS:-$(pick_dir "${SRC_DEPS:-}" /root/xnu-12377-hakios-deps "$WORK/xnu-12377-deps")}"
-export CCTOOLS="${CCTOOLS:-$(pick_dir "${CCTOOLS:-}" /opt/arm64e-tools/bin "$HOME/theos/toolchain/linux/iphone/bin" "$WORK/cctools-theos/linux/iphone/bin")}"
+export CCTOOLS="${CCTOOLS:-$(pick_dir "${CCTOOLS:-}" /opt/arm64e-tools/bin "$WORK/cctools-theos/arm64e-tools/bin" "$HOME/theos/toolchain/linux/iphone/bin" "$WORK/cctools-theos/linux/iphone/bin")}"
 export K90_KERNEL="${K90_KERNEL:-$(pick_dir "${K90_KERNEL:-}" /root/k90-port/hackios-xnu-kernel /root/refs/hackios-redmi-k90-annibale/hackios-xnu-kernel "$WORK/hackios-xnu-kernel")}"
 export THEOS_SDK="${THEOS_SDK:-$(pick_dir "${THEOS_SDK:-}" /root/theos/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/iPhoneOS16.5.sdk" "$WORK/theos/sdks/iPhoneOS16.5.sdk")}"
 export ATH12K_OBJ="${ATH12K_OBJ:-$(pick_dir "${ATH12K_OBJ:-}" "$K90_KERNEL/xnu-deps/build/ath12k/out/ath12k.o" "$WORK/ath12k-build/out/ath12k.o")}"
@@ -77,13 +77,17 @@ step_check() {
 
 step_deps() {
     say "准备开源构建依赖（scripts/wsl/setup_xnu_deps.sh）"
-    export WORK SRC_DEPS THEOS_SDK CCTOOLS FORCE_FRESH NO_APT JOBS
+    export REPO WORK SRC_DEPS THEOS_SDK CCTOOLS FORCE_FRESH NO_APT JOBS
     bash "$REPO/scripts/wsl/setup_xnu_deps.sh"
-    if [ ! -d "$K90_KERNEL/prebuilt" ]; then
+    if [ -f "$REPO/vendor/bootimg-tools/mkbootimg.py" ] && [ -f "$REPO/vendor/bootimg-tools/avbtool.py" ]; then
+        echo "  [内置] 已就绪 mkbootimg.py 与 avbtool.py（vendor/bootimg-tools/，无需克隆 hackios-xnu-kernel）"
+    elif [ ! -d "$K90_KERNEL/prebuilt" ]; then
         say "正在克隆 hackios-xnu-kernel（用于 mkbootimg.py / avbtool.py）-> $K90_KERNEL"
         git clone --depth 1 https://github.com/iola1999/hackios-xnu-kernel.git "$K90_KERNEL"
     fi
-    if ! have_cctools && [ -x "$WORK/cctools-theos/linux/iphone/bin/ld" ]; then
+    if ! have_cctools && [ -x "$WORK/cctools-theos/arm64e-tools/bin/ld" ]; then
+        export CCTOOLS="$WORK/cctools-theos/arm64e-tools/bin"
+    elif ! have_cctools && [ -x "$WORK/cctools-theos/linux/iphone/bin/ld" ]; then
         export CCTOOLS="$WORK/cctools-theos/linux/iphone/bin"
     fi
 }
@@ -124,6 +128,11 @@ step_ath12k() {
 step_prepare_xnu() {
     if [ -d "$XNU_SRC/osfmk" ] && [ -f "$XNU_SRC/bsd/dev/annibale/annibale_modem.c" ]; then
         say "正在将仓库 kernel/ 覆盖层同步到已有 $XNU_SRC"
+    elif [ -f "$REPO/vendor/xnu-deps/xnu-12377.121.6-base.tar.xz" ]; then
+        say "从仓库内置 vendor/ 解压 Apple xnu-12377.121.6 基础源码树 -> $XNU_SRC"
+        rm -rf "$XNU_SRC"
+        mkdir -p "$XNU_SRC"
+        tar -xJf "$REPO/vendor/xnu-deps/xnu-12377.121.6-base.tar.xz" -C "$XNU_SRC"
     else
         say "正在克隆 Apple xnu-12377.121.6 到 $XNU_SRC"
         rm -rf "$XNU_SRC"
@@ -179,22 +188,79 @@ step_kernel() {
 step_bootimg() {
     say "正在检查 inputs/ 以打包 96 MiB AVB 启动镜像"
     local fdt="${FDT_PATH:-$INPUTS_DIR/pkr110.fdt}"
-    local bootshim="${BOOTSHIM_PATH:-$INPUTS_DIR/BootShim.bin}"
-    local ramdisk="${RAMDISK_PATH:-$INPUTS_DIR/root-pkr110.apfs}"
-    local flashboot="${FLASHBOOT_PATH:-$INPUTS_DIR/flashboot.apfs}"
-    local uefi_fd="${UEFI_FD_PATH:-$INPUTS_DIR/uefi_fd.bin}"
+    local bootshim="${BOOTSHIM_PATH:-}"
+    if [ -z "$bootshim" ] || [ ! -f "$bootshim" ]; then
+        for c in "$INPUTS_DIR/BootShim.bin" "$OUT_DIR/BootShim.bin"; do
+            if [ -f "$c" ]; then bootshim="$c"; break; fi
+        done
+    fi
+
+    local ramdisk="${RAMDISK_PATH:-}"
+    if [ -z "$ramdisk" ] || [ ! -f "$ramdisk" ]; then
+        local rd_cands=("$INPUTS_DIR/ramdisk-pkr110.apfs" "$INPUTS_DIR/root-ramdisk.apfs" "$INPUTS_DIR/root-pkr110.apfs" "$OUT_DIR/ramdisk-pkr110.apfs")
+        for c in "${rd_cands[@]}"; do
+            if [ -f "$c" ]; then
+                local rsz
+                rsz="$(stat -c %s "$c")"
+                if [ "$rsz" -lt 52428800 ]; then
+                    ramdisk="$c"
+                    break
+                elif [ "$c" = "$INPUTS_DIR/root-pkr110.apfs" ]; then
+                    echo "  [提示] $c 体积为 $((rsz / 1048576)) MiB（大于 50 MiB），它是 UFS darwin 系统镜像而非 md0 启动 ramdisk。"
+                fi
+            fi
+        done
+    fi
+
+    local flashboot="${FLASHBOOT_PATH:-}"
+    if [ -z "$flashboot" ] || [ ! -f "$flashboot" ]; then
+        for c in "$INPUTS_DIR/flashboot.apfs" "$OUT_DIR/flashboot.apfs"; do
+            if [ -f "$c" ]; then flashboot="$c"; break; fi
+        done
+    fi
+
+    if [ -z "$ramdisk" ] || [ ! -f "$ramdisk" ] || [ -z "$flashboot" ] || [ ! -f "$flashboot" ]; then
+        say "未检测到 ramdisk-pkr110.apfs 或 flashboot.apfs，正在自动组装..."
+        step_ramdisk || true
+        [ -f "$OUT_DIR/ramdisk-pkr110.apfs" ] && ramdisk="$OUT_DIR/ramdisk-pkr110.apfs"
+        [ -f "$OUT_DIR/flashboot.apfs" ] && flashboot="$OUT_DIR/flashboot.apfs"
+    fi
+
+    local uefi_fd="${UEFI_FD_PATH:-}"
+    if [ -z "$uefi_fd" ] || [ ! -f "$uefi_fd" ]; then
+        for c in "$INPUTS_DIR/uefi_fd.bin" "$OUT_DIR/uefi_fd.bin" "$WORK/cache/uefi_fd.bin"; do
+            if [ -f "$c" ]; then uefi_fd="$c"; break; fi
+        done
+    fi
+    if { [ -z "$uefi_fd" ] || [ ! -f "$uefi_fd" ]; } && [ ! -f "${BASE_LOADER_IMG:-$INPUTS_DIR/pkr110-boot-loader.img}" ]; then
+        if ls "$INPUTS_DIR/phone-pull/partitions"/uefi_*.img >/dev/null 2>&1; then
+            say "未检测到 uefi_fd.bin，正在自动从手机 UEFI 分区冷编译 Mu-Silicium..."
+            step_uefi || true
+            [ -f "$OUT_DIR/uefi_fd.bin" ] && uefi_fd="$OUT_DIR/uefi_fd.bin"
+        fi
+    fi
     local base_loader="${BASE_LOADER_IMG:-$INPUTS_DIR/pkr110-boot-loader.img}"
-    local mkbootimg="${MKBOOTIMG_PATH:-$K90_KERNEL/prebuilt/uefi/mkbootimg.py}"
-    local avbtool="${AVBTOOL_PATH:-$K90_KERNEL/prebuilt/avb/avbtool.py}"
+    local mkbootimg="${MKBOOTIMG_PATH:-}"
+    if [ -z "$mkbootimg" ] || [ ! -f "$mkbootimg" ]; then
+        for c in "$REPO/vendor/bootimg-tools/mkbootimg.py" "$K90_KERNEL/prebuilt/uefi/mkbootimg.py"; do
+            if [ -f "$c" ]; then mkbootimg="$c"; break; fi
+        done
+    fi
+    local avbtool="${AVBTOOL_PATH:-}"
+    if [ -z "$avbtool" ] || [ ! -f "$avbtool" ]; then
+        for c in "$REPO/vendor/bootimg-tools/avbtool.py" "$K90_KERNEL/prebuilt/avb/avbtool.py"; do
+            if [ -f "$c" ]; then avbtool="$c"; break; fi
+        done
+    fi
     local kern="$OUT_DIR/mach.development.bcm2837"
     local loader="$OUT_DIR/loader-phone.efi"
 
     local missing=()
     [ -f "$fdt" ] || missing+=("inputs/pkr110.fdt（可通过 pull-phone.cmd 只读提取）")
-    [ -f "$bootshim" ] || missing+=("inputs/BootShim.bin（可通过 build.cmd -Target uefi 自动生成）")
-    [ -f "$ramdisk" ] || missing+=("inputs/root-pkr110.apfs（可通过 unpack-ipsw.cmd -MakeApfs 生成）")
-    [ -f "$flashboot" ] || missing+=("inputs/flashboot.apfs")
-    if [ ! -f "$uefi_fd" ] && [ ! -f "$base_loader" ]; then
+    [ -n "$bootshim" ] && [ -f "$bootshim" ] || missing+=("inputs/BootShim.bin（可通过 build.cmd -Target uefi 自动生成）")
+    [ -n "$ramdisk" ] && [ -f "$ramdisk" ] || missing+=("inputs/ramdisk-pkr110.apfs（<50 MiB 的 md0 启动 ramdisk，勿与 15 GiB UFS 镜像混淆）")
+    [ -n "$flashboot" ] && [ -f "$flashboot" ] || missing+=("inputs/flashboot.apfs")
+    if { [ -z "$uefi_fd" ] || [ ! -f "$uefi_fd" ]; } && [ ! -f "$base_loader" ]; then
         missing+=("inputs/uefi_fd.bin 或 inputs/pkr110-boot-loader.img")
     fi
     [ -f "$mkbootimg" ] || missing+=("mkbootimg.py（位于 K90_KERNEL/prebuilt/uefi/）")
@@ -209,10 +275,16 @@ step_bootimg() {
         return 0
     fi
 
+    echo "  使用 FDT      : $fdt"
+    echo "  使用 BootShim : $bootshim"
+    echo "  使用 Ramdisk  : $ramdisk"
+    echo "  使用 Flashboot: $flashboot"
     local fd_args=()
-    if [ -f "$uefi_fd" ]; then
+    if [ -n "$uefi_fd" ] && [ -f "$uefi_fd" ]; then
+        echo "  使用 UEFI FD  : $uefi_fd"
         fd_args=(--uefi-fd "$uefi_fd")
     else
+        echo "  使用 BaseLoad : $base_loader"
         fd_args=(--base-loader-img "$base_loader")
     fi
     python3 "$REPO/scripts/wsl/pack_boot_stage58i.py" \
@@ -228,6 +300,17 @@ step_bootimg() {
         --out-dir "$OUT_DIR" \
         --clang "$XNU_CLANG_DIR/clang" \
         ${EXTRA_CMDLINE:+--extra-cmdline "$EXTRA_CMDLINE"}
+}
+
+step_ramdisk() {
+    say "正在自动组装 32 MiB 启动 ramdisk-pkr110.apfs 与获取 flashboot.apfs"
+    local ipsw_dir="${IPSW_UNPACKED_DIR:-$WORK/ipsw-unpacked}"
+    local pull_dir="${PHONE_PULL_DIR:-$INPUTS_DIR/phone-pull}"
+    local ul_dir="${OUT_DIR}/userland"
+    local args=(--repo "$REPO" --work "$WORK" --out-dir "$OUT_DIR" --ipsw-dir "$ipsw_dir" --phone-pull "$pull_dir")
+    [ -d "$ul_dir" ] && args+=(--userland-dir "$ul_dir")
+    [ "$FORCE_FRESH" = "1" ] && args+=(--force-fresh)
+    python3 -u "$REPO/scripts/wsl/build_ramdisk_pkr110.py" "${args[@]}"
 }
 
 step_userland() {
@@ -265,7 +348,10 @@ write_sums_and_export() {
         cd "$OUT_DIR"
         rm -f SHA256SUMS.txt
         shopt -s nullglob
-        files=(*)
+        files=()
+        for f in *; do
+            [ -f "$f" ] && files+=("$f")
+        done
         if [ "${#files[@]}" -gt 0 ]; then
             sha256sum "${files[@]}" > SHA256SUMS.txt
             cat SHA256SUMS.txt
@@ -274,7 +360,15 @@ write_sums_and_export() {
     if [ -n "$WIN_OUT_DIR" ]; then
         say "正在复制构建产物到 Windows 输出目录: $WIN_OUT_DIR"
         mkdir -p "$WIN_OUT_DIR"
-        cp -f "$OUT_DIR/"* "$WIN_OUT_DIR/" 2>/dev/null || true
+        for f in "$OUT_DIR/"*; do
+            [ -f "$f" ] && cp -f "$f" "$WIN_OUT_DIR/"
+        done
+        if [ -d "$OUT_DIR/userland" ]; then
+            mkdir -p "$WIN_OUT_DIR/userland"
+            for uf in "$OUT_DIR/userland/"*; do
+                [ -f "$uf" ] && cp -f "$uf" "$WIN_OUT_DIR/userland/"
+            done
+        fi
     fi
 }
 
@@ -286,6 +380,7 @@ case "$TARGET" in
     usbcdc)    step_check; step_usbcdc; write_sums_and_export ;;
     kernel)    step_check; step_deps; step_kernel; write_sums_and_export ;;
     userland)  step_check; step_userland; write_sums_and_export ;;
+    ramdisk)   step_check; step_ramdisk; write_sums_and_export ;;
     uefi)      step_check; step_uefi; write_sums_and_export ;;
     ipsw)      step_ipsw ;;
     bootimg)   step_bootimg; write_sums_and_export ;;

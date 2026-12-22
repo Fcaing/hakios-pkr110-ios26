@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
+import argparse
 import hashlib
 import struct
 from pathlib import Path
 
-FRONT_TAB = Path('/root/k90-port/root-m4-staging/fw/camera-ov20b-front-mode4.tab')
-BACK_TAB = Path('/root/k90-port/root-m4-staging/fw/camera-ovx8000-wide-mode24.tab')
+ap = argparse.ArgumentParser(description='Derive back camera alias .tab from front .tab')
+ap.add_argument('--front', type=Path, required=True, help='Input camera-ov20b-front-mode4.tab')
+ap.add_argument('--output', type=Path, required=True, help='Output camera-ovx8000-wide-mode24.tab')
+args = ap.parse_args()
+
+FRONT_TAB = args.front
+BACK_TAB = args.output
 BACK_BYTES = 16136  # ANNIBALE_CAMERA_BACK_PROFILE_BYTES
 
 raw = bytearray(FRONT_TAB.read_bytes())

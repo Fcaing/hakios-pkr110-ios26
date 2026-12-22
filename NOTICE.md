@@ -1,23 +1,43 @@
 # 致谢与许可声明（NOTICE）
 
-本仓库为面向 **一加 Ace 5 Pro（`pkr110` / 高通 SM8750）** 的 Darwin / XNU 12377（`xnu26`）开源移植研究项目，仅包含源码、补丁、脚本与文档。
+本项目为面向 **一加 Ace 5 Pro（`pkr110` / 高通 SM8750）** 的 Darwin / XNU 12377（`xnu26`）开源移植研究项目。
 
-## 上游开源项目致谢
+为防止上游 GitHub 仓库变更、删除分支或网络受限导致一键构建失效，本项目已将**全部构建所需的第三方开源上游依赖**内置在仓库的 `vendor/` 目录（完整校验见 `vendor/SHA256SUMS.txt`），下载本仓库后使用 `PKR110-iOS26-Tool.exe` 即可离线准备全部上游组件，无需再从他人的 GitHub 仓库拉取。
 
-- **HakiOS / `hackios-redmi-k90-annibale`** — 核心 SM8750 XNU 移植、蜂窝基带/IPA 桥接、`annibale_*` 驱动与用户态兼容层基础。
-- **ios-hyper**（小米 17 Pro Max 移植）— GPU 缓冲池预分配设计参考（`BoardGPU.cpp`）与 Metal/显示调优对比。
-- **nx789j**（红魔 10 Pro 移植）— 同平台 SM8750 显示与基带适配参考。
-- **Apple XNU** — APSL-2.0 开源内核基础（仓库仅提供修改文件与补丁，不分发完整 Apple 专有系统）。
-- **Mesa Turnip & `metal2vulkan`** — 面向 Adreno 830 的 Vulkan / Metal 转译层。
-- **Linux `ath12k` / Project Silicium（Mu-Silicium）** — QCC2072 Wi-Fi 7 驱动补丁与 UEFI 设备包基础。
+## 内置上游依赖来源与致谢（`vendor/`）
 
-## 许可协议
+| 内置文件 | 上游仓库 / 来源 | 固定版本 / 提交 | 许可协议 | 用途 |
+|---|---|---|---|---|
+| `vendor/twrp/TWRP-3.7.1-16-sm87xx-2026-03-22.img.gz` | [kmiit/twrp_device_oplus_sm87xx](https://github.com/kmiit/twrp_device_oplus_sm87xx) | `2026-03-22`（Android 16） | GPL-3.0 | 在线无损缩容 `userdata` 用 TWRP Recovery |
+| `vendor/gpu2-v76/gpu2-v76-metal.tar.xz` | [GIT-LINCC/nx789j-hakios-ios26](https://github.com/GIT-LINCC/nx789j-hakios-ios26) | `v76` | 开源组件（见上游说明） | Adreno 830 GPU2 Metal (`AnnibaleMetal`) 与 Mesa Turnip (`libvulkan_freedreno.dylib`) |
+| `vendor/hackios-k90-v0.2.6/hackios-k90-v0.2.6-minimal.tar.xz` | [iola1999/hackios-redmi-k90-annibale](https://github.com/iola1999/hackios-redmi-k90-annibale) | `v0.2.6` | 见包内 `LICENSES/` | `ramdisk` 组装清单、`flashboot.apfs` 模板与基础骨架 |
+| `vendor/bootimg-tools/{mkbootimg.py,avbtool.py}` | [iola1999/hackios-xnu-kernel](https://github.com/iola1999/hackios-xnu-kernel)（源自 AOSP） | `prebuilt/` | Apache-2.0 | 打包 96 MiB Android Boot Image 与 AVB 签名 |
+| `vendor/ani-deps/ani-deps-src.tar.xz` | [apple-auth/apple-auth](https://github.com/apple-auth/apple-auth) + [Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls) | `98c862f7`（含 `apple-auth-pkr110.patch`）+ `107ea89d` | MIT / Apache-2.0 | 交叉编译 `redwood_anisetted`（`6969+8099 SAP/Mescal`） |
+| `vendor/xnu-deps/xnu-12377-src-deps.tar.xz` | [apple-oss-distributions](https://github.com/apple-oss-distributions) + [markmentovai/bootstrap_cmds](https://github.com/markmentovai/bootstrap_cmds) + [fanf2/unifdef](https://github.com/fanf2/unifdef) | `AvailabilityVersions`/`libdispatch`/`libpthread` + `mig`/`migcom`/`unifdef` | APSL-2.0 / Apache-2.0 / BSD | XNU 12377 内核基础源码依赖与主机工具 |
+| `vendor/xnu-deps/macos-kernel-headers.tar.xz` | [joseluisq/macosx-sdks](https://github.com/joseluisq/macosx-sdks) + [socheatsok78/macos-sdks](https://github.com/socheatsok78/macos-sdks) | `MacOSX13.3.sdk` + `MacOSX26.5.sdk`（仅 `Kernel.framework` 头文件） | Apple SDK 头文件 | 编译 XNU 内核 DriverKit / Kernel 头文件 |
+| `vendor/xnu-deps/iPhoneOS16.5.sdk.tar.xz` | [theos/sdks](https://github.com/theos/sdks) | `iPhoneOS16.5.sdk` | 见上游说明 | 编译 30 个 `arm64e` 用户态组件与兼容动态库 |
+| `vendor/xnu-deps/arm64e-tools-linux-x86_64.tar.xz` | [theos/toolchains](https://github.com/theos/toolchains) | Linux x86_64 `arm64e-tools` | APSL-2.0 / 见上游说明 | ARM64E Mach-O 链接器 (`ld`)、`ldid` 与二进制工具 |
+| `vendor/xnu-deps/xnu-12377.121.6-base.tar.xz` | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu) | `xnu-12377.121.6`（已应用 `xnu26-pkr110-core.patch`） | APSL-2.0 | XNU 12377.121.6 基础内核源码树 |
+| `vendor/uefi/mu-silicium-pkr110.tar.xz` | [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | 精简构建树（含必需子模块） | BSD-2-Clause-Patent / MIT | 编译一加 Ace 5 Pro `pkr110Pkg` UEFI (`uefi_fd.bin`) |
 
-- 各子目录组件保留其原有开源协议（详见 `usbcdc/LICENSE`、`usbcdc/usb/LICENSE.m1n1` 及源文件头部声明）。
+> 说明：由于许可证与体积原因，以下内容仍由用户自备或由安装向导从官方渠道获取，**本仓库绝不包含**：
+> - **Apple iOS 26.6.2 (23G90) IPSW**（由用户提供或经向导从官方 Apple CDN 下载并本地解密）。
+> - **手机原厂专有固件与设备树**（`pkr110.fdt`、Wi-Fi/蓝牙/GPU/相机 `.mbn`/`.bin`/`.elf`、UEFI DXE 驱动，由 `pull-phone.cmd` 从你本人手机只读提取）。
+> - **Linux 7.0.14 / FreeBSD 15.1 源码**（用于编译 `ath12k.o` 时从 `cdn.kernel.org` / `download.freebsd.org` 官方源下载）。
+
+## 致谢名单
+
+特别感谢以下开源项目与作者的卓越贡献：
+- **HakiOS / `hackios-redmi-k90-annibale`**（`iola1999`）— 核心 SM8750 XNU 移植、蜂窝基带/IPA 桥接、`annibale_*` 驱动与用户态兼容层基础。
+- **`nx789j-hakios-ios26`**（`GIT-LINCC`）— 同平台 SM8750 GPU2 Metal/Turnip、App Store Anisette/FairPlay 方案与显示适配参考。
+- **`ios-hyper`**（小米 17 Pro Max 移植）— 相机预览层尺寸修复（`inject_camera_app.c`）与 GPU/显示调优参考。
+- **`kmiit/twrp_device_oplus_sm87xx`** — 一加 Ace 5 Pro (SM8750) TWRP 镜像支持。
+- **`apple-auth` & `Mbed TLS`** — 开源 Anisette 与 SAP/Mescal 加密支持。
+- **`Project-Silicium/Mu-Silicium`** — SM8750 UEFI 构建框架与 `SiliciumPkg`。
+- **`theos`（`sdks` / `toolchains`）**、**Mesa Turnip & `metal2vulkan`**、**Linux `ath12k`** 与 **Apple OSS (`xnu` 等)**。
+
+## 许可与免责声明
+
+- 各子目录与 `vendor/` 中的组件均保留其原有开源协议（详见 `usbcdc/LICENSE`、`usbcdc/usb/LICENSE.m1n1`、`vendor/` 内 `LICENSE`/`LICENSES/` 及源文件头部声明）。
 - 本仓库针对 `pkr110` 编写的胶水代码、自动化脚本与文档仅用于学习与研究，不提供任何担保（详见 [DISCLAIMER.md](DISCLAIMER.md)）。
-
-## 不分发任何专有资产声明
-
-- 不包含 Apple IPSW、iOS 根文件系统镜像、dyld 共享缓存或任何专有二进制文件。
-- 不包含高通/一加基带、Wi-Fi、蓝牙、GPU 或 DSP 固件二进制（`.mbn`、`.bin`、`.elf`）。
-- 不包含任何个人设备序列号、私钥、令牌或网络凭证。
+- 不包含任何 Apple IPSW/DMG、高通/一加私有固件二进制、个人设备序列号、私钥、令牌或网络凭证。

@@ -9,6 +9,7 @@
     [string]$Serial = "",
     [string]$Distro = "",
     [switch]$DryRun,
+    [switch]$Force,
     [switch]$AutoDownloadPlatformTools,
     [switch]$Help
 )
@@ -30,7 +31,7 @@ if ($Help) {
     Write-Host "  - backup 模式 100% 只读，不向手机写入任何字节。"
     Write-Host "  - partition 模式走 TWRP + F2FS_IOC_RESIZE_FS 无损缩容：保留安卓应用与数据，无需格式化。"
     Write-Host "  - 本脚本永不修改原厂 boot_a（安卓）分区。"
-    Write-Host "  - partition 模式须英文逐字输入：I UNDERSTAND DATA LOSS RISK"
+    Write-Host "  - partition 模式须输入：yes（不区分大小写）"
     Write-Host "  - restore   模式须英文逐字输入：RESTORE STOCK"
     exit 0
 }
@@ -125,7 +126,7 @@ if ($DryRun) {
             Write-Host "  # 2. WSL 调用 scripts/wsl/build_f2fs_shrink.sh 编译静态 AArch64 f2fs-shrink（保留安卓数据！）"
             Write-Host "  # 3. 推送 /tmp/f2fs-shrink 并执行 probe 读取当前 F2FS 块数与可用空间"
             Write-Host "  # 4. 调用 pkr110_gpt_tool.py carve --ios-gib $IosGib --darwin-gib $DarwinGib --nvram-mib $NvramMib --min-android-gib $MinAndroidGib"
-            Write-Host "  # 5. 中文提示后英文逐字输入: I UNDERSTAND DATA LOSS RISK"
+            Write-Host "  # 5. 中文提示后输入: yes（不区分大小写）"
             Write-Host "  # 6. 在线无损缩容: /tmp/f2fs-shrink shrink -> 干净卸载 /data -> /tmp/f2fs-shrink offline 复验"
             Write-Host "  # 7. 立即写回 gpt-primary.new 与 gpt-backup.new 并 sync（写前绝不重启！）"
             Write-Host "  # 8. 直接重启回安卓，原有应用与数据完好保留，无需格式化！"
@@ -149,26 +150,44 @@ function Invoke-RootShell([string]$Cmd) {
     return (& $Adb @SelArgs shell "su -c '$Cmd'")
 }
 
+function Invoke-NativeQuiet([string]$Exe, [string[]]$ArgList) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = & $Exe @ArgList 2>&1
+        $lines = @($raw | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\*\s*daemon\s' })
+        return ($lines -join "`n").Trim()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Ensure-RootAdb([switch]$RequireTwpr) {
-    $state = (& $Adb @SelArgs get-state 2>&1 | Out-String).Trim()
+    $state = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
     if ($state -notin @("device", "recovery")) {
         throw "未检测到在线 ADB 设备（状态='$state'）。请检查数据线连接、USB 调试或 TWRP 模式。"
     }
-    $directUid = (& $Adb @SelArgs shell "id -u" 2>&1 | Out-String).Trim()
+    $directUid = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "id -u"))
     if ($directUid -eq "0") {
         $script:IsRootShell = $true
     } else {
-        $suUid = (& $Adb @SelArgs shell "su -c 'id -u'" 2>&1 | Out-String).Trim()
+        $suUid = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "su -c 'id -u'"))
         if ($suUid -ne "0") {
-            throw "ADB 未取得 Root 权限（直接 uid='$directUid', su uid='$suUid'）。请进入 TWRP 或授予 Shell Root。"
+            Write-Host ""
+            Write-Host "【错误】ADB 未获得 Root 权限（直接 uid='$directUid', su 返回='$suUid'）。" -ForegroundColor Red
+            Write-Host "请先开启 ADB Root 权限（Shell / UID 2000）后再重试：" -ForegroundColor Yellow
+            Write-Host "  • KernelSU / SukiSU：打开管理器 → 超级用户 → 右上角勾选「显示系统应用」→ 找到 Shell (UID 2000) → 打开开关"
+            Write-Host "  • Magisk：打开 Magisk → 超级用户 → 找到 Shell (UID 2000) 并打开开关（留意手机授权弹窗）"
+            Write-Host "  • APatch：打开 APatch → 超级用户 → 显示系统应用 → 找到 Shell (UID 2000) 并授权"
+            Write-Host "  • TWRP 备选：也可先进入已解密的 TWRP Recovery（自带直接 Root ADB，uid=0）后再运行本脚本"
+            throw "ADB 未取得 Root 权限（直接 uid='$directUid', su uid='$suUid'）。请按上述步骤授予 Shell Root 权限或进入 TWRP。"
         }
         $script:IsRootShell = $false
     }
     if ($RequireTwpr) {
-        $twrp = (& $Adb @SelArgs shell "getprop ro.twrp.version" 2>&1 | Out-String).Trim()
-        $bootDone = (& $Adb @SelArgs shell "getprop sys.boot_completed" 2>&1 | Out-String).Trim()
-        if ([string]::IsNullOrWhiteSpace($twrp) -or $bootDone -eq "1") {
-            throw "无损 F2FS 缩容必须在兼容的 TWRP Recovery 中执行（当前 ro.twrp.version='$twrp'）！请先重启进 TWRP、解密 /data 并关闭 MTP。"
+        $twrp = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.twrp.version"))
+        if ($state -ne "recovery" -or [string]::IsNullOrWhiteSpace($twrp)) {
+            throw "无损 F2FS 缩容必须在兼容的 TWRP Recovery 中执行（当前 ADB 状态='$state', ro.twrp.version='$twrp'）！请先重启进 TWRP、解密 /data 并关闭 MTP。"
         }
     }
 }
@@ -238,6 +257,56 @@ switch ($Mode) {
     }
     "partition" {
         Ensure-RootAdb -RequireTwpr
+        $usbCfg = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop sys.usb.config"))
+        $usbState = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop sys.usb.state"))
+        if ($usbCfg -match 'mtp' -or $usbState -match 'mtp') {
+            Write-Host "[自动准备] 检测到 TWRP MTP 仍处于开启状态，正在通过 ConfigFS 安全切换纯 ADB（不停止 adbd）..." -ForegroundColor Cyan
+            $mtpSh = @'
+#!/system/bin/sh
+trap '' HUP PIPE
+ctrl=$(getprop sys.usb.controller)
+[ -n "$ctrl" ] || ctrl=$(cat /config/usb_gadget/g1/UDC 2>/dev/null)
+if [ -n "$ctrl" ] && [ "$ctrl" != "none" ] && [ -e /config/usb_gadget/g1/functions/ffs.adb ]; then
+    twrp set tw_mtp_enabled 0 >/dev/null 2>&1 || true
+    echo "" > /config/usb_gadget/g1/UDC
+    rm -f /config/usb_gadget/g1/configs/b.1/f1 /config/usb_gadget/g1/configs/b.1/f2 /config/usb_gadget/g1/configs/b.1/f3
+    echo 0x18D1 > /config/usb_gadget/g1/idVendor
+    echo 0x4EE7 > /config/usb_gadget/g1/idProduct
+    echo "adb" > /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration
+    ln -s /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    echo "$ctrl" > /config/usb_gadget/g1/UDC
+    setprop sys.usb.config adb
+    setprop sys.usb.state adb
+fi
+rm -f /tmp/pkr110_disable_mtp.sh
+'@
+            ($mtpSh -replace "`r`n", "`n") + "`n" | & $Adb @SelArgs shell "tr -d '\r' > /tmp/pkr110_disable_mtp.sh && chmod 700 /tmp/pkr110_disable_mtp.sh" 2>&1 | Out-Null
+            & $Adb @SelArgs shell "sh /tmp/pkr110_disable_mtp.sh </dev/null >/dev/null 2>&1 &" 2>&1 | Out-Null
+            Start-Sleep -Seconds 2
+            $deadline = (Get-Date).AddSeconds(25)
+            $reconnected = $false
+            while ((Get-Date) -lt $deadline) {
+                $st = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+                if ($st -eq "recovery") { $reconnected = $true; break }
+                Start-Sleep -Milliseconds 1500
+            }
+            if (-not $reconnected) { throw "自动关闭 MTP 后 ADB 未在 25 秒内恢复连接，请在 TWRP 手动关闭 MTP 后重试。" }
+            Write-Host "[自动准备] MTP 已关闭，纯 ADB 连接已恢复。" -ForegroundColor Green
+        }
+        $dataMnt = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))
+        if ($dataMnt -match 'checkpoint=disable') {
+            Write-Host "[自动准备] 检测到 /data 存在 checkpoint=disable，正在自动 remount 为 checkpoint=enable..." -ForegroundColor Cyan
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            & $Adb @SelArgs shell "mount -o remount,rw,checkpoint=enable /data" | Out-Host
+            $remountRc = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            $dataMnt2 = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))
+            if ($remountRc -ne 0 -or $dataMnt2 -match 'checkpoint=disable' -or $dataMnt2 -notmatch '\brw\b') {
+                throw "自动清除 /data checkpoint=disable 失败（当前挂载: $dataMnt2），已安全中止。"
+            }
+            Write-Host "[自动准备] 已成功启用 checkpoint=enable。" -ForegroundColor Green
+        }
         $primFile = Join-Path $BackupDir "gpt-primary.live"
         $backFile = Join-Path $BackupDir "gpt-backup.live"
         if (-not (Test-Path $primFile) -or -not (Test-Path $backFile)) {
@@ -269,13 +338,19 @@ switch ($Mode) {
         $rc = Invoke-Wsl "python3 '$wslTool' carve --primary '$wslPrim' --backup '$wslBack' --out-dir '$wslPlan' --ios-gib $IosGib --darwin-gib $DarwinGib --nvram-mib $NvramMib --min-android-gib $MinAndroidGib --disk-blocks $totalBlocks4k"
         if ($rc -ne 0) { throw "GPT 分区规划失败（已安全中止，手机未被修改）。" }
 
-        $planJson = Get-Content (Join-Path $planDir "gpt-plan.json") -Raw | ConvertFrom-Json
+        $planJson = [System.IO.File]::ReadAllText((Join-Path $planDir "gpt-plan.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
         $limitBlocks = [int64]$planJson.partitions.userdata.new_blocks
         $partBytes   = [int64]$probe.partition_bytes
         $oldBlocks   = [int64]$probe.blocks
         $rem         = $oldBlocks % 512L
         $reqBlocks   = [int64]([Math]::Floor(($limitBlocks - $rem) / 512.0) * 512L)
         $expBlocks   = if ($oldBlocks -le $limitBlocks) { $oldBlocks } else { $oldBlocks - [int64]([Math]::Floor(($oldBlocks - $reqBlocks) / 512.0) * 512L) }
+        $availGib    = [Math]::Round(([int64]$probe.available_blocks * 4096.0) / 1073741824.0, 2)
+        $shrinkGib   = if ($oldBlocks -gt $reqBlocks) { [Math]::Round((($oldBlocks - $reqBlocks) * 4096.0) / 1073741824.0, 2) } else { 0 }
+        Write-Host ("空间预检 : 当前 /data 可用 {0} GiB | 本次拟缩容释放 {1} GiB（iOS 总分配: {2} GiB）" -f $availGib, $shrinkGib, $IosGib) -ForegroundColor Cyan
+        if ($oldBlocks -gt $limitBlocks -and ($oldBlocks - $reqBlocks) -ge [int64]$probe.available_blocks) {
+            throw ("当前 /data 仅剩约 {0} GiB 可用空间，不足以无损缩容释放 {1} GiB（iOS 目标总分配 {2} GiB）！请在向导界面调小「分配给 iOS 的总容量」（建议 32–40 GiB）或先在安卓清理无用文件后重试。原分区与 GPT 未作任何修改。" -f $availGib, $shrinkGib, $IosGib)
+        }
 
         Write-Host ""
         Write-Host "=================================================================" -ForegroundColor Yellow
@@ -283,20 +358,23 @@ switch ($Mode) {
         Write-Host "  1. 正常流程会保留安卓全部应用、照片与数据，无需格式化 userdata。" -ForegroundColor Green
         Write-Host "  2. 但中途断电、松线或内核不兼容仍可能损坏数据，请确保已备份！" -ForegroundColor Red
         Write-Host "  3. 缩容完成后会立刻写 GPT（切勿在中间重启），原厂备份: $BackupDir" -ForegroundColor Yellow
-        Write-Host "  4. 请先切换为【英文输入法】，再逐字输入下方确认短语。" -ForegroundColor Yellow
-        Write-Host "=================================================================" -ForegroundColor Yellow
-        $phrase = Read-Host "请输入确认短语 'I UNDERSTAND DATA LOSS RISK'（其他任意输入取消）"
-        if ($phrase -cne "I UNDERSTAND DATA LOSS RISK") {
-            Write-Host "已安全取消，手机未被修改。" -ForegroundColor Green
-            exit 0
+        if (-not $Force) {
+            Write-Host "  4. 请先切换为【英文输入法】，再输入 yes 确认继续（不区分大小写）。" -ForegroundColor Yellow
+            Write-Host "=================================================================" -ForegroundColor Yellow
+            $phrase = Read-Host "请输入 yes 确认继续（不区分大小写，其他任意输入取消）"
+            if (-not $phrase -or $phrase.Trim().ToLower() -ne "yes") {
+                Write-Host "已安全取消，手机未被修改。" -ForegroundColor Green
+                exit 0
+            }
         }
 
         Write-Host "=== 步骤 1/3：调用内核 F2FS_IOC_RESIZE_FS 在线无损缩容（保留数据） ===" -ForegroundColor Cyan
         Invoke-RootShell "/tmp/f2fs-shrink shrink $rawUd $partBytes $oldBlocks $limitBlocks" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "F2FS 缩容失败！原 GPT 未改动，请检查 TWRP dmesg，勿盲目重试。" }
 
-        Write-Host "=== 步骤 2/3：干净卸载 /data 并离线校验双份超级块 ===" -ForegroundColor Cyan
-        Invoke-RootShell "sync && umount /data" | Out-Host
+        Write-Host "=== 步骤 2/3：干净卸载 $($probe.mapped) 所有挂载点（含子挂载）并离线校验双份超级块 ===" -ForegroundColor Cyan
+        $umountSh = "sync && (mount --make-rprivate /data 2>/dev/null || true) && for m in `$(grep '^$($probe.mapped) ' /proc/mounts | cut -d' ' -f2 | sort -r); do (mount --make-private `$m 2>/dev/null || true); echo umount `$m; umount `$m || exit 1; done"
+        Invoke-RootShell $umountSh | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "卸载 /data 失败（严禁强制卸载）！请关闭 MTP 与占用进程后检查；原 GPT 未改动。" }
         Invoke-RootShell "/tmp/f2fs-shrink offline $rawUd $partBytes $expBlocks $limitBlocks $($probe.mapped)" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "离线校验未通过！已拒绝写入新 GPT，请勿重启并排查 dmesg。" }

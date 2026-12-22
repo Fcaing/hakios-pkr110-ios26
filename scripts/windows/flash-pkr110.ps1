@@ -8,6 +8,7 @@
     [string]$Serial = "",
     [switch]$FromAdb,
     [switch]$BootOnly,
+    [switch]$ForceReflash,
     [switch]$Force,
     [switch]$DryRun,
     [switch]$AutoDownloadPlatformTools,
@@ -79,6 +80,225 @@ if (-not $Fastboot) {
 
 $SelArgs = @()
 if (-not [string]::IsNullOrWhiteSpace($Serial)) { $SelArgs = @("-s", $Serial) }
+
+function Invoke-Native([string]$Exe, [string[]]$ArgList, [switch]$Stream) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($Stream) {
+            $lines = @()
+            & $Exe @ArgList 2>&1 | ForEach-Object {
+                $s = "$_"
+                $lines += $s
+                [Console]::Out.WriteLine($s)
+                [Console]::Out.Flush()
+            }
+            return @{ ExitCode = [int]$LASTEXITCODE; Output = ($lines -join "`n") }
+        }
+        $raw = & $Exe @ArgList 2>&1
+        $lines = @($raw | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\*\s*daemon\s' })
+        return @{ ExitCode = [int]$LASTEXITCODE; Output = ($lines -join "`n") }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+}
+
+function Get-AndroidImgHeader([string]$Path) {
+    if (-not (Test-Path $Path)) { return $null }
+    try {
+        $fs = [System.IO.File]::OpenRead($Path)
+        try {
+            $buf = New-Object byte[] 48
+            $read = $fs.Read($buf, 0, 48)
+            if ($read -lt 44) { return $null }
+        } finally {
+            $fs.Close()
+        }
+        $magic = [System.Text.Encoding]::ASCII.GetString($buf, 0, 8)
+        if ($magic -ne "ANDROID!") { return $null }
+        $ksz = [BitConverter]::ToUInt32($buf, 8)
+        $hv  = [BitConverter]::ToUInt32($buf, 40)
+        $rsz = if ($hv -ge 3) { [BitConverter]::ToUInt32($buf, 12) } else { [BitConverter]::ToUInt32($buf, 16) }
+        return @{ Magic = $magic; HeaderVersion = $hv; KernelSize = $ksz; RamdiskSize = $rsz }
+    } catch {
+        return $null
+    }
+}
+
+function Wait-FastbootDevice([int]$TimeoutSec = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $r = Invoke-Native $Fastboot @("devices")
+        $text = $r.Output.Trim()
+        if ($text -match 'xnuloader') {
+            Write-Host "=== 检测到手机处于 xnuloader fastboot，正在重启回 ABL fastboot... ==="
+            [void](Invoke-Native $Fastboot @("-s", "xnuloader", "reboot-bootloader") -Stream)
+            Start-Sleep -Seconds 3
+            continue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            return $text
+        }
+        Start-Sleep -Seconds 1
+    }
+    return ""
+}
+
+function Backup-StockRecovery([string]$Slot) {
+    if (-not $Adb) { return }
+    $bkDir = Join-Path $RepoRoot "backups"
+    New-Item -ItemType Directory -Force -Path $bkDir | Out-Null
+    $dst = Join-Path $bkDir "recovery_$Slot.stock.img"
+    if (Test-Path $dst) {
+        Write-Host "[备份] 已存在原厂 recovery 备份: $dst（跳过重复备份）" -ForegroundColor Cyan
+        return
+    }
+    $st = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    if ($st -notin @("device", "recovery")) { return }
+    $directUid = (Invoke-Native $Adb ($SelArgs + @("shell", "id -u"))).Output.Trim()
+    $prefix = if ($directUid -eq "0") { "" } else {
+        $suUid = (Invoke-Native $Adb ($SelArgs + @("shell", "su -c 'id -u'"))).Output.Trim()
+        if ($suUid -ne "0") {
+            Write-Host "[提示] 当前 ADB 无 Root 权限，跳过原厂 recovery_$Slot 自动备份（可在刷入后用官方全量包恢复）。" -ForegroundColor Yellow
+            return
+        }
+        "su -c "
+    }
+    Write-Host "=== 正在只读备份原厂 recovery_$Slot -> $dst ===" -ForegroundColor Cyan
+    $tmp = if ($directUid -eq "0") { "/tmp/recovery_$Slot.stock.img" } else { "/data/local/tmp/recovery_$Slot.stock.img" }
+    $dumpCmd = if ($prefix) { "su -c 'dd if=/dev/block/by-name/recovery_$Slot of=$tmp bs=4194304 && chmod 644 $tmp'" } else { "dd if=/dev/block/by-name/recovery_$Slot of=$tmp bs=4194304 && chmod 644 $tmp" }
+    $r1 = Invoke-Native $Adb ($SelArgs + @("shell", $dumpCmd)) -Stream
+    if ($r1.ExitCode -eq 0) {
+        $r2 = Invoke-Native $Adb ($SelArgs + @("pull", $tmp, $dst)) -Stream
+        [void](Invoke-Native $Adb ($SelArgs + @("shell", "rm -f $tmp")))
+        if ($r2.ExitCode -eq 0) {
+            Write-Host "[完成] 已备份原厂 recovery_$Slot -> $dst" -ForegroundColor Green
+            return
+        }
+    }
+    Write-Host "[提示] 自动备份 recovery_$Slot 未成功（不影响继续操作）。" -ForegroundColor Yellow
+}
+
+function Wait-TwrpAdb([int]$TimeoutSec = 60) {
+    if (-not $Adb) { return "" }
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $st = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+        if ($st -eq "recovery") {
+            $ver = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop ro.twrp.version"))).Output.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($ver)) {
+                return $ver
+            }
+        }
+        Start-Sleep -Milliseconds 1500
+    }
+    return ""
+}
+
+function Prepare-TwrpForShrink {
+    if (-not $Adb) {
+        Write-Host "[TWRP_WAIT_TIMEOUT] 未找到 adb.exe，无法自动检测并配置 TWRP。" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host "[PROGRESS] 55 | 正在等待手机进入 TWRP Recovery 并连接 ADB..."
+    Write-Host "=== 正在等待 TWRP Recovery ADB 上线（最长 60 秒）===" -ForegroundColor Cyan
+    $twrpVer = Wait-TwrpAdb 60
+    if ([string]::IsNullOrWhiteSpace($twrpVer)) {
+        Write-Host "[TWRP_WAIT_TIMEOUT] 等待 TWRP ADB 上线超时（60 秒），请检查数据线或手机屏幕是否已进入 TWRP。" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host "[OK] 已连接 TWRP Recovery: $twrpVer" -ForegroundColor Green
+    Start-Sleep -Seconds 3
+
+    # 1. 自动关闭 MTP（避免占用 /data/media 导致第 8 步卸载失败）
+    Write-Host "[PROGRESS] 70 | 正在检测并自动关闭 TWRP MTP..."
+    $usbCfg = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop sys.usb.config"))).Output.Trim()
+    $usbState = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop sys.usb.state"))).Output.Trim()
+    Write-Host "  当前 USB 状态: config='$usbCfg', state='$usbState'"
+    if ($usbCfg -match 'mtp' -or $usbState -match 'mtp') {
+        Write-Host "  检测到 MTP 已开启，正在通过 ConfigFS 安全切换为纯 ADB 模式（不停止 adbd）..." -ForegroundColor Cyan
+        $mtpSh = @'
+#!/system/bin/sh
+trap '' HUP PIPE
+ctrl=$(getprop sys.usb.controller)
+[ -n "$ctrl" ] || ctrl=$(cat /config/usb_gadget/g1/UDC 2>/dev/null)
+if [ -n "$ctrl" ] && [ "$ctrl" != "none" ] && [ -e /config/usb_gadget/g1/functions/ffs.adb ]; then
+    twrp set tw_mtp_enabled 0 >/dev/null 2>&1 || true
+    echo "" > /config/usb_gadget/g1/UDC
+    rm -f /config/usb_gadget/g1/configs/b.1/f1 /config/usb_gadget/g1/configs/b.1/f2 /config/usb_gadget/g1/configs/b.1/f3
+    echo 0x18D1 > /config/usb_gadget/g1/idVendor
+    echo 0x4EE7 > /config/usb_gadget/g1/idProduct
+    echo "adb" > /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration
+    ln -s /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    echo "$ctrl" > /config/usb_gadget/g1/UDC
+    setprop sys.usb.config adb
+    setprop sys.usb.state adb
+fi
+rm -f /tmp/pkr110_disable_mtp.sh
+'@
+        ($mtpSh -replace "`r`n", "`n") + "`n" | & $Adb @SelArgs shell "tr -d '\r' > /tmp/pkr110_disable_mtp.sh && chmod 700 /tmp/pkr110_disable_mtp.sh" 2>&1 | Out-Null
+        [void](Invoke-Native $Adb ($SelArgs + @("shell", "sh /tmp/pkr110_disable_mtp.sh </dev/null >/dev/null 2>&1 &")))
+        Start-Sleep -Seconds 2
+        $twrpVer2 = Wait-TwrpAdb 25
+        if ([string]::IsNullOrWhiteSpace($twrpVer2)) {
+            Write-Host "[TWRP_WAIT_TIMEOUT] 关闭 MTP 切换 USB 模式后 ADB 超过 25 秒未恢复，请重插数据线或在 TWRP 挂载菜单手动关闭 MTP。" -ForegroundColor Yellow
+            return $false
+        }
+        $usbCfg = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop sys.usb.config"))).Output.Trim()
+        $usbState = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop sys.usb.state"))).Output.Trim()
+        Write-Host "  切换后 USB 状态: config='$usbCfg', state='$usbState'"
+        if ($usbCfg -match 'mtp' -or $usbState -match 'mtp') {
+            Write-Host "[TWRP_MTP_STILL_ON] 自动关闭 MTP 后状态仍含 mtp（config='$usbCfg', state='$usbState'），请在 TWRP「挂载」菜单手动点击「禁用 MTP」。" -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host "[OK] 已自动关闭 MTP，纯 ADB 连接稳定！" -ForegroundColor Green
+    } else {
+        Write-Host "[OK] MTP 当前已处于关闭状态。" -ForegroundColor Green
+    }
+
+    # 2. 自动检查 /data 解密与读写挂载状态（轮询等待 TWRP 开机自动 fsck/挂载，最长 180 秒）
+    Write-Host "[PROGRESS] 85 | 正在检查 /data 解密与读写挂载状态..."
+    $mntLine = ""
+    for ($i = 0; $i -lt 60; $i++) {
+        $mntLine = (Invoke-Native $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))).Output.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($mntLine)) { break }
+        if ($i -eq 5) {
+            Write-Host "  TWRP 正在后台执行 fsck.f2fs / 解密挂载 /data，请耐心等待（最多 180 秒）..." -ForegroundColor Cyan
+        }
+        Start-Sleep -Seconds 3
+    }
+    if ([string]::IsNullOrWhiteSpace($mntLine)) {
+        Write-Host "  /data 尚未自动挂载，请检查手机 TWRP 屏幕（如弹出锁屏密码界面请先输入解锁）..." -ForegroundColor Yellow
+        $mntLine = (Invoke-Native $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))).Output.Trim()
+    }
+    $decOk = (Invoke-Native $Adb ($SelArgs + @("shell", "test -d /data/app -o -d /data/adb -o -d /data/system -o -d /data/media && echo DEC_OK || echo DEC_NO"))).Output.Trim()
+    if ([string]::IsNullOrWhiteSpace($mntLine) -or $mntLine -notmatch '\bf2fs\b' -or $mntLine -notmatch '\brw\b' -or $decOk -notmatch 'DEC_OK') {
+        Write-Host "[TWRP_NEED_DECRYPT] 检测到 /data 尚未解密或未以 F2FS 读写挂载（mount='$mntLine', decrypted='$decOk'）。" -ForegroundColor Yellow
+        Write-Host "  请在手机 TWRP 屏幕输入锁屏密码完成解密；解密后无需再手动操作 MTP，直接执行第 8 步即可。" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host "[OK] /data 已自动解密并以 F2FS 读写模式挂载！" -ForegroundColor Green
+
+    # 3. 自动清除 checkpoint=disable（确保第 8 步 F2FS_IOC_RESIZE_FS 顺利缩容）
+    if ($mntLine -match 'checkpoint=disable') {
+        Write-Host "[PROGRESS] 93 | 检测到 /data 带有 checkpoint=disable，正在自动切换为 checkpoint=enable..."
+        Write-Host "  正在执行: mount -o remount,rw,checkpoint=enable /data" -ForegroundColor Cyan
+        $rmRes = Invoke-Native $Adb ($SelArgs + @("shell", "mount -o remount,rw,checkpoint=enable /data")) -Stream
+        $mntLine2 = (Invoke-Native $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))).Output.Trim()
+        if ($rmRes.ExitCode -ne 0 -or $mntLine2 -match 'checkpoint=disable' -or $mntLine2 -notmatch '\brw\b') {
+            Write-Host "[警告] 自动清除 checkpoint=disable 未生效（mount='$mntLine2'）。请勿强行缩容，需先排查 dmesg。" -ForegroundColor Red
+            return $false
+        }
+        Write-Host "[OK] 已自动启用 checkpoint=enable，满足无损缩容要求！" -ForegroundColor Green
+    } else {
+        Write-Host "[OK] /data 未开启 checkpoint=disable，满足无损缩容要求！" -ForegroundColor Green
+    }
+
+    Write-Host "[PROGRESS] 100 | TWRP 已全自动就绪（/data 已解密并启用 checkpoint，MTP 已关闭）"
+    Write-Host "[TWRP_READY]" -ForegroundColor Green
+    Write-Host "[完成] TWRP 已全自动就绪：/data 已解密并读写挂载、checkpoint=enable 已生效、MTP 已自动关闭，可直接执行第 8 步无损缩容！" -ForegroundColor Green
+    return $true
+}
 
 function Resolve-AndroidSlot {
     if (-not [string]::IsNullOrWhiteSpace($AndroidSlot)) {
@@ -153,12 +373,21 @@ if ($Mode -eq "flash-twrp") {
         throw "未找到 TWRP 镜像！请传入 -TwrpImage <路径> 或将 *twrp*.img 放入 inputs\。"
     }
     Write-Host "TWRP 镜像    : $TwrpImage（BootOnly=$BootOnly）"
+    if (Test-Path $TwrpImage) {
+        $thdr = Get-AndroidImgHeader $TwrpImage
+        if ($thdr) {
+            Write-Host ("TWRP 镜像头  : magic={0}, hdrver={1}, kernel_size={2}, ramdisk_size={3}" -f $thdr.Magic, $thdr.HeaderVersion, $thdr.KernelSize, $thdr.RamdiskSize)
+            if ($BootOnly -and $thdr.HeaderVersion -ge 3 -and $thdr.KernelSize -eq 0) {
+                throw "【已拦截】该 TWRP 镜像为 GKI 2.0 recovery 分区 ramdisk 镜像（hdrver=$($thdr.HeaderVersion), kernel_size=0，不含内核），在一加 Ace 5 Pro (SM8750) 上无法使用 'fastboot boot' 临时启动（否则会触发回退到另一槽位）！请取消勾选「仅临时启动 TWRP」，改为刷入 recovery_$DetectedAndroidSlot（工具会自动先备份原厂 recovery_$DetectedAndroidSlot）。"
+            }
+        }
+    }
 }
 
 if ($DryRun) {
     Write-Host ""
     Write-Host "=== 干跑预览模式（不会向手机发送任何真实命令） ===" -ForegroundColor Yellow
-    if ($FromAdb) { Write-Host "  adb reboot bootloader" }
+    if ($FromAdb) { Write-Host "  # 若手机不在 Fastboot，则执行: adb reboot bootloader 并轮询等待最多 30 秒" }
     switch ($Mode) {
         "ramboot" {
             Write-Host "  $Fastboot $($SelArgs -join ' ') boot `"$Image`""
@@ -178,28 +407,47 @@ if ($DryRun) {
             if ($BootOnly) {
                 Write-Host "  $Fastboot $($SelArgs -join ' ') boot `"$TwrpImage`""
             } else {
+                Write-Host "  # 若有 Root ADB，先自动备份 /dev/block/by-name/recovery_$DetectedAndroidSlot -> backups\recovery_$DetectedAndroidSlot.stock.img"
+                Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $DetectedAndroidSlot"
                 Write-Host "  $Fastboot $($SelArgs -join ' ') flash recovery_$DetectedAndroidSlot `"$TwrpImage`""
                 Write-Host "  $Fastboot $($SelArgs -join ' ') reboot recovery"
+                Write-Host "  # 自动等待 TWRP ADB 上线 -> 自动关闭 MTP -> 自动校验 /data 解密与读写挂载 -> 自动启用 checkpoint=enable"
             }
         }
     }
     exit 0
 }
 
-if ($FromAdb -and $Adb) {
-    Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式 ==="
-    & $Adb @SelArgs reboot bootloader
-    Start-Sleep -Seconds 5
+if ($Mode -eq "flash-twrp" -and -not $ForceReflash -and $Adb) {
+    $preOut = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    $preState = ($preOut -split "`r?`n" | Where-Object { $_ -notmatch '^\*' } | Select-Object -Last 1)
+    if ($preState) { $preState = $preState.Trim() }
+    if ($preState -eq "recovery") {
+        $preTwrp = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop ro.twrp.version"))).Output.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($preTwrp)) {
+            Write-Host "[跳过刷写] 检测到手机已在 TWRP Recovery 中（$preTwrp），直接执行自动就绪检查（如需重刷请加 -ForceReflash）..." -ForegroundColor Cyan
+            [void](Prepare-TwrpForShrink)
+            exit 0
+        }
+    }
 }
 
-$devs = (& $Fastboot devices 2>&1 | Out-String)
-Write-Host "当前 fastboot 设备:`n$devs"
-if ($devs -match 'xnuloader') {
-    Write-Host "=== 检测到手机处于 xnuloader fastboot，正在重启回 ABL fastboot... ==="
-    & $Fastboot -s xnuloader reboot-bootloader
-    Start-Sleep -Seconds 4
-    $devs = (& $Fastboot devices 2>&1 | Out-String)
+$devs = Wait-FastbootDevice 2
+if ([string]::IsNullOrWhiteSpace($devs) -and $FromAdb -and $Adb) {
+    $adbState = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    if ($adbState -in @("device", "recovery")) {
+        if ($Mode -eq "flash-twrp" -and -not $BootOnly) {
+            Backup-StockRecovery $DetectedAndroidSlot
+        }
+        Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（轮询等待最多 30 秒）==="
+        [void](Invoke-Native $Adb ($SelArgs + @("reboot", "bootloader")) -Stream)
+        $devs = Wait-FastbootDevice 30
+    } else {
+        Write-Host "[提示] 当前 ADB 状态为 '$adbState'，尝试继续等待 Fastboot..." -ForegroundColor Yellow
+        $devs = Wait-FastbootDevice 15
+    }
 }
+Write-Host "当前 fastboot 设备:`n$devs"
 if ([string]::IsNullOrWhiteSpace($devs.Trim())) {
     throw "未检测到任何 Fastboot 设备！请按住 音量减 + 电源键 进入 Fastboot，或检查 Windows USB 驱动。"
 }
@@ -207,12 +455,22 @@ if ([string]::IsNullOrWhiteSpace($devs.Trim())) {
 switch ($Mode) {
     "ramboot" {
         Write-Host "=== 正在内存无损启动 iOS 26（boot_a 与 boot_b 均保持不变） ===" -ForegroundColor Green
-        & $Fastboot @SelArgs boot $Image
-        if ($LASTEXITCODE -ne 0) { throw "fastboot boot 失败（退出码 $LASTEXITCODE）。" }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("boot", $Image)) -Stream
+        if ($r.ExitCode -ne 0) { throw "fastboot boot 失败（退出码 $($r.ExitCode)）。" }
         Write-Host "=== 正在等待 28 秒让 XNU 完成 USB Dual-CDC 枚举... ==="
         Start-Sleep -Seconds 28
         $hot = Join-Path $RepoRoot "scripts\windows\hot.py"
-        if (Test-Path $hot) { & python $hot --port COM5 ping }
+        if (Test-Path $hot) {
+            $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+            if ($pyCmd) {
+                $pr = Invoke-Native $pyCmd.Source @($hot, "--port", "COM5", "ping") -Stream
+                if ($pr.ExitCode -ne 0) {
+                    Write-Host "[提示] COM5 hotd 暂未响应（不影响 RAM-boot 启动，可稍后等待手机进入系统或检查 USB 串口驱动）。" -ForegroundColor Yellow
+                }
+            } else {
+                Write-Host "[提示] 未检测到 Windows python，跳过 COM5 hotd 被动探测（RAM-boot 已成功发送）。" -ForegroundColor Yellow
+            }
+        }
         Write-Host "[完成] RAM-boot 启动指令已发送。" -ForegroundColor Green
     }
     { $_ -in @("flash-opposite", "flash-b") } {
@@ -220,43 +478,48 @@ switch ($Mode) {
             Write-Host ""
             Write-Host "【注意】原厂安卓位于 Slot $DetectedAndroidSlot（永久保护，绝不修改 boot_$DetectedAndroidSlot）。" -ForegroundColor Cyan
             Write-Host "        即将把 iOS 26 刷入对侧槽位 boot_$OppositeSlot 并切换活动槽位至 $OppositeSlot！" -ForegroundColor Yellow
-            $confirm = Read-Host "请切换英文输入法输入大写 YES 确认继续（其他任意输入取消）"
-            if ($confirm -ne "YES") { Write-Host "已安全取消。"; exit 0 }
+            $confirm = Read-Host "请切换英文输入法输入 yes 确认继续（不区分大小写，其他任意输入取消）"
+            if ($confirm.Trim().ToLower() -ne "yes") { Write-Host "已安全取消。"; exit 0 }
         }
-        & $Fastboot @SelArgs flash "boot_$OppositeSlot" $Image
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $Fastboot @SelArgs set_active $OppositeSlot
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $Fastboot @SelArgs reboot
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("flash", "boot_$OppositeSlot", $Image)) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $OppositeSlot)) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("reboot")) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
         Write-Host "[完成] 已刷入对侧槽位 boot_$OppositeSlot 并激活 Slot $OppositeSlot 重启。" -ForegroundColor Green
     }
     "switch-android" {
         Write-Host "=== 正在切回原厂安卓槽位 Slot $DetectedAndroidSlot ===" -ForegroundColor Green
-        & $Fastboot @SelArgs set_active $DetectedAndroidSlot
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        & $Fastboot @SelArgs reboot
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $DetectedAndroidSlot)) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("reboot")) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
         Write-Host "[完成] 已切回原厂安卓 Slot $DetectedAndroidSlot 并重启。" -ForegroundColor Green
     }
     "flash-twrp" {
         if ($BootOnly) {
             Write-Host "=== 正在临时内存启动 TWRP（不覆盖原厂 Recovery） ===" -ForegroundColor Green
-            & $Fastboot @SelArgs boot $TwrpImage
-            if ($LASTEXITCODE -ne 0) { throw "fastboot boot TWRP 失败（退出码 $LASTEXITCODE）。" }
-            Write-Host "[完成] 已发送 TWRP 临时启动指令。进入 TWRP 后请解密 /data 并关闭 MTP！" -ForegroundColor Cyan
+            $r = Invoke-Native $Fastboot ($SelArgs + @("boot", $TwrpImage)) -Stream
+            if ($r.ExitCode -ne 0) { throw "fastboot boot TWRP 失败（退出码 $($r.ExitCode)）。" }
+            Write-Host "[完成] 已发送 TWRP 临时启动指令，正在自动等待并配置 TWRP..." -ForegroundColor Cyan
+            [void](Prepare-TwrpForShrink)
         } else {
             if (-not $Force) {
                 Write-Host ""
                 Write-Host "【注意】即将把 TWRP 刷入 recovery_$DetectedAndroidSlot 并重启进入 TWRP。" -ForegroundColor Yellow
-                $confirm = Read-Host "请切换英文输入法输入大写 YES 确认继续（其他任意输入取消）"
-                if ($confirm -ne "YES") { Write-Host "已安全取消。"; exit 0 }
+                $confirm = Read-Host "请切换英文输入法输入 yes 确认继续（不区分大小写，其他任意输入取消）"
+                if ($confirm.Trim().ToLower() -ne "yes") { Write-Host "已安全取消。"; exit 0 }
             }
-            & $Fastboot @SelArgs flash "recovery_$DetectedAndroidSlot" $TwrpImage
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $Fastboot @SelArgs reboot recovery
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host "[完成] 已刷入 recovery_$DetectedAndroidSlot 并重启进入 TWRP！请在界面解密 /data 并关闭 MTP。" -ForegroundColor Green
+            Write-Host "=== 正在确认活动槽位为 Slot $DetectedAndroidSlot 并刷入 recovery_$DetectedAndroidSlot ===" -ForegroundColor Green
+            $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $DetectedAndroidSlot)) -Stream
+            if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+            $r = Invoke-Native $Fastboot ($SelArgs + @("flash", "recovery_$DetectedAndroidSlot", $TwrpImage)) -Stream
+            if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+            $r = Invoke-Native $Fastboot ($SelArgs + @("reboot", "recovery")) -Stream
+            if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+            Write-Host "[完成] 已刷入 recovery_$DetectedAndroidSlot 并重启进入 TWRP，正在自动等待并配置 TWRP..." -ForegroundColor Green
+            [void](Prepare-TwrpForShrink)
         }
     }
 }

@@ -62,42 +62,41 @@ static int add_default_route(const char *gw_str) {
         return -1;
     }
 
-    for (int pass = 0; pass < 2; pass++) {
-        struct {
-            struct xnu_rt_msghdr hdr;
-            struct sockaddr_in dst;
-            struct sockaddr_in gw;
-            struct sockaddr_in mask;
-        } msg;
+    struct {
+        struct xnu_rt_msghdr hdr;
+        struct sockaddr_in dst;
+        struct sockaddr_in gw;
+        struct sockaddr_in mask;
+    } msg;
 
-        memset(&msg, 0, sizeof(msg));
-        msg.hdr.rtm_msglen = sizeof(msg);
-        msg.hdr.rtm_version = XNU_RTM_VERSION;
-        msg.hdr.rtm_type = (pass == 0) ? XNU_RTM_DELETE : XNU_RTM_ADD;
-        msg.hdr.rtm_flags = XNU_RTF_UP | XNU_RTF_GATEWAY | XNU_RTF_STATIC;
-        msg.hdr.rtm_addrs = XNU_RTA_DST | XNU_RTA_GATEWAY | XNU_RTA_NETMASK;
-        msg.hdr.rtm_pid = getpid();
-        msg.hdr.rtm_seq = pass + 1;
+    memset(&msg, 0, sizeof(msg));
+    msg.hdr.rtm_msglen = sizeof(msg);
+    msg.hdr.rtm_version = XNU_RTM_VERSION;
+    msg.hdr.rtm_type = XNU_RTM_ADD;
+    msg.hdr.rtm_flags = XNU_RTF_UP | XNU_RTF_GATEWAY | XNU_RTF_STATIC;
+    msg.hdr.rtm_addrs = XNU_RTA_DST | XNU_RTA_GATEWAY | XNU_RTA_NETMASK;
+    msg.hdr.rtm_pid = getpid();
+    msg.hdr.rtm_seq = 1;
+    msg.dst.sin_len = sizeof(msg.dst);
+    msg.dst.sin_family = AF_INET;
+    msg.gw.sin_len = sizeof(msg.gw);
+    msg.gw.sin_family = AF_INET;
+    msg.gw.sin_addr = gw_addr;
+    msg.mask.sin_len = sizeof(msg.mask);
+    msg.mask.sin_family = AF_INET;
 
-        msg.dst.sin_len = sizeof(msg.dst);
-        msg.dst.sin_family = AF_INET;
-        msg.gw.sin_len = sizeof(msg.gw);
-        msg.gw.sin_family = AF_INET;
-        msg.gw.sin_addr = gw_addr;
-        msg.mask.sin_len = sizeof(msg.mask);
-        msg.mask.sin_family = AF_INET;
-
-        ssize_t w = write(s, &msg, sizeof(msg));
-        if (pass == 1) {
-            int err = (w < 0) ? errno : 0;
-            printf("route add default %s -> rc=%zd errno=%d (%s)\n",
-                gw_str, w, err, err ? strerror(err) : "ok");
-            close(s);
-            return (w < 0 && err != EEXIST) ? -1 : 0;
-        }
+    /* Try RTM_ADD first so an unreachable gateway never deletes an active Wi-Fi default route. */
+    ssize_t w = write(s, &msg, sizeof(msg));
+    int err = (w < 0) ? errno : 0;
+    if (w < 0 && err == EEXIST) {
+        printf("route add default %s -> EEXIST (existing default route preserved)\n", gw_str);
+        close(s);
+        return 0;
     }
+    printf("route add default %s -> rc=%zd errno=%d (%s)\n",
+        gw_str, w, err, err ? strerror(err) : "ok");
     close(s);
-    return 0;
+    return (w < 0) ? -1 : 0;
 }
 
 static size_t skip_dns_name(const uint8_t *buf, size_t len, size_t off) {

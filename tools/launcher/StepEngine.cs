@@ -30,8 +30,12 @@ namespace Pkr110Launcher
         public string IpswUrl = "";
         public string TwrpPath = "";
         public string TwrpUrl = "";
-        public bool TwrpBootOnly = true;
+        public bool TwrpBootOnly = false;
         public bool MakeApfs = true;
+        public bool ForceUnpackIpsw = false;
+        public bool ForceDownloadTwrp = false;
+        public bool ForcePullPhone = false;
+        public bool ForceFlashIosPartitions = false;
         public int IosGib = 64;
         public bool UseRamBoot = true;
 
@@ -44,6 +48,52 @@ namespace Pkr110Launcher
         {
             return Path.Combine(RepoRoot, @"backups\android-slot.txt");
         }
+    }
+
+    public class AdbRootCheckResult
+    {
+        public bool AdbFound = false;
+        public bool DeviceConnected = false;
+        public string DeviceState = "";
+        public bool HasRoot = false;
+        public string RootMode = "none";
+        public string Detail = "";
+    }
+
+    public class UnpackedIpswCacheInfo
+    {
+        public bool HasUnpackedTree = false;
+        public bool HasWinApfs = false;
+        public bool HasWslApfs = false;
+        public bool MatchesSelectedIpsw = false;
+        public string IosVersion = "";
+        public string CachedIpswId = "";
+        public string WslStageDir = "";
+        public string WinOutDir = "";
+        public long ApfsBytes = 0L;
+    }
+
+    public class PhonePullCacheInfo
+    {
+        public bool IsComplete = false;
+        public bool HasFdt = false;
+        public bool HasSource = false;
+        public bool HasBootImg = false;
+        public bool HasUefiImg = false;
+        public int TarCount = 0;
+        public string Device = "";
+        public string Slot = "";
+        public string PulledAt = "";
+    }
+
+    public class CleanOptions
+    {
+        public bool CleanOut = true;
+        public bool CleanInputs = true;
+        public bool CleanBackups = true;
+        public bool CleanTools = true;
+        public bool CleanWslWork = true;
+        public bool CleanWslApt = false;
     }
 
     public static class StepEngine
@@ -67,8 +117,8 @@ namespace Pkr110Launcher
             list.Add(new WizardStep {
                 Index = 2, Id = "backup", Title = "2. 识别安卓槽位并只读备份原厂 GPT",
                 RiskLabel = "极低风险（100% 只读）", RiskColorHex = "#16a34a",
-                WhatItDoes = "通过 ADB 自动识别手机机型、当前安卓版本、当前安卓所在槽位（a 或 b，写入 backups\\android-slot.txt），并 100% 只读备份 /dev/block/sda 主/备 GPT 与 persist、modemst1/2、fsg、fsc 校准分区及 SHA256SUMS.txt。",
-                Risks = "纯只读操作，不会向手机写入任何字节。请确保已开启 USB 调试并授予 Shell Root 权限，完成后建议将 backups\\ 额外拷贝到 U 盘双份保存。"
+                WhatItDoes = "先检测 ADB 连接与 ADB Root 权限（uid=0），通过后自动识别手机机型、当前安卓版本、当前安卓所在槽位（a 或 b，写入 backups\\android-slot.txt），并 100% 只读备份 /dev/block/sda 主/备 GPT 与 persist、modemst1/2、fsg、fsc 校准分区及 SHA256SUMS.txt。",
+                Risks = "纯只读操作，不会向手机写入任何字节。必须先开启 USB 调试并授予 Shell（UID 2000）Root 权限（若未授权工具会弹窗提示开启步骤）；完成后建议将 backups\\ 额外拷贝到 U 盘双份保存。"
             });
             list.Add(new WizardStep {
                 Index = 3, Id = "dl_ipsw", Title = "3. 下载 iOS 26.6.2 (23G90) IPSW",
@@ -79,26 +129,26 @@ namespace Pkr110Launcher
             list.Add(new WizardStep {
                 Index = 4, Id = "unpack", Title = "4. 解密并解包 IPSW（组装 APFS）",
                 RiskLabel = "无风险（离线处理）", RiskColorHex = "#0284c7",
-                WhatItDoes = "调用 scripts\\windows\\unpack-ipsw.ps1 解析 BuildManifest.plist、通过 ipsw/aea-key.py 解密 .aea 载荷、7z 解包系统卷并使用 mkapfs.py 组装 root-pkr110.apfs。",
+                WhatItDoes = "先检查本地是否已有完整解密解包过的 IPSW 缓存（含 rootfs/cryptex/BuildManifest/APFS），若有则直接沿用跳过重复解包；否则调用 scripts\\windows\\unpack-ipsw.ps1 多线程零拷贝解密解包并在需要时组装 root-pkr110.apfs。",
                 Risks = "仅在电脑硬盘操作，不碰手机。解密 .aea 时需要联网访问 Apple 公钥接口 wkms-public.apple.com，请预留至少 35 GB 临时空间。"
             });
             list.Add(new WizardStep {
-                Index = 5, Id = "dl_twrp", Title = "5. 下载匹配当前安卓版本的 TWRP",
-                RiskLabel = "低风险（仅下载）", RiskColorHex = "#0284c7",
-                WhatItDoes = "根据步骤 2 识别到的当前安卓大版本，从 GitHub Releases 检索适配 OnePlus Ace 5 Pro (pkr110 / sm87xx) 的 TWRP 镜像并下载到 inputs\\；也支持手动输入 URL 或选择本地 twrp.img。",
-                Risks = "请务必核对下载的 TWRP 版本是否适配你当前安装的 ColorOS/安卓版本；版本不匹配可能导致无法解密 /data。"
+                Index = 5, Id = "dl_twrp", Title = "5. 准备匹配当前安卓版本的 TWRP（已内置）",
+                RiskLabel = "低风险（离线解压）", RiskColorHex = "#0284c7",
+                WhatItDoes = "优先复用 inputs\\ 中已有 TWRP 镜像；否则直接从仓库内置 vendor\\twrp\\ 解压 TWRP-3.7.1-16-sm87xx-2026-03-22.img.gz（无需从他人 GitHub 下载），也支持手动填入自定义 URL 或选择本地 twrp.img。",
+                Risks = "请务必核对 TWRP 版本是否适配你当前安装的 ColorOS/安卓版本；版本不匹配可能导致无法解密 /data。"
             });
             list.Add(new WizardStep {
                 Index = 6, Id = "pull", Title = "6. 只读提取手机固件与设备树 (FDT)",
                 RiskLabel = "极低风险（100% 只读）", RiskColorHex = "#16a34a",
-                WhatItDoes = "调用 scripts\\windows\\pull-phone.ps1 通过 Root ADB 只读导出 /sys/firmware/fdt -> inputs\\pkr110.fdt、当前活动槽位 boot/uefi/xbl 与固件目录到 inputs\\phone-pull\\。",
+                WhatItDoes = "先检查本地是否已有完整提取过的 inputs\\pkr110.fdt 与 inputs\\phone-pull\\（SOURCE.txt、boot/uefi 镜像及固件包），如有则直接复用；否则调用 scripts\\windows\\pull-phone.ps1 通过 Root ADB 只读导出。",
                 Risks = "100% 只读，不修改任何分区。提取的文件归属一加/高通与你本人设备，严禁上传或公开分享。"
             });
             list.Add(new WizardStep {
                 Index = 7, Id = "twrp", Title = "7. 重启进 Fastboot 并刷入/启动 TWRP",
                 RiskLabel = "中风险（操作 Recovery）", RiskColorHex = "#d97706",
-                WhatItDoes = "重启手机进入 ABL Fastboot，按你的选择执行：① 仅临时 fastboot boot 启动 TWRP（默认推荐，不覆盖原厂 Recovery）；或 ② 刷入当前安卓槽位的 recovery_<安卓槽位> 并重启进入 TWRP。",
-                Risks = "若选择刷入 recovery 分区会替换原厂 Recovery。进入 TWRP 后请手动输入锁屏密码解密 /data 并在挂载菜单关闭 MTP，再继续下一步。"
+                WhatItDoes = "若手机已在 TWRP 则跳过重复刷写；否则自动备份原厂 recovery_<安卓槽位>，重启进入 Fastboot 刷入 TWRP 并重启进入。进入后自动等待 TWRP ADB 上线、自动关闭 MTP、自动校验 /data 解密读写挂载并启用 checkpoint=enable，无需手动操作。",
+                Risks = "一加 Ace 5 Pro (SM8750) 的 GKI 2.0 TWRP 镜像不含内核（kernel_size=0），不支持 fastboot boot 临时启动，必须刷入 recovery 分区（误用 fastboot boot 会导致槽位回退）。仅当 /data 确实未自动解密时，才会提示你在手机屏幕输入锁屏密码。"
             });
             list.Add(new WizardStep {
                 Index = 8, Id = "shrink", Title = "8. TWRP 在线无损缩容 userdata 并建分区",
@@ -107,18 +157,221 @@ namespace Pkr110Launcher
                 Risks = "正常 TWRP 流程保留安卓数据无需格式化；但写入 GPT 期间断电、松线或 TWRP 内核不兼容仍可能导致数据损坏甚至 UFS 变砖！请确保电量 ≥60% 且已双份保存原厂 GPT 备份。"
             });
             list.Add(new WizardStep {
-                Index = 9, Id = "build", Title = "9. 编译 BootShim、Userland、XNU 内核与镜像",
+                Index = 9, Id = "flash_ios", Title = "9. 写入 iOS 26 系统与数据分区 (darwin / darwin_var)",
+                RiskLabel = "高风险（写入 iOS 分区）", RiskColorHex = "#dc2626",
+                WhatItDoes = "自动检测 darwin 与 darwin_var 分区：若已包含有效 APFS 容器头（NXSB）则自动跳过以保护现有 iOS 数据；否则通过 4 MiB 管道流式写入 iOS 26 三容器镜像（os/systemos/appos.dmg）到 darwin，初始化空 APFS 数据卷到 darwin_var，并清零 darwin_nvram 前 1 MiB。",
+                Risks = "仅写入新建的 darwin / darwin_var / darwin_nvram 分区，绝不触碰安卓 userdata 与 boot_a。如勾选「强制重写」会清空现有 iOS 26 应用与设置，请保持数据线稳固连接且电量 ≥50%。"
+            });
+            list.Add(new WizardStep {
+                Index = 10, Id = "build", Title = "10. 编译 BootShim、UEFI、用户态、内核与打包镜像",
                 RiskLabel = "无风险（本地编译）", RiskColorHex = "#0284c7",
-                WhatItDoes = "调用 scripts\\windows\\build-pkr110.ps1 依次执行 uefi（256 B BootShim.bin）、userland（11 个核心 ARM64 工具及 libmetal_compat.dylib）和 all（xnuloader + ath12k.o + usbcdc + XNU 12377 内核 + 打包 96 MiB 镜像）。",
+                WhatItDoes = "调用 scripts\\windows\\build-pkr110.ps1 依次执行 uefi（BootShim.bin + Mu-Silicium uefi_fd.bin）、userland（30 个 arm64e 组件，含 redwood_anisetted 6969+8099、libannibale-camapp.dylib、AnnibaleAudio）、ramdisk（32 MiB 启动 ramdisk + flashboot.apfs）和 all（xnuloader + ath12k.o + usbcdc + XNU 12377 内核 + 96 MiB 镜像）。全部上游 GitHub 依赖均已内置于 vendor\\，无需从他人 GitHub 下载。",
                 Risks = "纯本地 WSL2 编译，不碰手机。首次冷构建可能耗时 15–30 分钟并占用较多磁盘空间。"
             });
             list.Add(new WizardStep {
-                Index = 10, Id = "boot", Title = "10. 启动测试（RAM-boot 或刷入安卓对侧槽位）",
+                Index = 11, Id = "boot", Title = "11. 启动测试（RAM-boot 或刷入安卓对侧槽位）",
                 RiskLabel = "低/中风险（可选模式）", RiskColorHex = "#d97706",
                 WhatItDoes = "默认首选 RAM-boot（fastboot boot，不动任何分区，长按电源键重启即回安卓）。也可选择刷入当前安卓系统的对侧槽位（例如安卓在 a 则刷 boot_b，安卓在 b 则刷 boot_a），绝不写死 B 分区、绝不修改原厂安卓槽位。",
                 Risks = "RAM-boot 无分区风险；若选择刷入对侧槽位，会覆盖 boot_<对侧槽位> 并切换默认启动槽位。如需彻底退出并恢复原厂 GPT，请关闭本程序后双击根目录独立脚本 restore-stock.cmd。"
             });
             return list;
+        }
+
+        public static string FindCachedTwrp(string repoRoot)
+        {
+            try
+            {
+                string inputsDir = Path.Combine(repoRoot, "inputs");
+                if (!Directory.Exists(inputsDir)) return null;
+                string[] files = Directory.GetFiles(inputsDir, "*.img");
+                string bestPath = null;
+                DateTime bestTime = DateTime.MinValue;
+                foreach (string f in files)
+                {
+                    string name = Path.GetFileName(f);
+                    if (name.IndexOf("twrp", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    FileInfo fi = new FileInfo(f);
+                    if (fi.Length < 1048576L) continue;
+                    byte[] hdr = new byte[8];
+                    using (FileStream fs = File.OpenRead(f))
+                    {
+                        if (fs.Read(hdr, 0, 8) < 8) continue;
+                    }
+                    if (Encoding.ASCII.GetString(hdr) != "ANDROID!") continue;
+                    if (fi.LastWriteTimeUtc >= bestTime)
+                    {
+                        bestTime = fi.LastWriteTimeUtc;
+                        bestPath = f;
+                    }
+                }
+                return bestPath;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static string FindBuiltInTwrpArchive(string repoRoot)
+        {
+            try
+            {
+                string dir = Path.Combine(repoRoot, @"vendor\twrp");
+                if (!Directory.Exists(dir)) return null;
+                string[] files = Directory.GetFiles(dir, "*.img.gz");
+                if (files.Length > 0) return files[0];
+                return null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static string EnsureBuiltInTwrp(string repoRoot, Action<string> onLog, Action<int, string> onProgress)
+        {
+            string gzPath = FindBuiltInTwrpArchive(repoRoot);
+            if (string.IsNullOrEmpty(gzPath) || !File.Exists(gzPath))
+                return null;
+
+            string inputsDir = Path.Combine(repoRoot, "inputs");
+            if (!Directory.Exists(inputsDir))
+                Directory.CreateDirectory(inputsDir);
+
+            string gzName = Path.GetFileName(gzPath);
+            string imgName = gzName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)
+                ? gzName.Substring(0, gzName.Length - 3)
+                : (gzName + ".img");
+            string outPath = Path.Combine(inputsDir, imgName);
+            string tmpPath = outPath + ".tmp";
+
+            if (onLog != null) onLog("[内置依赖] 正在从 vendor\\twrp\\ 解压 " + gzName + " -> " + outPath);
+            if (onProgress != null) onProgress(10, "正在解压内置 TWRP 镜像...");
+
+            long gzLen = new FileInfo(gzPath).Length;
+            using (FileStream fsIn = File.OpenRead(gzPath))
+            using (System.IO.Compression.GZipStream gz = new System.IO.Compression.GZipStream(fsIn, System.IO.Compression.CompressionMode.Decompress))
+            using (FileStream fsOut = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                byte[] buf = new byte[131072];
+                int n;
+                DateTime lastReport = DateTime.MinValue;
+                while ((n = gz.Read(buf, 0, buf.Length)) > 0)
+                {
+                    fsOut.Write(buf, 0, n);
+                    if (onProgress != null && gzLen > 0 && (DateTime.Now - lastReport).TotalMilliseconds >= 150)
+                    {
+                        int pct = (int)Math.Min(95L, fsIn.Position * 95L / gzLen);
+                        onProgress(pct, string.Format("正在解压内置 TWRP: {0}%", pct));
+                        lastReport = DateTime.Now;
+                    }
+                }
+            }
+
+            byte[] hdr = new byte[8];
+            using (FileStream fs = File.OpenRead(tmpPath))
+            {
+                if (fs.Read(hdr, 0, 8) < 8 || Encoding.ASCII.GetString(hdr) != "ANDROID!")
+                {
+                    try { File.Delete(tmpPath); } catch { }
+                    throw new InvalidDataException("解压后的内置 TWRP 镜像头无效（缺少 ANDROID! 魔数）");
+                }
+            }
+
+            if (File.Exists(outPath)) File.Delete(outPath);
+            File.Move(tmpPath, outPath);
+            if (onProgress != null) onProgress(100, "内置 TWRP 解压并校验完成");
+            if (onLog != null) onLog(string.Format("[完成] 已就绪内置 TWRP 镜像: {0} ({1} 字节, ANDROID! 校验通过)", outPath, new FileInfo(outPath).Length));
+            return outPath;
+        }
+
+        public static PhonePullCacheInfo CheckPhonePullCache(WizardContext ctx, Action<string> onLog)
+        {
+            PhonePullCacheInfo info = new PhonePullCacheInfo();
+            try
+            {
+                string inputsDir = Path.Combine(ctx.RepoRoot, "inputs");
+                string fdtPath = Path.Combine(inputsDir, "pkr110.fdt");
+                string pullDir = Path.Combine(inputsDir, "phone-pull");
+                string srcPath = Path.Combine(pullDir, "SOURCE.txt");
+                string partDir = Path.Combine(pullDir, "partitions");
+
+                if (File.Exists(fdtPath) && new FileInfo(fdtPath).Length >= 65536L)
+                    info.HasFdt = true;
+
+                if (File.Exists(srcPath))
+                {
+                    info.HasSource = true;
+                    foreach (string raw in File.ReadAllLines(srcPath, Encoding.UTF8))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("device=", StringComparison.Ordinal)) info.Device = line.Substring(7).Trim();
+                        else if (line.StartsWith("slot=", StringComparison.Ordinal)) info.Slot = line.Substring(5).Trim();
+                        else if (line.StartsWith("pulled=", StringComparison.Ordinal)) info.PulledAt = line.Substring(7).Trim();
+                    }
+                }
+
+                if (Directory.Exists(partDir))
+                {
+                    foreach (string f in Directory.GetFiles(partDir, "boot_*.img"))
+                    {
+                        if (new FileInfo(f).Length > 0) { info.HasBootImg = true; break; }
+                    }
+                    foreach (string f in Directory.GetFiles(partDir, "uefi_*.img"))
+                    {
+                        if (new FileInfo(f).Length > 0) { info.HasUefiImg = true; break; }
+                    }
+                }
+
+                if (Directory.Exists(pullDir))
+                {
+                    int cnt = 0;
+                    foreach (string f in Directory.GetFiles(pullDir, "*.tar"))
+                    {
+                        if (new FileInfo(f).Length > 0) cnt++;
+                    }
+                    info.TarCount = cnt;
+                }
+
+                info.IsComplete = info.HasFdt && info.HasSource && info.HasBootImg && info.HasUefiImg && info.TarCount >= 3;
+            }
+            catch { }
+
+            if (onLog != null)
+            {
+                onLog(string.Format("[缓存检测] 手机固件提取: 完整={0} | FDT={1} | SOURCE={2} | boot={3} | uefi={4} | 固件tar={5} | 设备={6} | 槽位={7}",
+                    info.IsComplete ? "是" : "否",
+                    info.HasFdt ? "有" : "无",
+                    info.HasSource ? "有" : "无",
+                    info.HasBootImg ? "有" : "无",
+                    info.HasUefiImg ? "有" : "无",
+                    info.TarCount,
+                    string.IsNullOrEmpty(info.Device) ? "未知" : info.Device,
+                    string.IsNullOrEmpty(info.Slot) ? "未知" : info.Slot));
+            }
+            return info;
+        }
+
+        public static bool IsKernelLessRecoveryImage(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            try
+            {
+                byte[] buf = new byte[48];
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    if (fs.Read(buf, 0, 48) < 44) return false;
+                }
+                string magic = Encoding.ASCII.GetString(buf, 0, 8);
+                if (magic != "ANDROID!") return false;
+                uint ksz = BitConverter.ToUInt32(buf, 8);
+                uint hv = BitConverter.ToUInt32(buf, 40);
+                return (hv >= 3 && ksz == 0);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static string FindTool(string repoRoot, string exeName)
@@ -267,6 +520,221 @@ namespace Pkr110Launcher
             }
         }
 
+        public static string GetAdbRootGuideText()
+        {
+            return "本步骤需要 ADB Root 权限（Shell / UID 2000），否则无法只读导出 GPT 与校准分区。\n\n"
+                + "【前置条件】\n"
+                + "1. 手机已开启「设置 → 关于本机 → 连续点击版本号 → 开发者选项 → USB 调试」，并在弹窗中勾选「一律允许」。\n"
+                + "2. 手机已解锁 Bootloader 并完成 Root（KernelSU / SukiSU / Magisk / APatch 之一）。\n\n"
+                + "【开启 ADB Root 权限步骤】\n"
+                + "• KernelSU / SukiSU：\n"
+                + "  打开管理器 → 底部「超级用户」→ 右上角勾选「显示系统应用」→ 搜索并找到 Shell（UID 2000 / com.android.shell）→ 打开「超级用户权限」开关。\n"
+                + "• Magisk：\n"
+                + "  打开 Magisk → 底部「超级用户」→ 找到 Shell（UID 2000）并打开开关（首次触发 su 时请在手机屏幕上点「允许」）。\n"
+                + "• APatch：\n"
+                + "  打开 APatch →「超级用户」→ 显示系统应用 → 找到 Shell（UID 2000）并授予超级用户权限。\n"
+                + "• TWRP 备选方案：\n"
+                + "  若当前安卓未 Root，也可先进入已解密的 TWRP Recovery（自带直接 Root ADB，uid=0）后再点击执行步骤 2 备份。\n\n"
+                + "开启完成后，请重新点击右下角「我已知晓风险，同意执行此步」重试。";
+        }
+
+        public static AdbRootCheckResult CheckAdbRoot(WizardContext ctx, Action<string> onLog)
+        {
+            AdbRootCheckResult res = new AdbRootCheckResult();
+            string adb = FindTool(ctx.RepoRoot, "adb.exe");
+            if (adb == null)
+            {
+                res.AdbFound = false;
+                res.Detail = "未找到 adb.exe";
+                if (onLog != null) onLog("[缺失] 未找到 adb.exe，请先执行步骤 1 安装 platform-tools。");
+                return res;
+            }
+            res.AdbFound = true;
+            if (onLog != null) onLog("[ADB检测] 使用 ADB: " + adb);
+
+            string state = CaptureCommand(adb, "get-state");
+            res.DeviceState = state;
+            if (state != "device" && state != "recovery")
+            {
+                string devs = CaptureCommand(adb, "devices");
+                if (devs.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    res.DeviceState = "unauthorized";
+                    res.Detail = "设备未授权 USB 调试（请在手机弹窗中点击允许）";
+                }
+                else
+                {
+                    res.Detail = string.IsNullOrEmpty(state) ? "未检测到在线 ADB 设备" : ("设备状态异常: " + state);
+                }
+                if (onLog != null) onLog("[ADB检测失败] " + res.Detail);
+                return res;
+            }
+            res.DeviceConnected = true;
+            if (onLog != null) onLog("[ADB检测] 设备已连接，状态: " + state);
+
+            string directUid = CaptureCommand(adb, "shell id -u").Trim();
+            if (directUid == "0")
+            {
+                res.HasRoot = true;
+                res.RootMode = "direct";
+                res.Detail = "直接 Root ADB（uid=0）";
+                if (onLog != null) onLog("[ADB Root] 检测通过：" + res.Detail);
+                return res;
+            }
+
+            string suUid = CaptureCommand(adb, "shell \"su -c 'id -u'\"").Trim();
+            if (suUid == "0")
+            {
+                res.HasRoot = true;
+                res.RootMode = "su";
+                res.Detail = "通过 su 获得 Root（uid=0）";
+                if (onLog != null) onLog("[ADB Root] 检测通过：" + res.Detail);
+                return res;
+            }
+
+            res.HasRoot = false;
+            res.RootMode = "none";
+            res.Detail = string.Format("未获得 Root 权限（直接 uid='{0}', su 返回='{1}'）", directUid, suUid);
+            if (onLog != null) onLog("[ADB Root 失败] " + res.Detail);
+            return res;
+        }
+
+        private static string CaptureWslScript(string bashScript)
+        {
+            StringBuilder sb = new StringBuilder();
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "wsl.exe";
+                psi.Arguments = "-e bash -s";
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; } catch { }
+                using (Process proc = new Process())
+                {
+                    proc.StartInfo = psi;
+                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) {
+                        if (e.Data != null) sb.AppendLine(e.Data);
+                    };
+                    proc.Start();
+                    proc.BeginOutputReadLine();
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(bashScript.Replace("\r\n", "\n"));
+                    proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
+                    proc.StandardInput.Close();
+                    proc.WaitForExit();
+                }
+            }
+            catch { }
+            return sb.ToString().Trim();
+        }
+
+        public static UnpackedIpswCacheInfo CheckUnpackedIpswCache(WizardContext ctx, Action<string> onLog)
+        {
+            UnpackedIpswCacheInfo info = new UnpackedIpswCacheInfo();
+            info.WinOutDir = Path.Combine(ctx.RepoRoot, @"out\ipsw-unpacked");
+            info.WslStageDir = "$HOME/pkr110-oneclick/ipsw-unpacked";
+
+            string locFile = Path.Combine(info.WinOutDir, "UNPACK_LOCATION.txt");
+            if (File.Exists(locFile))
+            {
+                try
+                {
+                    foreach (string raw in File.ReadAllLines(locFile, Encoding.UTF8))
+                    {
+                        string line = raw.Trim();
+                        if (line.StartsWith("wsl_stage_dir=", StringComparison.Ordinal))
+                        {
+                            string v = line.Substring(14).Trim();
+                            if (!string.IsNullOrEmpty(v)) info.WslStageDir = v;
+                        }
+                        else if (line.StartsWith("ios_version=", StringComparison.Ordinal))
+                        {
+                            info.IosVersion = line.Substring(12).Trim();
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            string winApfs = Path.Combine(info.WinOutDir, "root-pkr110.apfs");
+            if (File.Exists(winApfs))
+            {
+                try
+                {
+                    long sz = new FileInfo(winApfs).Length;
+                    if (sz > 0)
+                    {
+                        info.HasWinApfs = true;
+                        info.ApfsBytes = sz;
+                    }
+                }
+                catch { }
+            }
+
+            string stageExpr = info.WslStageDir.StartsWith("$HOME", StringComparison.Ordinal)
+                ? ("\"" + info.WslStageDir + "\"")
+                : ("'" + info.WslStageDir.Replace("'", "'\\''") + "'");
+            string bashScript = "D=" + stageExpr + "\n"
+                + "echo \"STAGE_DIR=$D\"\n"
+                + "if [ -f \"$D/.done-rootfs\" ] && [ -f \"$D/.done-cryptex_os\" ] && [ -f \"$D/.done-cryptex_app\" ] && [ -f \"$D/BuildManifest.plist\" ] && [ -d \"$D/rootfs\" ] && [ -d \"$D/cryptex/os\" ] && [ -d \"$D/cryptex/app\" ]; then\n"
+                + "  echo TREE_OK=1\n"
+                + "else\n"
+                + "  echo TREE_OK=0\n"
+                + "fi\n"
+                + "if [ -s \"$D/root-pkr110.apfs\" ]; then\n"
+                + "  echo \"WSL_APFS_BYTES=$(stat -c %s \"$D/root-pkr110.apfs\")\"\n"
+                + "else\n"
+                + "  echo WSL_APFS_BYTES=0\n"
+                + "fi\n"
+                + "if [ -f \"$D/.ipsw-id\" ]; then\n"
+                + "  echo \"IPSW_ID=$(head -n 1 \"$D/.ipsw-id\")\"\n"
+                + "fi\n";
+            string wslOut = CaptureWslScript(bashScript);
+            foreach (string raw in wslOut.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string line = raw.Trim();
+                if (line.StartsWith("STAGE_DIR=", StringComparison.Ordinal)) info.WslStageDir = line.Substring(10);
+                else if (line == "TREE_OK=1") info.HasUnpackedTree = true;
+                else if (line.StartsWith("WSL_APFS_BYTES=", StringComparison.Ordinal))
+                {
+                    long b = 0;
+                    if (long.TryParse(line.Substring(15), out b) && b > 0)
+                    {
+                        info.HasWslApfs = true;
+                        if (info.ApfsBytes == 0) info.ApfsBytes = b;
+                    }
+                }
+                else if (line.StartsWith("IPSW_ID=", StringComparison.Ordinal)) info.CachedIpswId = line.Substring(8).Trim();
+            }
+
+            if (string.IsNullOrEmpty(ctx.IpswPath))
+            {
+                info.MatchesSelectedIpsw = info.HasUnpackedTree;
+            }
+            else if (File.Exists(ctx.IpswPath) && !string.IsNullOrEmpty(info.CachedIpswId))
+            {
+                string selId = Path.GetFileName(ctx.IpswPath) + "|" + new FileInfo(ctx.IpswPath).Length;
+                info.MatchesSelectedIpsw = string.Equals(selId, info.CachedIpswId, StringComparison.Ordinal);
+            }
+
+            if (onLog != null)
+            {
+                onLog(string.Format("[缓存检测] 目录={0} | 解包完整={1} | WSL APFS={2} | Windows APFS={3} | 版本={4} | 匹配所选IPSW={5}",
+                    info.WslStageDir,
+                    info.HasUnpackedTree ? "是" : "否",
+                    info.HasWslApfs ? "有" : "无",
+                    info.HasWinApfs ? "有" : "无",
+                    string.IsNullOrEmpty(info.IosVersion) ? "未知" : info.IosVersion,
+                    info.MatchesSelectedIpsw ? "是" : "否"));
+            }
+            return info;
+        }
+
         public static void DetectPhoneInfo(WizardContext ctx, Action<string> onLog)
         {
             string adb = FindTool(ctx.RepoRoot, "adb.exe");
@@ -289,12 +757,282 @@ namespace Pkr110Launcher
                 ctx.DeviceCode, ctx.AndroidVersion, ctx.AndroidSlot, ctx.OppositeSlot()));
         }
 
+        private static void ClearAttributesRecursive(string path)
+        {
+            if (File.Exists(path))
+            {
+                try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
+                return;
+            }
+            if (!Directory.Exists(path)) return;
+            try
+            {
+                string[] files = Directory.GetFiles(path);
+                foreach (string f in files)
+                {
+                    try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+                }
+                string[] dirs = Directory.GetDirectories(path);
+                foreach (string d in dirs)
+                {
+                    ClearAttributesRecursive(d);
+                }
+                File.SetAttributes(path, FileAttributes.Normal);
+            }
+            catch { }
+        }
+
+        private static bool ForceDeleteFile(string path, Action<string> onLog)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+                if (onLog != null) onLog("[已删除文件] " + path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (onLog != null) onLog("[删除失败] " + path + " (" + ex.Message + ")");
+                return false;
+            }
+        }
+
+        private static bool ForceDeleteDirectory(string path, Action<string> onLog)
+        {
+            if (!Directory.Exists(path)) return false;
+            try
+            {
+                ClearAttributesRecursive(path);
+                Directory.Delete(path, true);
+                if (onLog != null) onLog("[已删除目录] " + path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (onLog != null) onLog("[删除失败] " + path + " (" + ex.Message + ")");
+                return false;
+            }
+        }
+
+        public static bool CleanAllArtifacts(string repoRoot, CleanOptions opts, Action<string> onLog, Action<int, string> onProgress)
+        {
+            if (string.IsNullOrEmpty(repoRoot) || !Directory.Exists(repoRoot))
+            {
+                if (onLog != null) onLog("[错误] 无效的仓库根目录: " + repoRoot);
+                return false;
+            }
+            if (opts == null) opts = new CleanOptions();
+
+            bool allOk = true;
+            int cleaned = 0;
+
+            if (onProgress != null) onProgress(10, "正在停止占用工具文件的 ADB 服务...");
+            if (opts.CleanTools)
+            {
+                string localAdb = Path.Combine(repoRoot, @"tools\platform-tools\adb.exe");
+                if (File.Exists(localAdb))
+                {
+                    try
+                    {
+                        if (onLog != null) onLog("[清理] 正在停止 adb server 以释放文件锁...");
+                        RunProcess(localAdb, "kill-server", repoRoot, null, false);
+                    }
+                    catch { }
+                }
+            }
+
+            if (opts.CleanOut)
+            {
+                if (onProgress != null) onProgress(25, "正在删除 out\\ 产物目录...");
+                string outDir = Path.Combine(repoRoot, "out");
+                if (Directory.Exists(outDir))
+                {
+                    if (ForceDeleteDirectory(outDir, onLog)) cleaned++;
+                    else allOk = false;
+                }
+                else if (onLog != null) onLog("[跳过] out\\ 不存在");
+            }
+
+            if (opts.CleanInputs)
+            {
+                if (onProgress != null) onProgress(45, "正在清空 inputs\\（保留 README.md）...");
+                string inputsDir = Path.Combine(repoRoot, "inputs");
+                if (Directory.Exists(inputsDir))
+                {
+                    string[] files = Directory.GetFiles(inputsDir);
+                    foreach (string f in files)
+                    {
+                        string name = Path.GetFileName(f);
+                        if (string.Equals(name, "README.md", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (ForceDeleteFile(f, onLog)) cleaned++;
+                        else allOk = false;
+                    }
+                    string[] dirs = Directory.GetDirectories(inputsDir);
+                    foreach (string d in dirs)
+                    {
+                        if (ForceDeleteDirectory(d, onLog)) cleaned++;
+                        else allOk = false;
+                    }
+                }
+                else if (onLog != null) onLog("[跳过] inputs\\ 不存在");
+            }
+
+            if (opts.CleanBackups)
+            {
+                if (onProgress != null) onProgress(60, "正在删除 backups\\（GPT 与校准备份）...");
+                string backupsDir = Path.Combine(repoRoot, "backups");
+                if (Directory.Exists(backupsDir))
+                {
+                    if (ForceDeleteDirectory(backupsDir, onLog)) cleaned++;
+                    else allOk = false;
+                }
+                else if (onLog != null) onLog("[跳过] backups\\ 不存在");
+            }
+
+            if (opts.CleanTools)
+            {
+                if (onProgress != null) onProgress(75, "正在清理 tools\\platform-tools\\ 与本地配置...");
+                string ptDir = Path.Combine(repoRoot, @"tools\platform-tools");
+                if (Directory.Exists(ptDir))
+                {
+                    if (ForceDeleteDirectory(ptDir, onLog)) cleaned++;
+                    else allOk = false;
+                }
+                string ptZip = Path.Combine(repoRoot, @"tools\platform-tools-latest-windows.zip");
+                if (File.Exists(ptZip))
+                {
+                    if (ForceDeleteFile(ptZip, onLog)) cleaned++;
+                    else allOk = false;
+                }
+                string conf = Path.Combine(repoRoot, "pkr110-build.conf");
+                if (File.Exists(conf))
+                {
+                    if (ForceDeleteFile(conf, onLog)) cleaned++;
+                    else allOk = false;
+                }
+            }
+
+            if (opts.CleanWslWork)
+            {
+                if (onProgress != null) onProgress(88, "正在清理 WSL2 构建与解包缓存（$HOME/pkr110-oneclick）...");
+                try
+                {
+                    int rc = RunProcess("wsl.exe", "-- bash -lc \"rm -rf \\\"\\$HOME/pkr110-oneclick\\\" && echo WSL_WORK_CLEANED\"", repoRoot, onLog, false);
+                    if (rc == 0) cleaned++;
+                    else { allOk = false; if (onLog != null) onLog("[警告] WSL 缓存清理返回退出码 " + rc); }
+                }
+                catch (Exception ex)
+                {
+                    if (onLog != null) onLog("[跳过] 未能调用 WSL2: " + ex.Message);
+                }
+            }
+
+            if (opts.CleanWslApt)
+            {
+                if (onProgress != null) onProgress(95, "正在卸载 WSL2 中由本工具安装的 apt 编译依赖...");
+                try
+                {
+                    string cmd = "-- bash -lc \"sudo -n apt-get remove --purge -y liblzfse1 7zip unzip gcc-aarch64-linux-gnu clang-19 lld-19 llvm-19 2>&1 || apt-get remove --purge -y liblzfse1 7zip unzip gcc-aarch64-linux-gnu clang-19 lld-19 llvm-19 2>&1; apt-get autoremove -y 2>&1 || true\"";
+                    int rc = RunProcess("wsl.exe", cmd, repoRoot, onLog, false);
+                    if (rc == 0) cleaned++;
+                    else if (onLog != null) onLog("[提示] apt 依赖卸载完成（退出码 " + rc + "，部分包可能本就未安装或需要 sudo 密码）");
+                }
+                catch (Exception ex)
+                {
+                    if (onLog != null) onLog("[跳过] 未能卸载 WSL apt 依赖: " + ex.Message);
+                }
+            }
+
+            if (onProgress != null) onProgress(100, "清理结束（已清除 " + cleaned + " 项）");
+            if (onLog != null) onLog(string.Format("=== 一键清理完成：共处理 {0} 项，结果={1} ===", cleaned, allOk ? "全部成功" : "部分失败（请查看上方日志）"));
+            return allOk;
+        }
+
+        private static int RunCleanSelfTest()
+        {
+            string sandbox = Path.Combine(Path.GetTempPath(), "pkr110_clean_selftest_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(Path.Combine(sandbox, "out"));
+                Directory.CreateDirectory(Path.Combine(sandbox, @"inputs\phone-pull"));
+                Directory.CreateDirectory(Path.Combine(sandbox, @"backups\gpt-1"));
+                Directory.CreateDirectory(Path.Combine(sandbox, @"tools\platform-tools"));
+                Directory.CreateDirectory(Path.Combine(sandbox, @"tools\launcher"));
+
+                File.WriteAllText(Path.Combine(sandbox, @"out\boot.img"), "x");
+                File.WriteAllText(Path.Combine(sandbox, @"inputs\README.md"), "keep");
+                string roIpsw = Path.Combine(sandbox, @"inputs\test.ipsw");
+                File.WriteAllText(roIpsw, "ipsw");
+                File.SetAttributes(roIpsw, FileAttributes.ReadOnly);
+                File.WriteAllText(Path.Combine(sandbox, @"inputs\twrp.img"), "twrp");
+                File.WriteAllText(Path.Combine(sandbox, @"inputs\phone-pull\p.bin"), "fw");
+                File.WriteAllText(Path.Combine(sandbox, @"backups\gpt-1\gpt-primary.live"), "gpt");
+                File.WriteAllText(Path.Combine(sandbox, @"tools\platform-tools\adb.exe"), "adb");
+                File.WriteAllText(Path.Combine(sandbox, @"tools\launcher\keep.txt"), "keep");
+                File.WriteAllText(Path.Combine(sandbox, "pkr110-build.conf"), "cfg");
+
+                CleanOptions opts = new CleanOptions();
+                opts.CleanOut = true;
+                opts.CleanInputs = true;
+                opts.CleanBackups = true;
+                opts.CleanTools = true;
+                opts.CleanWslWork = false;
+                opts.CleanWslApt = false;
+
+                bool ok = CleanAllArtifacts(sandbox, opts, null, null);
+                if (!ok) { Console.WriteLine("CLEAN SELF-TEST FAIL: CleanAllArtifacts returned false"); return 3; }
+
+                string[] mustBeGone = new string[] {
+                    Path.Combine(sandbox, "out"),
+                    Path.Combine(sandbox, "backups"),
+                    Path.Combine(sandbox, @"tools\platform-tools"),
+                    Path.Combine(sandbox, @"inputs\test.ipsw"),
+                    Path.Combine(sandbox, @"inputs\twrp.img"),
+                    Path.Combine(sandbox, @"inputs\phone-pull"),
+                    Path.Combine(sandbox, "pkr110-build.conf")
+                };
+                foreach (string p in mustBeGone)
+                {
+                    if (File.Exists(p) || Directory.Exists(p))
+                    {
+                        Console.WriteLine("CLEAN SELF-TEST FAIL: still exists -> " + p);
+                        return 4;
+                    }
+                }
+                string[] mustKeep = new string[] {
+                    Path.Combine(sandbox, @"inputs\README.md"),
+                    Path.Combine(sandbox, @"tools\launcher\keep.txt")
+                };
+                foreach (string p in mustKeep)
+                {
+                    if (!File.Exists(p))
+                    {
+                        Console.WriteLine("CLEAN SELF-TEST FAIL: protected file missing -> " + p);
+                        return 5;
+                    }
+                }
+                Console.WriteLine("CLEAN SELF-TEST OK");
+                return 0;
+            }
+            finally
+            {
+                try { ForceDeleteDirectory(sandbox, null); } catch { }
+            }
+        }
+
         public static int RunSelfTest(string repoRoot)
         {
             List<WizardStep> steps = CreateSteps();
-            if (steps.Count != 10)
+            if (steps.Count != 11)
             {
-                Console.WriteLine("SELF-TEST FAIL: expected 10 steps, got " + steps.Count);
+                Console.WriteLine("SELF-TEST FAIL: expected 11 steps, got " + steps.Count);
+                return 1;
+            }
+            if (steps[8].Id != "flash_ios")
+            {
+                Console.WriteLine("SELF-TEST FAIL: step 9 expected flash_ios, got " + steps[8].Id);
                 return 1;
             }
             if (GetOppositeSlot("a") != "b" || GetOppositeSlot("b") != "a")
@@ -305,13 +1043,34 @@ namespace Pkr110Launcher
             WizardContext ctx = new WizardContext();
             ctx.RepoRoot = repoRoot;
             ctx.AndroidSlot = LoadSavedSlot(repoRoot);
-            Console.WriteLine("SELF-TEST OK: 10 steps loaded");
+            Console.WriteLine("SELF-TEST OK: 11 steps loaded");
             Console.WriteLine("  a -> " + GetOppositeSlot("a") + " | b -> " + GetOppositeSlot("b"));
             Console.WriteLine("  saved AndroidSlot = " + ctx.AndroidSlot + ", opposite = " + ctx.OppositeSlot());
             List<string> missing;
             CheckEnvironment(ctx, delegate(string m) { Console.WriteLine("  " + m); }, out missing);
             Console.WriteLine("  missing items count = " + missing.Count);
-            return 0;
+            string guide = GetAdbRootGuideText();
+            if (guide.IndexOf("KernelSU", StringComparison.Ordinal) < 0
+                || guide.IndexOf("Magisk", StringComparison.Ordinal) < 0
+                || guide.IndexOf("APatch", StringComparison.Ordinal) < 0
+                || guide.IndexOf("Shell", StringComparison.Ordinal) < 0)
+            {
+                Console.WriteLine("ADB ROOT GUIDE SELF-TEST FAIL: missing required manager keywords");
+                return 6;
+            }
+            Console.WriteLine("ADB ROOT GUIDE SELF-TEST OK");
+            AdbRootCheckResult rootCheck = CheckAdbRoot(ctx, delegate(string m) { Console.WriteLine("  " + m); });
+            Console.WriteLine(string.Format("  adb_found={0} connected={1} has_root={2} mode={3}",
+                rootCheck.AdbFound, rootCheck.DeviceConnected, rootCheck.HasRoot, rootCheck.RootMode));
+            UnpackedIpswCacheInfo cache = CheckUnpackedIpswCache(ctx, delegate(string m) { Console.WriteLine("  " + m); });
+            Console.WriteLine(string.Format("  ipsw_cache tree_ok={0} has_wsl_apfs={1} has_win_apfs={2} ver={3}",
+                cache.HasUnpackedTree, cache.HasWslApfs, cache.HasWinApfs, cache.IosVersion));
+            string cachedTwrp = FindCachedTwrp(repoRoot);
+            Console.WriteLine("  twrp_cache path=" + (string.IsNullOrEmpty(cachedTwrp) ? "<none>" : Path.GetFileName(cachedTwrp)));
+            PhonePullCacheInfo pullCache = CheckPhonePullCache(ctx, delegate(string m) { Console.WriteLine("  " + m); });
+            Console.WriteLine(string.Format("  phone_pull_cache complete={0} fdt={1} tars={2} dev={3} slot={4}",
+                pullCache.IsComplete, pullCache.HasFdt, pullCache.TarCount, pullCache.Device, pullCache.Slot));
+            return RunCleanSelfTest();
         }
     }
 }

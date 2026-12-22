@@ -6,8 +6,9 @@ import struct
 import sys
 from pathlib import Path
 
-sys.path.insert(0, '/root/k90-port/hackios-xnu-kernel/tools')
-src = open('/root/k90-port/hackios-xnu-kernel/tools/camsensor_v5.py').read()
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
+src = (_HERE / 'camsensor_v5.py').read_text(encoding='utf-8')
 ns = {}
 exec(src.replace(
     "label = b'Parameter Parser V5.2.1 (2408261003)\\0'\n        require(data[0x28:0x28 + len(label)] == label, 'unsupported V5 parser version')",
@@ -105,7 +106,7 @@ def parse_v56(data):
 
 
 if __name__ == '__main__':
-    base = Path('<USER_HOME>')
+    base = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('.')
     for fn in ('com.qti.sensormodule.hummerFront.bin', 'com.qti.sensormodule.hummerMain.bin'):
         rep = parse_v56((base / fn).read_bytes())
         print(f"=== {fn} ({rep['sensorName']}) sha256={rep['source_sha256'][:16]} ===")

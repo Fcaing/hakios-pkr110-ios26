@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnablePressuredExit</key>
+	<false/>
+	<key>ExitTimeOut</key>
+	<integer>3</integer>
+	<key>ImmediateRejectServices</key>
+	<array>
+		<string>com.apple.passd.assertions</string>
+		<string>com.apple.passd.in-app-payment</string>
+		<string>com.apple.passd.library</string>
+		<string>com.apple.passd.payment</string>
+	</array>
+	<key>JetsamProperties</key>
+	<dict>
+		<key>ActiveSoftMemoryLimit</key>
+		<integer>32</integer>
+		<key>InactiveHardMemoryLimit</key>
+		<integer>32</integer>
+		<key>JetsamPriority</key>
+		<integer>90</integer>
+	</dict>
+	<key>Label</key>
+	<string>com.annibale.xpc-sink</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.StatusKit.local</key>
+		<true/>
+		<key>com.apple.StatusKit.presence</key>
+		<true/>
+		<key>com.apple.StatusKit.publish</key>
+		<true/>
+		<key>com.apple.StatusKit.subscribe</key>
+		<true/>
+		<key>com.apple.aonsensed.ipc</key>
+		<true/>
+		<key>com.apple.aonsensed.xpc</key>
+		<true/>
+		<key>com.apple.passd.assertions</key>
+		<true/>
+		<key>com.apple.passd.in-app-payment</key>
+		<true/>
+		<key>com.apple.passd.library</key>
+		<true/>
+		<key>com.apple.passd.payment</key>
+		<true/>
+	</dict>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/annibale/bin/pandora_sink</string>
+		<string>/annibale/LaunchDaemons/com.annibale.xpc-sink.plist</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StandardErrorPath</key>
+	<string>/dev/null</string>
+	<key>StandardOutPath</key>
+	<string>/dev/null</string>
+	<key>UserName</key>
+	<string>root</string>
+</dict>
+</plist>

@@ -1,0 +1,12 @@
+22f0efa98364a76795783582affc18921e490fe3718e9829bb934a0bb0f99c2a  ani-deps/ani-deps-src.tar.xz
+14dc8d6ec533f551ec05ffd9a986ced0fd1290a201f62c91dad329dd51dfe3ed  bootimg-tools/avbtool.py
+55037fd1a6d6cd861add76c2083d5d4321373bf714acae3f6a40deb004c27d47  bootimg-tools/mkbootimg.py
+75e35754955154c5b53de649943ba93c0619ed428c405a1e0617784240a0283a  gpu2-v76/gpu2-v76-metal.tar.xz
+2f4650fa10b7e295ea15b1b1c9f6f36c4ff357ce09091aeca4c5d197b4e0e8fd  hackios-k90-v0.2.6/hackios-k90-v0.2.6-minimal.tar.xz
+50db92249787fda41812b1779c8267bff8d896489cfdf13dd7dea4c8f35c7163  twrp/TWRP-3.7.1-16-sm87xx-2026-03-22.img.gz
+2c65e0a024534fb478f240a87632d6e53da1cad8c7c1bdaa9ab7f2256d6cb2ee  uefi/mu-silicium-pkr110.tar.xz
+264421a4a704fddf1534dd33ed4d5aad0accad57e904ebd5102143ca6fc7ca30  xnu-deps/arm64e-tools-linux-x86_64.tar.xz
+3e0319f624cc4f3e8bca2609d4cc1919a7e88cc0025a0dc9076733f38c09d053  xnu-deps/iPhoneOS16.5.sdk.tar.xz
+91ce545fa0fa8f9835b1a45584bcf0045681d3c2a8eda36ec71edf37865df2e1  xnu-deps/macos-kernel-headers.tar.xz
+4f44bba3bc7396c9541f165083ffb49bd0535e00b73e67d9687aca4b3a55f4b6  xnu-deps/xnu-12377-src-deps.tar.xz
+007148d44eab538296eaa5e18f8cd7d85d5c585969159143aecf06aa798205da  xnu-deps/xnu-12377.121.6-base.tar.xz

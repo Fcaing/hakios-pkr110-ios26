@@ -4,6 +4,7 @@
     [switch]$DryRun,
     [switch]$AutoDownloadPlatformTools,
     [switch]$SkipFirmware,
+    [switch]$Force,
     [switch]$Help
 )
 
@@ -16,7 +17,8 @@ if ($Help) {
     Write-Host "一加 Ace 5 Pro (pkr110) 只读 Root-ADB 固件 / 设备树（FDT）拉取工具"
     Write-Host ""
     Write-Host "常用用法："
-    Write-Host "  .\pull-phone.cmd                          # 只读拉取到 inputs\phone-pull\ 与 inputs\pkr110.fdt"
+    Write-Host "  .\pull-phone.cmd                          # 若本地已有完整缓存则直接复用，否则只读拉取"
+    Write-Host "  .\pull-phone.cmd -Force                   # 忽略本地缓存，强制重新从手机提取"
     Write-Host "  .\pull-phone.cmd -DryRun                  # 仅预览只读命令，不连接手机"
     Write-Host "  .\pull-phone.cmd -AutoDownloadPlatformTools"
     Write-Host ""
@@ -91,9 +93,30 @@ if ($DryRun) {
         Write-Host "  #   /vendor/firmware_mnt/image、/vendor/firmware、/odm/firmware、"
         Write-Host "  #   /vendor/bt_firmware/image、/vendor/modem_firmware/image、"
         Write-Host "  #   /odm/etc/sensors/config、/mnt/vendor/persist/wlan、/odm/etc/acdbdata"
+        Write-Host "  #   相机传感器标定: /odm/lib64/camera/com.qti.sensormodule.hummerFront.bin (或 /vendor/lib64/camera/)"
     }
+    Write-Host "  # 若未加 -Force 且本地已有完整的 pkr110.fdt / SOURCE.txt / boot_*.img / uefi_*.img / firmware tar，将直接复用缓存"
     Write-Host "  # 后续可选: 使用 scripts\windows\extract-uefi-drivers.py 从 uefi_*.img 提取 DXE 驱动"
     exit 0
+}
+
+if (-not $Force) {
+    $fdtPath = Join-Path $InputsDir "pkr110.fdt"
+    $srcFile = Join-Path $OutDir "SOURCE.txt"
+    $partDir = Join-Path $OutDir "partitions"
+    $hasFdt  = (Test-Path $fdtPath) -and ((Get-Item $fdtPath).Length -ge 65536)
+    $hasSrc  = (Test-Path $srcFile)
+    $bootImgs = if (Test-Path $partDir) { @(Get-ChildItem -Path $partDir -Filter "boot_*.img" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 }) } else { @() }
+    $uefiImgs = if (Test-Path $partDir) { @(Get-ChildItem -Path $partDir -Filter "uefi_*.img" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 }) } else { @() }
+    $tars     = if (Test-Path $OutDir) { @(Get-ChildItem -Path $OutDir -Filter "*.tar" -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 0 }) } else { @() }
+    $fwOk     = $SkipFirmware.IsPresent -or ($tars.Count -ge 3)
+    if ($hasFdt -and $hasSrc -and ($bootImgs.Count -gt 0) -and ($uefiImgs.Count -gt 0) -and $fwOk) {
+        $srcInfo = (Get-Content $srcFile -ErrorAction SilentlyContinue | Out-String).Trim() -replace "`r?`n", ", "
+        Write-Host "[沿用缓存] 已检测到之前从手机提取的完整 FDT、分区与固件包（如需重新提取请加 -Force），直接复用！" -ForegroundColor Green
+        Write-Host "  来源记录: $srcInfo"
+        Write-Host "  FDT 大小: $((Get-Item $fdtPath).Length) 字节 | 固件包数量: $($tars.Count)"
+        exit 0
+    }
 }
 
 $state = (& $Adb @SelArgs get-state 2>&1 | Out-String).Trim()
@@ -161,6 +184,20 @@ if (-not $SkipFirmware) {
         $destTar = Join-Path $OutDir $tag
         Write-Host "  正在打包 $d -> $tag"
         Pull-RootFile "tar -cf - -C / $rel" $destTar
+    }
+    $camDir = Join-Path $OutDir "camera"
+    $camFile = "com.qti.sensormodule.hummerFront.bin"
+    $camSrc = ""
+    foreach ($cand in @("/odm/lib64/camera/$camFile", "/vendor/lib64/camera/$camFile")) {
+        $exists = (& $Adb @SelArgs shell "su -c 'test -f $cand && echo OK || echo NO'" | Out-String).Trim()
+        if ($exists -eq "OK") { $camSrc = $cand; break }
+    }
+    if ($camSrc) {
+        New-Item -ItemType Directory -Force -Path $camDir | Out-Null
+        Write-Host "  正在拉取相机传感器模块 $camSrc -> camera\$camFile"
+        Pull-RootFile "cat $camSrc" (Join-Path $camDir $camFile)
+    } else {
+        Write-Host "  [跳过] 未在 /odm/lib64/camera 或 /vendor/lib64/camera 找到 $camFile"
     }
 }
 

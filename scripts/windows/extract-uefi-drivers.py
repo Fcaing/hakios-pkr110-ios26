@@ -152,13 +152,26 @@ INF_TEMPLATE = '''[Defines]
 '''
 
 
-def file_guid(name: str, device: str = 'nx789j') -> str:
-    """A stable GUID per module, so a rebuild produces the same wrapper.
+UEFI_DRIVER_INF_TEMPLATE = '''[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = {base_name}
+  FILE_GUID                      = {file_guid}
+  MODULE_TYPE                    = UEFI_DRIVER
+  VERSION_STRING                 = 1.0
 
-    EDK II identifies a module in the firmware volume by this, so it has to be
-    unique; it does not have to be the one Device-Binaries picked, and deriving
-    it from the name keeps the output reproducible.
-    """
+[Binaries.AARCH64]
+{binaries}
+'''
+
+
+def format_efi_guid(raw16: bytes) -> str:
+    """Convert raw 16-byte little-endian FFS header GUID to canonical uppercase text."""
+    d1, d2, d3, d4 = struct.unpack('<IHH8s', raw16)
+    return f'{d1:08X}-{d2:04X}-{d3:04X}-{d4[:2].hex().upper()}-{d4[2:].hex().upper()}'
+
+
+def file_guid(name: str, device: str = 'nx789j') -> str:
+    """Fallback stable GUID per module when no FFS GUID is available."""
     import uuid
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f'UniXNU-{device}:{name}')).upper()
 
@@ -172,8 +185,11 @@ def write_module(root: Path, directory: str, inf: str, entry: dict) -> Path:
     if entry['depex']:
         (out / f'{inf}.depex').write_bytes(entry['depex'])
         binaries.insert(0, f'  DXE_DEPEX|{inf}.depex|*')
-    (out / f'{inf}.inf').write_text(INF_TEMPLATE.format(
-        base_name=entry['name'], file_guid=file_guid(inf),
+    raw_guid = bytes.fromhex(entry['guid']) if entry.get('guid') else b''
+    guid_str = format_efi_guid(raw_guid) if len(raw_guid) == 16 else file_guid(inf)
+    tmpl = UEFI_DRIVER_INF_TEMPLATE if (inf in ('DiskIoDxe', 'PartitionDxe') and not entry['depex']) else INF_TEMPLATE
+    (out / f'{inf}.inf').write_text(tmpl.format(
+        base_name=entry['name'], file_guid=guid_str,
         binaries='\n'.join(binaries) + '\n'))
     return out
 
@@ -380,10 +396,27 @@ def main() -> int:
         print(f'  wrote {len(found)} modules to {args.out}')
 
     if args.layout is not None:
-        root = args.layout / f'Binaries/{args.device}/QcomPkg/Drivers'
+        dev_root = args.layout / f'Binaries/{args.device}'
+        root = dev_root / 'QcomPkg/Drivers'
         for directory, name in found:
             write_module(root, directory, name, by_inf[name])
         print(f'  laid out {len(found)} modules under {root}')
+
+        # Mirror modules referenced under full relative paths (e.g. MdeModulePkg/Universal/...)
+        for include in sorted(args.dxe_inc.glob('*.inc')):
+            for line in include.read_text(encoding='utf-8').splitlines():
+                stripped = line.strip()
+                if not stripped.startswith('INF Binaries/'):
+                    continue
+                ref = stripped.split('INF ', 1)[1].strip()
+                parts = ref.split('/', 2)
+                if len(parts) < 3 or parts[2].startswith('QcomPkg/Drivers/'):
+                    continue
+                rel_dir = Path(parts[2]).parent
+                mod_name = Path(parts[2]).stem
+                if mod_name in by_inf and by_inf[mod_name]['payload']:
+                    write_module(dev_root / rel_dir.parent, rel_dir.name, mod_name, by_inf[mod_name])
+                    print(f'  mirrored {parts[2]}')
 
         raw_root = args.layout / f'Binaries/{args.device}/RawFiles'
         by_name = {e['name']: e for e in entries if e['name']}

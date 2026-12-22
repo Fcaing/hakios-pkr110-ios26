@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
+import argparse
 import hashlib
 import struct
 import sys
 from pathlib import Path
 
-sys.path.insert(0, '/root/k90-port/scripts')
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
 import parse_pkr110_cam as p
 
 HEADER = struct.Struct('<8s22I32s')
 POWER = struct.Struct('<3I')
 REGISTER = struct.Struct('<HHBBBBI')
 
-FRONT_BIN = Path('<USER_HOME>')
-OUT_TAB = Path('/root/k90-port/root-m4-staging/fw/camera-ov20b-front-mode4.tab')
+ap = argparse.ArgumentParser(description='Export pkr110 front camera sensor module to RWCTAB03 .tab')
+ap.add_argument('--input', type=Path, required=True, help='Path to com.qti.sensormodule.hummerFront.bin')
+ap.add_argument('--output', type=Path, required=True, help='Output path for camera-ov20b-front-mode4.tab')
+args = ap.parse_args()
+
+FRONT_BIN = args.input
+OUT_TAB = args.output
 
 TARGET_BYTES = 6440  # Required by camera_test & libannibale-media.dylib (ANNIBALE_CAMERA_FRONT_PROFILE_BYTES)
 MODE_IDX = 1         # 2304x1728 @ 30fps RAW10 4-lane D-PHY

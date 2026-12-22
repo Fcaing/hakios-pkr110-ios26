@@ -3,6 +3,7 @@
     [string]$OutDir = "",
     [string]$Distro = "",
     [switch]$MakeApfs,
+    [switch]$Force,
     [switch]$DryRun,
     [switch]$Help
 )
@@ -24,21 +25,34 @@ if ($Help) {
 }
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+if ([string]::IsNullOrWhiteSpace($OutDir)) {
+    $OutDir = Join-Path $RepoRoot "out\ipsw-unpacked"
+}
+
+$UseLocalCacheOnly = $false
 if ([string]::IsNullOrWhiteSpace($Ipsw)) {
     $found = Get-ChildItem -Path (Join-Path $RepoRoot "inputs") -Filter "*.ipsw" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) {
         $Ipsw = $found.FullName
     } elseif ($DryRun) {
         $Ipsw = Join-Path $RepoRoot "inputs\iOS26.ipsw"
+    } elseif (-not $Force) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        $wslCheck = (& wsl.exe -- bash -lc "test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-rootfs`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_os`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_app`\" && echo CACHE_OK" 2>$null | Out-String).Trim()
+        $ErrorActionPreference = $prevEap
+        if ($wslCheck -match "CACHE_OK" -or (Test-Path (Join-Path $OutDir "UNPACK_LOCATION.txt"))) {
+            Write-Host "[沿用] 未指定新 .ipsw，检测到本地已有解密解包缓存，直接沿用。" -ForegroundColor Cyan
+            $UseLocalCacheOnly = $true
+        } else {
+            Write-Host "[错误] 在 inputs\ 中未找到任何 .ipsw 文件，且本地无已解包缓存。" -ForegroundColor Red
+            Write-Host "[排查] 请将合法获取的 iOS 26.6.2 (23G90) .ipsw 放入 inputs\，或直接拖放到 unpack-ipsw.cmd 上。"
+            exit 2
+        }
     } else {
-        Write-Host "[错误] 在 inputs\ 中未找到任何 .ipsw 文件。" -ForegroundColor Red
-        Write-Host "[排查] 请将合法获取的 iOS 26.6.2 (23G90) .ipsw 放入 inputs\，或直接拖放到 unpack-ipsw.cmd 上。"
+        Write-Host "[错误] 在 inputs\ 中未找到任何 .ipsw 文件（已启用 -Force，不能沿用缓存）。" -ForegroundColor Red
         exit 2
     }
-}
-
-if ([string]::IsNullOrWhiteSpace($OutDir)) {
-    $OutDir = Join-Path $RepoRoot "out\ipsw-unpacked"
 }
 
 function Convert-ToWslPath([string]$WinPath) {
@@ -68,17 +82,22 @@ function Invoke-Wsl([string]$Command) {
 }
 
 $wslScript = Convert-ToWslPath (Join-Path $RepoRoot "scripts\wsl\unpack_ipsw_pkr110.sh")
-$wslIpsw   = Convert-ToWslPath $Ipsw
 $wslOut    = Convert-ToWslPath $OutDir
+$ipswArg   = ""
+if (-not $UseLocalCacheOnly -and -not [string]::IsNullOrWhiteSpace($Ipsw)) {
+    $wslIpsw = Convert-ToWslPath $Ipsw
+    $ipswArg = "--ipsw '$wslIpsw' "
+}
 $extraArgs = ""
 if ($MakeApfs) { $extraArgs += " --make-apfs" }
+if ($Force)    { $extraArgs += " --force" }
 if ($DryRun)   { $extraArgs += " --dry-run" }
 
 Write-Host "=== hakios-pkr110-ios26 IPSW 解密解包工具 ==="
-Write-Host "IPSW 文件 : $Ipsw"
+Write-Host "IPSW 文件 : $(if ($UseLocalCacheOnly) { '（沿用本地缓存）' } else { $Ipsw })"
 Write-Host "输出目录  : $OutDir"
 
-$rc = Invoke-Wsl "export PYTHONUNBUFFERED=1; sed -i 's/\r$//' '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','mkapfs.py')' 2>/dev/null || true; chmod +x '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' 2>/dev/null || true; bash '$wslScript' --ipsw '$wslIpsw' --out '$wslOut'$extraArgs"
+$rc = Invoke-Wsl "export PYTHONUNBUFFERED=1; sed -i 's/\r$//' '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','mkapfs.py')' 2>/dev/null || true; chmod +x '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' 2>/dev/null || true; bash '$wslScript' $ipswArg--out '$wslOut'$extraArgs"
 if ($rc -ne 0) {
     Write-Host "[错误] IPSW 解密/解包失败（退出码 $rc）。" -ForegroundColor Red
     Write-Host "[排查] 1) 请确认 WSL 中 7z 版本 ≥23（支持 APFS）；"

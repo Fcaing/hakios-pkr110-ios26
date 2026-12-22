@@ -32,6 +32,7 @@ namespace Pkr110Launcher
         private Button btnPrev;
         private Button btnNext;
         private Button btnSwitchAndroid;
+        private Button btnCleanAll;
         private Button btnOpenPdf;
         private Button btnOpenDisclaimer;
 
@@ -109,12 +110,18 @@ namespace Pkr110Launcher
 
         private void BuildBottomButtons(Panel bottom)
         {
-            btnOpenPdf = new Button { Text = "PDF 指南", Location = new Point(12, 12), Size = new Size(88, 32) };
+            btnOpenPdf = new Button { Text = "PDF 指南", Location = new Point(12, 12), Size = new Size(78, 32) };
             btnOpenPdf.Click += delegate { OpenRepoFile(@"Documentation\PKR110-iOS26-Guide.pdf"); };
-            btnOpenDisclaimer = new Button { Text = "免责声明", Location = new Point(106, 12), Size = new Size(88, 32) };
+            btnOpenDisclaimer = new Button { Text = "免责声明", Location = new Point(96, 12), Size = new Size(78, 32) };
             btnOpenDisclaimer.Click += delegate { OpenRepoFile("DISCLAIMER.md"); };
-            btnSwitchAndroid = new Button { Text = "切回原厂安卓", Location = new Point(200, 12), Size = new Size(106, 32), BackColor = Color.FromArgb(220, 252, 231) };
+            btnSwitchAndroid = new Button { Text = "切回原厂安卓", Location = new Point(180, 12), Size = new Size(98, 32), BackColor = Color.FromArgb(220, 252, 231) };
             btnSwitchAndroid.Click += delegate { RunQuickSwitchAndroid(); };
+            btnCleanAll = new Button {
+                Text = "一键清除所有", Location = new Point(284, 12), Size = new Size(104, 32),
+                BackColor = Color.FromArgb(254, 226, 226), ForeColor = Color.FromArgb(185, 28, 28),
+                FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold)
+            };
+            btnCleanAll.Click += delegate { RunCleanAll(); };
 
             btnPrev = new Button { Text = "上一步", Location = new Point(540, 12), Size = new Size(76, 32), Anchor = AnchorStyles.Top | AnchorStyles.Right };
             btnPrev.Click += delegate { if (currentIdx > 0) SelectStep(currentIdx - 1); };
@@ -129,7 +136,7 @@ namespace Pkr110Launcher
             };
             btnRun.Click += delegate { ConfirmAndRunCurrentStep(); };
 
-            bottom.Controls.AddRange(new Control[] { btnOpenPdf, btnOpenDisclaimer, btnSwitchAndroid, btnPrev, btnNext, btnSkip, btnRun });
+            bottom.Controls.AddRange(new Control[] { btnOpenPdf, btnOpenDisclaimer, btnSwitchAndroid, btnCleanAll, btnPrev, btnNext, btnSkip, btnRun });
         }
 
         private void BuildRightPanel(Control parent)
@@ -223,39 +230,121 @@ namespace Pkr110Launcher
                     }
                     catch { }
                 }
-                Button bPick = new Button { Text = "选择本地 .ipsw", Location = new Point(10, 9), Size = new Size(128, 28) };
+                bool hasLocalUnpackMeta = File.Exists(Path.Combine(ctx.RepoRoot, @"out\ipsw-unpacked\UNPACK_LOCATION.txt"));
+                Button bPick = new Button { Text = "选择本地 .ipsw", Location = new Point(10, 9), Size = new Size(122, 28) };
                 Label lInfo = new Label {
-                    Text = string.IsNullOrEmpty(ctx.IpswPath) ? "未选择（将自动查找 inputs\\*.ipsw）" : ("IPSW: " + Path.GetFileName(ctx.IpswPath)),
-                    Location = new Point(146, 14), Size = new Size(340, 20), AutoEllipsis = true
+                    Text = string.IsNullOrEmpty(ctx.IpswPath)
+                        ? (hasLocalUnpackMeta ? "检测到本地解包缓存（将自动复用）" : "未选（优先沿用本地缓存）")
+                        : (hasLocalUnpackMeta ? ("有缓存 | " + Path.GetFileName(ctx.IpswPath)) : ("IPSW: " + Path.GetFileName(ctx.IpswPath))),
+                    Location = new Point(138, 14), Size = new Size(278, 20), AutoEllipsis = true,
+                    ForeColor = hasLocalUnpackMeta ? Color.FromArgb(22, 101, 52) : Color.FromArgb(15, 23, 42)
                 };
                 CheckBox cbApfs = new CheckBox {
-                    Text = "同时组装 APFS 镜像 (-MakeApfs)", Checked = ctx.MakeApfs,
-                    Location = new Point(494, 12), AutoSize = true
+                    Text = "同时组装 APFS 镜像", Checked = ctx.MakeApfs,
+                    Location = new Point(422, 12), AutoSize = true
+                };
+                CheckBox cbForce = new CheckBox {
+                    Text = "强制重解（忽略缓存）", Checked = ctx.ForceUnpackIpsw,
+                    Location = new Point(574, 12), AutoSize = true
                 };
                 cbApfs.CheckedChanged += delegate { ctx.MakeApfs = cbApfs.Checked; };
+                cbForce.CheckedChanged += delegate { ctx.ForceUnpackIpsw = cbForce.Checked; };
                 bPick.Click += delegate {
                     OpenFileDialog d = new OpenFileDialog { Filter = "iOS 固件 (*.ipsw)|*.ipsw|所有文件 (*.*)|*.*" };
                     if (d.ShowDialog() == DialogResult.OK) { ctx.IpswPath = d.FileName; lInfo.Text = "IPSW: " + Path.GetFileName(d.FileName); }
                 };
-                optPanel.Controls.AddRange(new Control[] { bPick, lInfo, cbApfs });
+                optPanel.Controls.AddRange(new Control[] { bPick, lInfo, cbApfs, cbForce });
             }
             else if (id == "dl_twrp")
             {
-                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(10, 9), Size = new Size(148, 28) };
-                Label lUrl = new Label { Text = "自定义URL:", Location = new Point(166, 14), AutoSize = true };
-                TextBox tUrl = new TextBox { Text = ctx.TwrpUrl, Location = new Point(236, 11), Size = new Size(480, 24) };
+                if (string.IsNullOrEmpty(ctx.TwrpPath) || !File.Exists(ctx.TwrpPath))
+                {
+                    string cachedTwrp = StepEngine.FindCachedTwrp(ctx.RepoRoot);
+                    if (!string.IsNullOrEmpty(cachedTwrp)) ctx.TwrpPath = cachedTwrp;
+                }
+                bool hasTwrp = !string.IsNullOrEmpty(ctx.TwrpPath) && File.Exists(ctx.TwrpPath);
+                bool hasBuiltIn = !string.IsNullOrEmpty(StepEngine.FindBuiltInTwrpArchive(ctx.RepoRoot));
+                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(10, 9), Size = new Size(142, 28) };
+                Label lUrl = new Label {
+                    Text = hasTwrp
+                        ? ("已复用: " + Path.GetFileName(ctx.TwrpPath))
+                        : (hasBuiltIn ? "已内置离线 TWRP（无需下载）" : "自定义URL:"),
+                    Location = new Point(158, 14), Size = new Size(220, 20), AutoEllipsis = true,
+                    ForeColor = (hasTwrp || hasBuiltIn) ? Color.FromArgb(22, 101, 52) : Color.FromArgb(15, 23, 42)
+                };
+                TextBox tUrl = new TextBox { Text = ctx.TwrpUrl, Location = new Point(382, 11), Size = new Size(224, 24) };
                 tUrl.TextChanged += delegate { ctx.TwrpUrl = tUrl.Text.Trim(); };
+                CheckBox cbForce = new CheckBox {
+                    Text = hasBuiltIn ? "强制重新解压" : "强制重新下载", Checked = ctx.ForceDownloadTwrp,
+                    Location = new Point(614, 12), AutoSize = true
+                };
+                cbForce.CheckedChanged += delegate { ctx.ForceDownloadTwrp = cbForce.Checked; };
                 bPick.Click += delegate {
                     OpenFileDialog d = new OpenFileDialog { Filter = "TWRP 镜像 (*.img)|*.img|所有文件 (*.*)|*.*" };
-                    if (d.ShowDialog() == DialogResult.OK) { ctx.TwrpPath = d.FileName; tUrl.Text = d.FileName; }
+                    if (d.ShowDialog() == DialogResult.OK)
+                    {
+                        ctx.TwrpPath = d.FileName;
+                        ctx.ForceDownloadTwrp = false;
+                        BuildStepOptions("dl_twrp");
+                    }
                 };
-                optPanel.Controls.AddRange(new Control[] { bPick, lUrl, tUrl });
+                optPanel.Controls.AddRange(new Control[] { bPick, lUrl, tUrl, cbForce });
+            }
+            else if (id == "pull")
+            {
+                PhonePullCacheInfo pc = StepEngine.CheckPhonePullCache(ctx, null);
+                Label lInfo = new Label {
+                    Text = pc.IsComplete
+                        ? string.Format("已检测到本地提取缓存（{0} {1}, {2} 个固件包），将直接复用", string.IsNullOrEmpty(pc.Device) ? "pkr110" : pc.Device, pc.Slot, pc.TarCount)
+                        : "未检测到完整提取缓存，执行时将通过 Root ADB 只读拉取",
+                    Location = new Point(12, 14), Size = new Size(510, 20), AutoEllipsis = true,
+                    ForeColor = pc.IsComplete ? Color.FromArgb(22, 101, 52) : Color.FromArgb(71, 85, 105)
+                };
+                CheckBox cbForce = new CheckBox {
+                    Text = "强制重新提取（忽略缓存）", Checked = ctx.ForcePullPhone,
+                    Location = new Point(536, 12), AutoSize = true
+                };
+                cbForce.CheckedChanged += delegate { ctx.ForcePullPhone = cbForce.Checked; };
+                optPanel.Controls.AddRange(new Control[] { lInfo, cbForce });
             }
             else if (id == "twrp")
             {
-                CheckBox cb = new CheckBox { Text = "仅临时启动 TWRP（fastboot boot，推荐，不覆盖原厂 Recovery）", Checked = ctx.TwrpBootOnly, Location = new Point(12, 12), AutoSize = true };
+                if (string.IsNullOrEmpty(ctx.TwrpPath) || !File.Exists(ctx.TwrpPath))
+                {
+                    try
+                    {
+                        string inputsDir = Path.Combine(ctx.RepoRoot, "inputs");
+                        if (Directory.Exists(inputsDir))
+                        {
+                            string[] found = Directory.GetFiles(inputsDir, "*twrp*.img");
+                            if (found.Length > 0) ctx.TwrpPath = found[0];
+                        }
+                    }
+                    catch { }
+                }
+                bool kernelLess = StepEngine.IsKernelLessRecoveryImage(ctx.TwrpPath);
+                if (kernelLess) ctx.TwrpBootOnly = false;
+
+                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(10, 9), Size = new Size(138, 28) };
+                CheckBox cb = new CheckBox {
+                    Text = kernelLess
+                        ? ("检测到 GKI 2.0 recovery 镜像（无内核），将自动备份原厂 recovery 后刷入 recovery_" + ctx.AndroidSlot)
+                        : "仅临时启动 TWRP（fastboot boot，仅限带内核的 TWRP 镜像）",
+                    Checked = ctx.TwrpBootOnly,
+                    Enabled = !kernelLess,
+                    Location = new Point(158, 12),
+                    AutoSize = true
+                };
                 cb.CheckedChanged += delegate { ctx.TwrpBootOnly = cb.Checked; };
-                optPanel.Controls.Add(cb);
+                bPick.Click += delegate {
+                    OpenFileDialog d = new OpenFileDialog { Filter = "TWRP 镜像 (*.img)|*.img|所有文件 (*.*)|*.*" };
+                    if (d.ShowDialog() == DialogResult.OK)
+                    {
+                        ctx.TwrpPath = d.FileName;
+                        BuildStepOptions("twrp");
+                    }
+                };
+                optPanel.Controls.AddRange(new Control[] { bPick, cb });
             }
             else if (id == "shrink")
             {
@@ -263,6 +352,20 @@ namespace Pkr110Launcher
                 NumericUpDown num = new NumericUpDown { Minimum = 32, Maximum = 512, Value = ctx.IosGib, Location = new Point(320, 11), Size = new Size(76, 24) };
                 num.ValueChanged += delegate { ctx.IosGib = (int)num.Value; };
                 optPanel.Controls.Add(l); optPanel.Controls.Add(num);
+            }
+            else if (id == "flash_ios")
+            {
+                Label lInfo = new Label {
+                    Text = "默认检测 darwin / darwin_var 已有有效 APFS 时自动跳过，保护现有 iOS 数据",
+                    Location = new Point(12, 14), Size = new Size(490, 20), AutoEllipsis = true,
+                    ForeColor = Color.FromArgb(22, 101, 52)
+                };
+                CheckBox cbForce = new CheckBox {
+                    Text = "强制重写 iOS 分区（清空现有 iOS 数据）", Checked = ctx.ForceFlashIosPartitions,
+                    Location = new Point(508, 12), AutoSize = true
+                };
+                cbForce.CheckedChanged += delegate { ctx.ForceFlashIosPartitions = cbForce.Checked; };
+                optPanel.Controls.AddRange(new Control[] { lInfo, cbForce });
             }
             else if (id == "boot")
             {
@@ -337,6 +440,7 @@ namespace Pkr110Launcher
             busy = flag;
             btnRun.Enabled = !flag; btnSkip.Enabled = !flag; btnPrev.Enabled = !flag && currentIdx > 0; btnNext.Enabled = !flag && currentIdx < steps.Count - 1;
             stepList.Enabled = !flag; btnSwitchAndroid.Enabled = !flag;
+            if (btnCleanAll != null) btnCleanAll.Enabled = !flag;
         }
 
         private void ConfirmAndRunCurrentStep()
@@ -344,7 +448,7 @@ namespace Pkr110Launcher
             if (busy) return;
             WizardStep st = steps[currentIdx];
             string msg = "即将执行：" + st.Title + "\n\n【本步将做什么】\n" + st.WhatItDoes + "\n\n【风险与注意事项】\n" + st.Risks + "\n\n是否确认知晓上述风险并同意继续？";
-            MessageBoxIcon icon = (st.Id == "shrink" || st.Id == "twrp" || (st.Id == "boot" && !ctx.UseRamBoot)) ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
+            MessageBoxIcon icon = (st.Id == "shrink" || st.Id == "flash_ios" || st.Id == "twrp" || (st.Id == "boot" && !ctx.UseRamBoot)) ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
             if (MessageBox.Show(this, msg, "操作前风险确认", MessageBoxButtons.YesNo, icon, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 AppendLog("[已取消] 用户未同意执行: " + st.Title);
@@ -393,6 +497,41 @@ namespace Pkr110Launcher
             }
             if (id == "backup")
             {
+                if (StepEngine.FindTool(ctx.RepoRoot, "adb.exe") == null)
+                {
+                    AppendLog("[提示] 未检测到 adb.exe，正在自动下载 platform-tools ...");
+                    StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools -DryRun", AppendLog, false);
+                }
+                SetProgress(15, "正在检测 ADB 连接与 Root 权限...");
+                AdbRootCheckResult rootCheck = StepEngine.CheckAdbRoot(ctx, AppendLog);
+                if (!rootCheck.AdbFound)
+                {
+                    Invoke(new Action(delegate {
+                        MessageBox.Show(this, "未找到 adb.exe，请先执行步骤 1 安装 Android platform-tools。", "缺少 ADB 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                    return false;
+                }
+                if (!rootCheck.DeviceConnected)
+                {
+                    string devMsg = "未检测到已授权的 ADB 设备（" + rootCheck.Detail + "）。\n\n请按以下步骤检查：\n1. 用数据线连接手机与电脑（选择「传输文件」或保持默认）；\n2. 在手机「开发者选项」中开启「USB 调试」；\n3. 若手机弹出「是否允许 USB 调试」，请勾选一律允许并点击确定；\n4. 完成后重新点击执行步骤 2。";
+                    AppendLog("[提示] " + rootCheck.Detail);
+                    Invoke(new Action(delegate {
+                        MessageBox.Show(this, devMsg, "未检测到已授权的 ADB 设备", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                    return false;
+                }
+                if (!rootCheck.HasRoot)
+                {
+                    string guide = StepEngine.GetAdbRootGuideText();
+                    AppendLog("=== 未获得 ADB Root 权限，已暂停步骤 2 ===");
+                    AppendLog(guide);
+                    Invoke(new Action(delegate {
+                        MessageBox.Show(this, guide, "未获得 ADB Root 权限 — 请先开启", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                    return false;
+                }
+                AppendLog("[OK] ADB Root 权限检测通过（模式: " + rootCheck.RootMode + "，uid=0）。");
+                SetProgress(35, "已获得 ADB Root 权限，正在识别槽位并只读备份 GPT...");
                 StepEngine.DetectPhoneInfo(ctx, AppendLog);
                 return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\partition-pkr110.ps1", "-Mode backup -AutoDownloadPlatformTools", AppendLog, true) == 0;
             }
@@ -415,9 +554,31 @@ namespace Pkr110Launcher
             }
             if (id == "unpack")
             {
+                if (!ctx.ForceUnpackIpsw)
+                {
+                    SetProgress(5, "正在检查本地是否已有解密解包过的 IPSW 缓存...");
+                    UnpackedIpswCacheInfo cache = StepEngine.CheckUnpackedIpswCache(ctx, AppendLog);
+                    if (cache.HasUnpackedTree && cache.MatchesSelectedIpsw)
+                    {
+                        if (!ctx.MakeApfs || cache.HasWinApfs)
+                        {
+                            AppendLog(string.Format("[沿用缓存] 已检测到本地完整解密解包的 IPSW（版本: {0}，WSL 目录: {1}），直接沿用，跳过重新解包！",
+                                string.IsNullOrEmpty(cache.IosVersion) ? "未知" : cache.IosVersion, cache.WslStageDir));
+                            SetProgress(100, "已沿用本地解密解包缓存（跳过重复解包）");
+                            return true;
+                        }
+                        AppendLog("[沿用缓存] 检测到本地已有完整解包目录，跳过 IPSW 解密与 7z 解包，仅补充组装/导出 root-pkr110.apfs ...");
+                    }
+                    else if (cache.HasUnpackedTree && !cache.MatchesSelectedIpsw)
+                    {
+                        AppendLog("[提示] 所选 IPSW 与本地缓存不一致，将重新解密解包新固件...");
+                    }
+                }
                 string ipswArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
-                string apfsArg = ctx.MakeApfs ? "-MakeApfs" : "";
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\unpack-ipsw.ps1", ipswArg + apfsArg, HandleProcessOutput, false) == 0;
+                string flags = "";
+                if (ctx.MakeApfs) flags += "-MakeApfs ";
+                if (ctx.ForceUnpackIpsw) flags += "-Force ";
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\unpack-ipsw.ps1", (ipswArg + flags).Trim(), HandleProcessOutput, false) == 0;
             }
             return ExecuteStepPart2(st);
         }
@@ -427,13 +588,32 @@ namespace Pkr110Launcher
             string id = st.Id;
             if (id == "dl_twrp")
             {
-                if (!string.IsNullOrEmpty(ctx.TwrpPath) && File.Exists(ctx.TwrpPath)) { AppendLog("[跳过下载] 使用本地 TWRP: " + ctx.TwrpPath); return true; }
+                if (!ctx.ForceDownloadTwrp)
+                {
+                    if (string.IsNullOrEmpty(ctx.TwrpPath) || !File.Exists(ctx.TwrpPath))
+                    {
+                        string cached = StepEngine.FindCachedTwrp(ctx.RepoRoot);
+                        if (!string.IsNullOrEmpty(cached)) ctx.TwrpPath = cached;
+                    }
+                    if (!string.IsNullOrEmpty(ctx.TwrpPath) && File.Exists(ctx.TwrpPath))
+                    {
+                        AppendLog("[沿用缓存] 已检测到本地 TWRP 镜像: " + ctx.TwrpPath + "，跳过重复下载！");
+                        SetProgress(100, "已沿用本地 TWRP 缓存");
+                        return true;
+                    }
+                }
                 string url = ctx.TwrpUrl;
                 string destName = "twrp-pkr110-android" + (string.IsNullOrEmpty(ctx.AndroidVersion) ? "stock" : ctx.AndroidVersion) + ".img";
                 if (string.IsNullOrEmpty(url))
                 {
+                    string builtInPath = StepEngine.EnsureBuiltInTwrp(ctx.RepoRoot, AppendLog, SetProgress);
+                    if (!string.IsNullOrEmpty(builtInPath) && File.Exists(builtInPath))
+                    {
+                        ctx.TwrpPath = builtInPath;
+                        return true;
+                    }
                     RemoteAssetInfo tw = NetHelper.QueryTwrpRelease(ctx.AndroidVersion);
-                    if (tw == null) { AppendLog("[提示] 暂未在预设源检索到匹配安卓 " + ctx.AndroidVersion + " 的 TWRP 成品。请在上方填入下载 URL 或点「选择本地 TWRP .img」。"); return false; }
+                    if (tw == null) { AppendLog("[提示] 未找到内置 TWRP 且暂未在预设源检索到匹配安卓 " + ctx.AndroidVersion + " 的成品。请在上方填入下载 URL 或点「选择本地 TWRP .img」。"); return false; }
                     url = tw.Url;
                     destName = tw.Name;
                     AppendLog("匹配到 TWRP: " + tw.Name + " (" + tw.Note + ")");
@@ -451,22 +631,83 @@ namespace Pkr110Launcher
                 return true;
             }
             if (id == "pull")
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools", AppendLog, false) == 0;
+            {
+                if (!ctx.ForcePullPhone)
+                {
+                    SetProgress(10, "正在检查本地是否已有提取过的手机固件与 FDT...");
+                    PhonePullCacheInfo pc = StepEngine.CheckPhonePullCache(ctx, AppendLog);
+                    if (pc.IsComplete)
+                    {
+                        AppendLog(string.Format("[沿用缓存] 已检测到本地完整手机固件与设备树（{0} {1}，{2} 个固件包），直接沿用，跳过重复提取！",
+                            string.IsNullOrEmpty(pc.Device) ? "pkr110" : pc.Device,
+                            pc.Slot,
+                            pc.TarCount));
+                        SetProgress(100, "已沿用本地手机固件与 FDT 缓存");
+                        return true;
+                    }
+                }
+                string pArgs = "-AutoDownloadPlatformTools" + (ctx.ForcePullPhone ? " -Force" : "");
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", pArgs, AppendLog, false) == 0;
+            }
             if (id == "twrp")
             {
+                bool twrpReady = false;
+                bool twrpNeedDecrypt = false;
+                bool twrpMtpStillOn = false;
+                bool twrpTimeout = false;
+                Action<string> onTwrpLine = delegate(string line) {
+                    if (line != null)
+                    {
+                        if (line.IndexOf("[TWRP_READY]", StringComparison.Ordinal) >= 0) twrpReady = true;
+                        if (line.IndexOf("[TWRP_NEED_DECRYPT]", StringComparison.Ordinal) >= 0) twrpNeedDecrypt = true;
+                        if (line.IndexOf("[TWRP_MTP_STILL_ON]", StringComparison.Ordinal) >= 0) twrpMtpStillOn = true;
+                        if (line.IndexOf("[TWRP_WAIT_TIMEOUT]", StringComparison.Ordinal) >= 0) twrpTimeout = true;
+                    }
+                    HandleProcessOutput(line);
+                };
                 string tArg = string.IsNullOrEmpty(ctx.TwrpPath) ? "" : ("-TwrpImage \"" + ctx.TwrpPath + "\" ");
-                string bArg = ctx.TwrpBootOnly ? "-BootOnly " : "";
-                bool ok = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-twrp -FromAdb -AutoDownloadPlatformTools " + tArg + bArg + "-AndroidSlot " + ctx.AndroidSlot, AppendLog, !ctx.TwrpBootOnly) == 0;
-                if (ok) Invoke(new Action(delegate { MessageBox.Show(this, "手机正在进入 TWRP！\n进入后请先：\n1. 输入锁屏密码解密并读写挂载 /data\n2. 在挂载菜单关闭 MTP\n然后再执行第 8 步无损缩容！", "TWRP 操作提示", MessageBoxButtons.OK, MessageBoxIcon.Information); }));
+                string bArg = ctx.TwrpBootOnly ? "-BootOnly " : "-Force ";
+                bool ok = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-twrp -FromAdb -AutoDownloadPlatformTools " + tArg + bArg + "-AndroidSlot " + ctx.AndroidSlot, onTwrpLine, false) == 0;
+                if (ok && twrpReady && !twrpNeedDecrypt && !twrpMtpStillOn)
+                {
+                    AppendLog("[完成] TWRP 已全自动就绪（/data 已解密读写挂载并启用 checkpoint，MTP 已自动关闭），可直接点击「下一步」执行第 8 步无损缩容！");
+                }
+                else if (ok && twrpNeedDecrypt)
+                {
+                    Invoke(new Action(delegate { MessageBox.Show(this, "手机已进入 TWRP，但 /data 仍未解密。\n请在手机 TWRP 屏幕输入锁屏密码完成解密！\n（MTP 已由工具自动处理，解密后可直接执行第 8 步。）", "需要输入锁屏密码解密 /data", MessageBoxButtons.OK, MessageBoxIcon.Information); }));
+                }
+                else if (ok && twrpMtpStillOn)
+                {
+                    Invoke(new Action(delegate { MessageBox.Show(this, "手机已进入 TWRP，但自动关闭 MTP 未生效。\n请在 TWRP「挂载」菜单手动点击「禁用 MTP」后再执行第 8 步。", "需要手动关闭 MTP", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                }
+                else if (ok && twrpTimeout)
+                {
+                    Invoke(new Action(delegate { MessageBox.Show(this, "等待 TWRP ADB 上线超时。\n请确认手机已进入 TWRP 界面并重新插拔数据线后，再次点击执行步骤 7（已进入 TWRP 时不会重复刷写）。", "等待 TWRP 连接超时", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                }
                 return ok;
             }
             if (id == "shrink")
                 return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\partition-pkr110.ps1", "-Mode partition -IosGib " + ctx.IosGib + " -AutoDownloadPlatformTools", AppendLog, true) == 0;
+            if (id == "flash_ios")
+            {
+                string iArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
+                string fArg = ctx.ForceFlashIosPartitions ? "-Force " : "";
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\install-ios-partitions.ps1", "-AutoDownloadPlatformTools " + iArg + fArg, HandleProcessOutput, false) == 0;
+            }
             if (id == "build")
             {
                 if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target uefi", AppendLog, false) != 0) return false;
                 if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target userland", AppendLog, false) != 0) return false;
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target all", AppendLog, false) == 0;
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target ramdisk", AppendLog, false) != 0) return false;
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target all", AppendLog, false) != 0) return false;
+                string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
+                if (!File.Exists(bootImg) || new FileInfo(bootImg).Length != 100663296L)
+                {
+                    AppendLog("[错误] 未生成有效的 96 MiB 启动镜像: " + bootImg + "（请检查上方缺失输入提示）");
+                    return false;
+                }
+                AppendLog("[OK] 已生成并校验 96 MiB 启动镜像: " + bootImg);
+                return true;
             }
             if (id == "boot")
             {
@@ -485,6 +726,108 @@ namespace Pkr110Launcher
             Thread th = new Thread(delegate() {
                 StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode switch-android -AndroidSlot " + ctx.AndroidSlot + " -AutoDownloadPlatformTools", AppendLog, false);
                 SetBusy(false);
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        private CleanOptions ShowCleanAllDialog()
+        {
+            using (Form dlg = new Form())
+            {
+                dlg.Text = "一键清除所有已产生的文件与环境";
+                dlg.Size = new Size(560, 380);
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.Font = new Font("Microsoft YaHei UI", 9f);
+                dlg.BackColor = Color.White;
+
+                Label warn = new Label {
+                    Text = "警告：本操作仅清理电脑上由本工具产生的文件，绝不触碰手机。\n若手机仍处于双系统状态，请先将 backups\\ 原厂 GPT 备份拷贝到 U 盘！\n不会删除仓库源码、README.md、restore-stock.cmd 与本程序。",
+                    Location = new Point(16, 14), Size = new Size(512, 58),
+                    BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(153, 27, 27),
+                    BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(8, 6, 8, 6)
+                };
+
+                CheckBox cbOut = new CheckBox { Text = "产物目录 out\\（解包产物、APFS、内核、启动镜像等）", Checked = true, Location = new Point(20, 86), Size = new Size(500, 26) };
+                CheckBox cbInputs = new CheckBox { Text = "输入与下载目录 inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）", Checked = true, Location = new Point(20, 118), Size = new Size(500, 26) };
+                CheckBox cbBackups = new CheckBox { Text = "GPT 与校准备份 backups\\（高危：删除后本地将无原厂 GPT 备份）", Checked = true, Location = new Point(20, 150), Size = new Size(500, 26), ForeColor = Color.FromArgb(185, 28, 28), Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
+                CheckBox cbTools = new CheckBox { Text = "Windows 工具环境 tools\\platform-tools\\（adb / fastboot）与本地配置", Checked = true, Location = new Point(20, 182), Size = new Size(500, 26) };
+                CheckBox cbWsl = new CheckBox { Text = "WSL2 构建环境与高速解包缓存（$HOME/pkr110-oneclick）", Checked = true, Location = new Point(20, 214), Size = new Size(500, 26) };
+                CheckBox cbApt = new CheckBox { Text = "同时卸载 WSL2 中由本工具安装的 apt 编译依赖（可选，耗时较长）", Checked = false, Location = new Point(20, 246), Size = new Size(500, 26) };
+
+                Button btnOk = new Button {
+                    Text = "确认清除", Location = new Point(320, 290), Size = new Size(100, 34),
+                    BackColor = Color.FromArgb(220, 38, 38), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold), DialogResult = DialogResult.OK
+                };
+                Button btnCancel = new Button {
+                    Text = "取消", Location = new Point(428, 290), Size = new Size(100, 34),
+                    DialogResult = DialogResult.Cancel
+                };
+
+                dlg.Controls.AddRange(new Control[] { warn, cbOut, cbInputs, cbBackups, cbTools, cbWsl, cbApt, btnOk, btnCancel });
+                dlg.AcceptButton = btnOk;
+                dlg.CancelButton = btnCancel;
+
+                if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                CleanOptions opts = new CleanOptions();
+                opts.CleanOut = cbOut.Checked;
+                opts.CleanInputs = cbInputs.Checked;
+                opts.CleanBackups = cbBackups.Checked;
+                opts.CleanTools = cbTools.Checked;
+                opts.CleanWslWork = cbWsl.Checked;
+                opts.CleanWslApt = cbApt.Checked;
+                return opts;
+            }
+        }
+
+        private void RunCleanAll()
+        {
+            if (busy) return;
+            CleanOptions opts = ShowCleanAllDialog();
+            if (opts == null) return;
+            if (!opts.CleanOut && !opts.CleanInputs && !opts.CleanBackups && !opts.CleanTools && !opts.CleanWslWork && !opts.CleanWslApt)
+            {
+                AppendLog("[提示] 未勾选任何清理项，已取消。");
+                return;
+            }
+
+            List<string> summary = new List<string>();
+            if (opts.CleanOut) summary.Add("• out\\ 产物目录");
+            if (opts.CleanInputs) summary.Add("• inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）");
+            if (opts.CleanBackups) summary.Add("• backups\\（【高危】原厂 GPT 与校准分区备份）");
+            if (opts.CleanTools) summary.Add("• tools\\platform-tools\\ 与 pkr110-build.conf");
+            if (opts.CleanWslWork) summary.Add("• WSL2 $HOME/pkr110-oneclick（构建与高速解包缓存）");
+            if (opts.CleanWslApt) summary.Add("• WSL2 apt 编译依赖包");
+
+            string confirmMsg = "即将永久删除以下内容（无法从回收站恢复）：\n\n" + string.Join("\n", summary.ToArray()) + "\n\n确定立即执行清除吗？";
+            if (MessageBox.Show(this, confirmMsg, "最终确认 — 一键清除所有", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                AppendLog("[已取消] 用户放弃一键清除。");
+                return;
+            }
+
+            SetBusy(true);
+            SetProgress(0, "正在执行一键清除...");
+            AppendLog("\n========== 开始: 一键清除所有已产生的文件与环境 ==========");
+            Thread th = new Thread(delegate() {
+                bool ok = StepEngine.CleanAllArtifacts(ctx.RepoRoot, opts, AppendLog, SetProgress);
+                BeginInvoke(new Action(delegate() {
+                    ctx.IpswPath = "";
+                    ctx.TwrpPath = "";
+                    ctx.TwrpUrl = "";
+                    ctx.AndroidVersion = "";
+                    ctx.DeviceCode = "";
+                    ctx.AndroidSlot = StepEngine.LoadSavedSlot(ctx.RepoRoot);
+                    foreach (WizardStep s in steps) s.Status = StepStatus.Pending;
+                    SetBusy(false);
+                    RefreshStepList();
+                    SelectStep(0);
+                    SetProgress(ok ? 100 : 0, ok ? "一键清除完成（所有步骤状态已重置）" : "部分项目清理失败，请查看日志");
+                }));
             });
             th.IsBackground = true;
             th.Start();

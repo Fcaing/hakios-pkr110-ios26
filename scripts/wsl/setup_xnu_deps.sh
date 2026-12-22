@@ -4,6 +4,7 @@
 # 下载 MacOSX13.3/26.5 Kernel.framework 头文件、iPhoneOS16.5.sdk 与 ARM64 Mach-O cctools。
 set -euo pipefail
 
+REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 WORK="${WORK:-$HOME/pkr110-oneclick}"
 SRC_DEPS="${SRC_DEPS:-$WORK/xnu-12377-deps}"
 THEOS_SDK="${THEOS_SDK:-$WORK/theos/sdks/iPhoneOS16.5.sdk}"
@@ -12,6 +13,7 @@ CCTOOLS="${CCTOOLS:-}"
 FORCE_FRESH="${FORCE_FRESH:-0}"
 NO_APT="${NO_APT:-0}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 8)}"
+VENDOR_XNU="$REPO/vendor/xnu-deps"
 
 MACOS13_URL="https://github.com/joseluisq/macosx-sdks/releases/download/13.3/MacOSX13.3.sdk.tar.xz"
 MACOS13_SHA256="518e35eae6039b3f64e8025f4525c1c43786cc5cf39459d609852faf091e34be"
@@ -27,12 +29,12 @@ if [ "$NO_APT" != "1" ] && command -v apt-get >/dev/null 2>&1; then
     [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
     $SUDO apt-get update -qq
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        clang-19 lld-19 llvm-19 python3 make autoconf automake bison flex gawk m4 tcsh unifdef \
-        perl git curl rsync tar xz-utils zlib1g-dev patch build-essential ca-certificates \
+        clang-19 lld-19 llvm-19 python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
+        perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
         7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu \
         || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        clang lld llvm python3 make autoconf automake bison flex gawk m4 tcsh unifdef \
-        perl git curl rsync tar xz-utils zlib1g-dev patch build-essential ca-certificates \
+        clang lld llvm python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
+        perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
         7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu
 fi
 
@@ -51,9 +53,21 @@ fetch_commit() {
     git -C "$dest" -c advice.detachedHead=false checkout -q FETCH_HEAD
 }
 
-fetch_commit "$SRC_DEPS/AvailabilityVersions" https://github.com/apple-oss-distributions/AvailabilityVersions.git 5d9baee345b3bc72b26c71adc65f94f2d5e9ced2
-fetch_commit "$SRC_DEPS/libdispatch"          https://github.com/apple-oss-distributions/libdispatch.git          a641558f447659d90ad002ef0ee6f0212273fbfc
-fetch_commit "$SRC_DEPS/libpthread"           https://github.com/apple-oss-distributions/libpthread.git           a6c70ca0e544347a0377babf748f831577ec24f9
+if [ -f "$VENDOR_XNU/xnu-12377-src-deps.tar.xz" ] && { [ "$FORCE_FRESH" = "1" ] || [ ! -d "$SRC_DEPS/libdispatch" ] || [ ! -x "$SRC_DEPS/stage1/host/bin/mig" ]; }; then
+    log "从仓库内置 vendor/ 解压 XNU 基础源码依赖与 mig/unifdef..."
+    tar -xJf "$VENDOR_XNU/xnu-12377-src-deps.tar.xz" -C "$SRC_DEPS"
+    chmod +x "$SRC_DEPS/stage1/host/bin/"* 2>/dev/null || true
+fi
+
+if [ ! -d "$SRC_DEPS/AvailabilityVersions" ]; then
+    fetch_commit "$SRC_DEPS/AvailabilityVersions" https://github.com/apple-oss-distributions/AvailabilityVersions.git 5d9baee345b3bc72b26c71adc65f94f2d5e9ced2
+fi
+if [ ! -d "$SRC_DEPS/libdispatch" ]; then
+    fetch_commit "$SRC_DEPS/libdispatch"          https://github.com/apple-oss-distributions/libdispatch.git          a641558f447659d90ad002ef0ee6f0212273fbfc
+fi
+if [ ! -d "$SRC_DEPS/libpthread" ]; then
+    fetch_commit "$SRC_DEPS/libpthread"           https://github.com/apple-oss-distributions/libpthread.git           a6c70ca0e544347a0377babf748f831577ec24f9
+fi
 
 if [ ! -x "$SRC_DEPS/stage1/host/bin/mig" ] || [ ! -x "$SRC_DEPS/stage1/host/bin/migcom" ]; then
     fetch_commit "$SRC_DEPS/mm_bootstrap_cmds" https://github.com/markmentovai/bootstrap_cmds f337e600741638896fb6056ce87c6479f74b89a3
@@ -91,6 +105,12 @@ if [ ! -x "$SRC_DEPS/stage1/host/bin/unifdef" ]; then
     fi
 fi
 
+if [ ! -d "$SRC_DEPS/MacOSX13.3.sdk/System/Library/Frameworks/Kernel.framework/Headers/DriverKit" ] || [ ! -d "$SRC_DEPS/MacOSX26.5.sdk/System/Library/Frameworks/Kernel.framework/Headers/DriverKit" ]; then
+    if [ -f "$VENDOR_XNU/macos-kernel-headers.tar.xz" ]; then
+        log "从仓库内置 vendor/ 解压 macOS Kernel.framework 头文件 (13.3 + 26.5)..."
+        tar -xJf "$VENDOR_XNU/macos-kernel-headers.tar.xz" -C "$SRC_DEPS"
+    fi
+fi
 if [ ! -d "$SRC_DEPS/MacOSX13.3.sdk/System/Library/Frameworks/Kernel.framework/Headers/DriverKit" ]; then
     log "正在下载 MacOSX13.3.sdk（仅解压 Kernel.framework 头文件）..."
     curl -L --fail --retry 3 -o "$SRC_DEPS/macos13.tar.xz" "$MACOS13_URL" || die "下载失败: $MACOS13_URL（请检查网络/代理）"
@@ -108,13 +128,18 @@ if [ ! -d "$SRC_DEPS/MacOSX26.5.sdk/System/Library/Frameworks/Kernel.framework/H
 fi
 
 if [ ! -d "$THEOS_SDK/usr/include" ]; then
-    log "正在从 theos/sdks 拉取 iPhoneOS16.5.sdk..."
     mkdir -p "$(dirname "$THEOS_SDK")"
-    tmp_sdks="$WORK/theos-sdks-tmp"
-    rm -rf "$tmp_sdks"
-    git clone --depth 1 https://github.com/theos/sdks.git "$tmp_sdks"
-    mv "$tmp_sdks/iPhoneOS16.5.sdk" "$THEOS_SDK"
-    rm -rf "$tmp_sdks"
+    if [ -f "$VENDOR_XNU/iPhoneOS16.5.sdk.tar.xz" ]; then
+        log "从仓库内置 vendor/ 解压 iPhoneOS16.5.sdk..."
+        tar -xJf "$VENDOR_XNU/iPhoneOS16.5.sdk.tar.xz" -C "$(dirname "$THEOS_SDK")"
+    else
+        log "正在从 theos/sdks 拉取 iPhoneOS16.5.sdk..."
+        tmp_sdks="$WORK/theos-sdks-tmp"
+        rm -rf "$tmp_sdks"
+        git clone --depth 1 https://github.com/theos/sdks.git "$tmp_sdks"
+        mv "$tmp_sdks/iPhoneOS16.5.sdk" "$THEOS_SDK"
+        rm -rf "$tmp_sdks"
+    fi
 fi
 
 have_cctools() {
@@ -123,7 +148,7 @@ have_cctools() {
 }
 
 if [ "$FORCE_FRESH" != "1" ]; then
-    for cand in "$CCTOOLS" /opt/arm64e-tools/bin "${THEOS:-$HOME/theos}/toolchain/linux/iphone/bin" "$CCTOOLS_DIR/linux/iphone/bin"; do
+    for cand in "$CCTOOLS" /opt/arm64e-tools/bin "${THEOS:-$HOME/theos}/toolchain/linux/iphone/bin" "$CCTOOLS_DIR/arm64e-tools/bin" "$CCTOOLS_DIR/linux/iphone/bin"; do
         if [ -n "$cand" ] && have_cctools "$cand"; then
             log "复用已有 cctools 工具链: $cand"
             exit 0
@@ -131,7 +156,14 @@ if [ "$FORCE_FRESH" != "1" ]; then
     done
 fi
 
-if ! have_cctools "$CCTOOLS_DIR/linux/iphone/bin"; then
+if ! have_cctools "$CCTOOLS_DIR/arm64e-tools/bin" && [ -f "$VENDOR_XNU/arm64e-tools-linux-x86_64.tar.xz" ]; then
+    log "从仓库内置 vendor/ 解压 ARM64E Mach-O 工具链 (cctools + ldid)..."
+    mkdir -p "$CCTOOLS_DIR"
+    tar -xJf "$VENDOR_XNU/arm64e-tools-linux-x86_64.tar.xz" -C "$CCTOOLS_DIR"
+    log "已解压 cctools 工具链到 $CCTOOLS_DIR/arm64e-tools/bin"
+fi
+
+if ! have_cctools "$CCTOOLS_DIR/arm64e-tools/bin" && ! have_cctools "$CCTOOLS_DIR/linux/iphone/bin"; then
     log "正在从 theos/toolchains 下载预编译 Linux x86_64 ARM64 Mach-O 工具链..."
     mkdir -p "$CCTOOLS_DIR"
     tc_url=$(python3 - <<'PY'

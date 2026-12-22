@@ -86,7 +86,8 @@ static int run_ifconfig(const char *ip, const char *gw) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
-static int add_default_route(const char *gw_str) {
+static int ensure_default_route_if_missing(const char *gw_str, int *added_out) {
+    if (added_out) *added_out = 0;
     struct in_addr gw_addr;
     if (inet_aton(gw_str, &gw_addr) == 0) {
         return -1;
@@ -95,31 +96,34 @@ static int add_default_route(const char *gw_str) {
     if (s < 0) {
         return -1;
     }
-    for (int pass = 0; pass < 2; pass++) {
-        struct {
-            struct xnu_rt_msghdr hdr;
-            struct sockaddr_in dst, gw, mask;
-        } msg;
-        memset(&msg, 0, sizeof(msg));
-        msg.hdr.rtm_msglen = sizeof(msg);
-        msg.hdr.rtm_version = XNU_RTM_VERSION;
-        msg.hdr.rtm_type = (pass == 0) ? XNU_RTM_DELETE : XNU_RTM_ADD;
-        msg.hdr.rtm_flags = XNU_RTF_UP | XNU_RTF_GATEWAY | XNU_RTF_STATIC;
-        msg.hdr.rtm_addrs = XNU_RTA_DST | XNU_RTA_GATEWAY | XNU_RTA_NETMASK;
-        msg.hdr.rtm_pid = getpid();
-        msg.hdr.rtm_seq = pass + 1;
-        msg.dst.sin_len = sizeof(msg.dst); msg.dst.sin_family = AF_INET;
-        msg.gw.sin_len  = sizeof(msg.gw);  msg.gw.sin_family  = AF_INET; msg.gw.sin_addr = gw_addr;
-        msg.mask.sin_len = sizeof(msg.mask); msg.mask.sin_family = AF_INET;
-        ssize_t w = write(s, &msg, sizeof(msg));
-        if (pass == 1) {
-            int err = (w < 0) ? errno : 0;
-            close(s);
-            return (w < 0 && err != EEXIST) ? -1 : 0;
-        }
-    }
+    struct {
+        struct xnu_rt_msghdr hdr;
+        struct sockaddr_in dst, gw, mask;
+    } msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.hdr.rtm_msglen = sizeof(msg);
+    msg.hdr.rtm_version = XNU_RTM_VERSION;
+    msg.hdr.rtm_type = XNU_RTM_ADD;
+    msg.hdr.rtm_flags = XNU_RTF_UP | XNU_RTF_GATEWAY | XNU_RTF_STATIC;
+    msg.hdr.rtm_addrs = XNU_RTA_DST | XNU_RTA_GATEWAY | XNU_RTA_NETMASK;
+    msg.hdr.rtm_pid = getpid();
+    msg.hdr.rtm_seq = 1;
+    msg.dst.sin_len = sizeof(msg.dst); msg.dst.sin_family = AF_INET;
+    msg.gw.sin_len  = sizeof(msg.gw);  msg.gw.sin_family  = AF_INET; msg.gw.sin_addr = gw_addr;
+    msg.mask.sin_len = sizeof(msg.mask); msg.mask.sin_family = AF_INET;
+    ssize_t w = write(s, &msg, sizeof(msg));
+    int err = (w < 0) ? errno : 0;
     close(s);
-    return 0;
+    if (w >= 0) {
+        if (added_out) *added_out = 1;
+        return 0;
+    }
+    return (err == EEXIST) ? 0 : -1;
+}
+
+static int add_default_route(const char *gw_str) {
+    int added = 0;
+    return ensure_default_route_if_missing(gw_str, &added);
 }
 
 static BOOL is_pdp_primary_or_empty(SCDynamicStoreRef store) {
@@ -211,6 +215,32 @@ int main(int argc, char **argv) {
 
     for (;;) {
         @autoreleasepool {
+            /* Non-destructive watchdog: restore missing global default route when SC names Wi-Fi/non-pdp primary. */
+            SCDynamicStoreRef wstore = fn_SCDynamicStoreCreate(NULL, CFSTR("annibale-route-watch"), NULL, NULL);
+            if (wstore != NULL) {
+                CFPropertyListRef wg4 = fn_SCDynamicStoreCopyValue(wstore, CFSTR("State:/Network/Global/IPv4"));
+                if (wg4 != NULL && CFGetTypeID(wg4) == CFDictionaryGetTypeID()) {
+                    NSDictionary *d = (__bridge NSDictionary *)wg4;
+                    NSString *prim = d[@"PrimaryInterface"];
+                    NSString *router = d[@"Router"];
+                    if ([prim isKindOfClass:[NSString class]] && prim.length > 0 &&
+                        ![prim isEqualToString:@"pdp_ip0"] &&
+                        [router isKindOfClass:[NSString class]] && router.length > 0) {
+                        int added = 0;
+                        int rrc = ensure_default_route_if_missing([router UTF8String], &added);
+                        if (added) {
+                            char rmsg[160];
+                            snprintf(rmsg, sizeof(rmsg),
+                                "cell26: restored default route via %s gw=%s rc=%d",
+                                [prim UTF8String], [router UTF8String], rrc);
+                            say_line(rmsg);
+                        }
+                    }
+                }
+                if (wg4 != NULL) CFRelease(wg4);
+                CFRelease(wstore);
+            }
+
             char ip_buf[64] = {0}, dns_buf[128] = {0};
             size_t ip_len = sizeof(ip_buf) - 1, dns_len = sizeof(dns_buf) - 1;
             if (sysctlbyname("kern.annibale.cellular_ipv4", ip_buf, &ip_len, NULL, 0) == 0 &&

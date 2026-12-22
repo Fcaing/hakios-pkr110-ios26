@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "userland", "uefi", "ipsw", "bootimg")]
+    [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "userland", "ramdisk", "uefi", "ipsw", "bootimg")]
     [string]$Target = "all",
     [string]$Distro = "",
     [string]$WorkDir = "/root/pkr110-oneclick",
@@ -27,6 +27,7 @@ if ($Help) {
     Write-Host "  .\build.cmd -Target usbcdc           # 仅编译 Dual-CDC 静态库 libPkr110UsbCdc.a"
     Write-Host "  .\build.cmd -Target kernel           # 仅编译 XNU 12377.121.6 内核"
     Write-Host "  .\build.cmd -Target userland         # 编译 11 个核心 ARM64 iOS 用户态工具与 libmetal_compat.dylib"
+    Write-Host "  .\build.cmd -Target ramdisk          # 自动组装 32 MiB 启动 ramdisk-pkr110.apfs 与获取 flashboot.apfs"
     Write-Host "  .\build.cmd -Target uefi             # 编译 BootShim.bin（256 字节）；有 DXE 驱动时同时编 uefi_fd.bin"
     Write-Host "  .\build.cmd -Target ipsw             # 解密并解包 inputs\*.ipsw"
     Write-Host "  .\build.cmd -Target bootimg          # 打包 96 MiB AVB 启动镜像（需先准备好 inputs\）"
