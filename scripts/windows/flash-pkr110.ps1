@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet("ramboot", "flash-opposite", "flash-b", "switch-android", "flash-twrp")]
+    [ValidateSet("ramboot", "flash-opposite", "flash-b", "switch-android", "reboot-ios", "flash-twrp")]
     [string]$Mode = "ramboot",
     [string]$Image = "",
     [string]$TwrpImage = "",
@@ -26,7 +26,8 @@ if ($Help) {
     Write-Host "支持模式 (-Mode)："
     Write-Host "  ramboot         内存无损启动 iOS 26（不动任何槽位，首选推荐）"
     Write-Host "  flash-opposite  自动识别当前安卓槽位（a 或 b），仅刷入对侧槽位 boot_<对侧>"
-    Write-Host "  switch-android  读取 backups\android-slot.txt 并切回原厂安卓真实槽位"
+    Write-Host "  switch-android  自动检测手机当前状态（iOS 26 / Fastboot / xnuloader / TWRP / 安卓）并一键切回原厂安卓"
+Write-Host "  reboot-ios      检测手机是否已刷入 iOS 26 及之前启动方式（RAM-boot / 对侧槽位），自动重启到 iOS 26"
     Write-Host "  flash-twrp      临时启动 (-BootOnly) 或刷入 recovery_<安卓槽位> 并进 TWRP"
     Write-Host "  flash-b         兼容旧模式：等同于指定对侧槽位（若安卓在 b 会自动拒绝误覆盖）"
     exit 0
@@ -35,6 +36,8 @@ if ($Help) {
 $RepoRoot      = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $ToolsPt       = Join-Path $RepoRoot "tools\platform-tools"
 $SlotRecord    = Join-Path $RepoRoot "backups\android-slot.txt"
+$BootModeFile  = Join-Path $RepoRoot "backups\ios-boot-mode.txt"
+$HotPy         = Join-Path $RepoRoot "scripts\windows\hot.py"
 $ExpectedBytes = 100663296L # 96 MiB
 
 if ([string]::IsNullOrWhiteSpace($Image)) {
@@ -345,6 +348,201 @@ rm -f /tmp/pkr110_disable_mtp.sh
     return $true
 }
 
+function Find-Python {
+    foreach ($cand in @("python", "py")) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd) {
+            if ($cand -eq "py") { return @{ Exe = $cmd.Source; Prefix = @("-3") } }
+            return @{ Exe = $cmd.Source; Prefix = @() }
+        }
+    }
+    return $null
+}
+
+function Invoke-HotQuiet([string[]]$HotArgs) {
+    if (-not (Test-Path -LiteralPath $HotPy)) { return @{ Code = -1; Text = "hot.py missing" } }
+    $py = Find-Python
+    if (-not $py) { return @{ Code = -1; Text = "python missing" } }
+    $r = Invoke-Native $py.Exe (@($py.Prefix) + @($HotPy) + $HotArgs)
+    return @{ Code = $r.ExitCode; Text = $r.Output.Trim() }
+}
+
+function Invoke-RootQuiet([string]$Cmd, [bool]$DirectRoot) {
+    $clean = (($Cmd -replace "`r`n", "`n") -replace "`r", "") + "`n"
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($clean))
+    $shellCmd = if ($DirectRoot) { "echo $b64 | base64 -d | sh" } else { "echo $b64 | base64 -d | su" }
+    $r = Invoke-Native $Adb ($SelArgs + @("shell", $shellCmd))
+    return @{ Code = $r.ExitCode; Text = $r.Output.Trim() }
+}
+
+function Save-BootMode([string]$BootModeName) {
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path $BootModeFile -Parent) | Out-Null
+        $BootModeName | Set-Content -Path $BootModeFile -Encoding ASCII
+    } catch {}
+}
+
+function Get-SavedBootMode {
+    if (Test-Path -LiteralPath $BootModeFile) {
+        $m = (Get-Content -LiteralPath $BootModeFile -ErrorAction SilentlyContinue | Out-String).Trim().ToLower()
+        if ($m -in @("ramboot", "opposite_slot")) { return $m }
+    }
+    return ""
+}
+
+function Wait-AblOrAdb([int]$TimeoutSec = 60, [switch]$AllowAdb) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $r = Invoke-Native $Fastboot @("devices")
+        $text = $r.Output.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            if ($text -match 'xnuloader') {
+                Write-Host "=== 检测到手机处于 xnuloader fastboot，正在重启回 ABL fastboot... ==="
+                [void](Invoke-Native $Fastboot @("-s", "xnuloader", "reboot-bootloader") -Stream)
+                Start-Sleep -Seconds 3
+                continue
+            }
+            return @{ Kind = "abl_fastboot"; Text = $text }
+        }
+        if ($AllowAdb -and $Adb) {
+            $st = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+            if ($st -eq "device") { return @{ Kind = "android"; Text = $st } }
+            if ($st -eq "recovery") { return @{ Kind = "twrp"; Text = $st } }
+        }
+        Start-Sleep -Seconds 1
+    }
+    return @{ Kind = "none"; Text = "" }
+}
+
+function Detect-DeviceAndIosState([string]$AndroidSlotHint, [string]$OppSlotHint) {
+    $savedMode = Get-SavedBootMode
+    $info = @{
+        ConnState          = "none"
+        ConnLabel          = "未检测到在线设备"
+        CurrentSlot        = ""
+        HasIosPartitions   = $false
+        HasValidApfs       = $false
+        OppositeSlotHasIos = $false
+        DetectedBootMode   = "none"
+        SavedBootMode      = $savedMode
+        IosVersion         = ""
+    }
+
+    if ($Adb) {
+        $adbSt = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+        if ($adbSt -in @("device", "recovery")) {
+            $sfx = (Invoke-Native $Adb ($SelArgs + @("shell", "getprop ro.boot.slot_suffix"))).Output.Trim().ToLower()
+            $slot = if ($sfx -in @("_a", "_b")) { $sfx.TrimStart("_") } else { "" }
+            $twrpVer = if ($adbSt -eq "recovery") { (Invoke-Native $Adb ($SelArgs + @("shell", "getprop ro.twrp.version"))).Output.Trim() } else { "" }
+            $info.CurrentSlot = $slot
+            $info.ConnState = if ($adbSt -eq "recovery") { "twrp" } else { "android" }
+            $info.ConnLabel = if ($adbSt -eq "recovery") {
+                if ($twrpVer) { "TWRP Recovery ($twrpVer)" } else { "Recovery 模式" }
+            } else {
+                if ($slot) { "原厂安卓系统 (Slot $slot)" } else { "原厂安卓系统" }
+            }
+            $directUid = (Invoke-Native $Adb ($SelArgs + @("shell", "id -u"))).Output.Trim()
+            $isRoot = ($directUid -eq "0")
+            if (-not $isRoot) {
+                $suUid = (Invoke-Native $Adb ($SelArgs + @("shell", "su -c 'id -u'"))).Output.Trim()
+                $isRoot = ($suUid -eq "0")
+            }
+            if ($isRoot) {
+                $probeSh = @'
+has_d=0
+has_v=0
+apfs_ok=0
+opp_ios=0
+test -e /dev/block/by-name/darwin && has_d=1
+test -e /dev/block/by-name/darwin_var && has_v=1
+if [ "$has_d" = "1" ]; then
+  sig=$(dd if=/dev/block/by-name/darwin bs=1 skip=32 count=4 2>/dev/null)
+  [ "$sig" = "NXSB" ] && apfs_ok=1
+fi
+if [ -e /dev/block/by-name/boot___OPP__ ]; then
+  grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot___OPP__ && opp_ios=1
+fi
+echo "D=$has_d V=$has_v APFS=$apfs_ok OPP=$opp_ios"
+'@ -replace '__OPP__', $OppSlotHint
+                $pr = Invoke-RootQuiet $probeSh ($directUid -eq "0")
+                if ($pr.Text -match 'D=(\d)\s+V=(\d)\s+APFS=(\d)\s+OPP=(\d)') {
+                    $hasD = ($Matches[1] -eq "1")
+                    $hasV = ($Matches[2] -eq "1")
+                    $apfsOk = ($Matches[3] -eq "1")
+                    $oppIos = ($Matches[4] -eq "1")
+                    $info.HasIosPartitions = ($hasD -and $hasV)
+                    $info.HasValidApfs = $apfsOk
+                    $info.OppositeSlotHasIos = $oppIos
+                    if (-not $info.HasIosPartitions) {
+                        $info.DetectedBootMode = "none"
+                    } elseif ($oppIos) {
+                        $info.DetectedBootMode = "opposite_slot"
+                    } else {
+                        $info.DetectedBootMode = "ramboot"
+                    }
+                }
+            } else {
+                $info.DetectedBootMode = if ($savedMode) { $savedMode } else { "unknown" }
+            }
+            return $info
+        }
+    }
+
+    if ($Fastboot -and $Fastboot -ne "<fastboot.exe>") {
+        $fbOut = (Invoke-Native $Fastboot @("devices")).Output.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($fbOut)) {
+            if ($fbOut -match 'xnuloader') {
+                $info.ConnState = "xnuloader_fastboot"
+                $info.ConnLabel = "xnuloader Fastboot（驻留引导器）"
+                $info.HasIosPartitions = $true
+                $info.HasValidApfs = $true
+                $info.DetectedBootMode = if ($savedMode) { $savedMode } else { "opposite_slot" }
+                return $info
+            }
+            $slotRaw = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "current-slot"))).Output
+            $curSlot = if ($slotRaw -match 'current-slot:\s*([abAB])') { $Matches[1].ToLower() } else { "" }
+            $info.ConnState = "abl_fastboot"
+            $info.CurrentSlot = $curSlot
+            $info.ConnLabel = if ($curSlot) { "ABL Fastboot (current-slot=$curSlot)" } else { "ABL Fastboot" }
+
+            $psD = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "partition-size:darwin"))).Output
+            $psV = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "partition-size:darwin_var"))).Output
+            $hasD = ($psD -match 'partition-size:darwin:\s*0x[1-9a-fA-F]')
+            $hasV = ($psV -match 'partition-size:darwin_var:\s*0x[1-9a-fA-F]')
+            $info.HasIosPartitions = ($hasD -and $hasV)
+            $info.HasValidApfs = $info.HasIosPartitions
+            if (-not $info.HasIosPartitions) {
+                $info.DetectedBootMode = "none"
+            } elseif ($curSlot -eq $OppSlotHint) {
+                $info.DetectedBootMode = "opposite_slot"
+            } elseif ($savedMode) {
+                $info.DetectedBootMode = $savedMode
+            } else {
+                $info.DetectedBootMode = "unknown"
+            }
+            return $info
+        }
+    }
+
+    $hp = Invoke-HotQuiet @("ping")
+    if ($hp.Code -eq 0 -and $hp.Text -match "status=0") {
+        $iosVer = ""
+        $sv = Invoke-HotQuiet @("sysctl", "kern.osversion")
+        if ($sv.Code -eq 0 -and $sv.Text -match "status=0:\s*([^\r\n]+)") {
+            $iosVer = $Matches[1].Trim()
+        }
+        $info.ConnState = "ios_running"
+        $info.IosVersion = $iosVer
+        $info.ConnLabel = if ($iosVer) { "iOS 26 运行中 ($iosVer, hotd 在线)" } else { "iOS 26 运行中 (hotd 在线)" }
+        $info.HasIosPartitions = $true
+        $info.HasValidApfs = $true
+        $info.DetectedBootMode = if ($savedMode) { $savedMode } else { "unknown" }
+        return $info
+    }
+
+    return $info
+}
+
 function Resolve-AndroidSlot {
     if (-not [string]::IsNullOrWhiteSpace($AndroidSlot)) {
         return $AndroidSlot.ToLower()
@@ -385,6 +583,165 @@ Write-Host "运行模式     : $Mode"
 Write-Host "Fastboot     : $Fastboot"
 Write-Host "原厂安卓槽位 : Slot $DetectedAndroidSlot（永久保护，绝不修改 boot_$DetectedAndroidSlot）" -ForegroundColor Cyan
 Write-Host "iOS 对侧槽位 : Slot $OppositeSlot（boot_$OppositeSlot）" -ForegroundColor Green
+
+if ($Mode -eq "reboot-ios") {
+    $stInfo = Detect-DeviceAndIosState $DetectedAndroidSlot $OppositeSlot
+    Write-Host ""
+    Write-Host "=== iOS 26 安装与启动方式检测结果 ===" -ForegroundColor Cyan
+    Write-Host ("  当前手机状态 : {0} ({1})" -f $stInfo.ConnLabel, $stInfo.ConnState)
+    Write-Host ("  iOS 分区检测 : {0}（APFS 有效: {1}）" -f $(if ($stInfo.HasIosPartitions) { "已检测到 darwin / darwin_var" } else { "未检测到 iOS 26 分区" }), $stInfo.HasValidApfs)
+    $modeLabel = switch ($stInfo.DetectedBootMode) {
+        "opposite_slot" { "安卓对侧槽位 boot_$OppositeSlot 启动" }
+        "ramboot"       { "RAM-boot（内存启动）" }
+        "none"          { "未刷入 iOS 26" }
+        default         { "未知（请提供 96 MiB 镜像或检查 root/备份记录）" }
+    }
+    Write-Host ("  历史启动方式 : {0}（boot_$OppositeSlot 含 iOS 特征={1}，本地记录='{2}'）" -f $modeLabel, $stInfo.OppositeSlotHasIos, $stInfo.SavedBootMode)
+
+    if ($stInfo.ConnState -eq "ios_running") {
+        Write-Host "[完成] 手机当前已经在 iOS 26 系统中运行，无需再次重启！" -ForegroundColor Green
+        exit 0
+    }
+    if ($stInfo.ConnState -eq "none") {
+        throw "未检测到在线手机！请将手机连接电脑（安卓 USB 调试、TWRP 或 Fastboot 模式均可）。"
+    }
+    if (-not $stInfo.HasIosPartitions -and $stInfo.ConnState -ne "xnuloader_fastboot") {
+        throw "未在手机上检测到 iOS 26 系统分区（darwin / darwin_var）！请先通过向导完成分区与刷入 iOS 26 后再使用重启到 iOS 26 功能。"
+    }
+    if ($stInfo.ConnState -in @("android", "twrp") -and $stInfo.HasIosPartitions -and -not $stInfo.HasValidApfs -and $stInfo.DetectedBootMode -ne "unknown") {
+        throw "检测到 darwin 分区但未包含有效的 APFS 系统（缺少 NXSB 签名）！请先执行第 9 步刷入 iOS 系统分区。"
+    }
+
+    $useOpp = ($stInfo.DetectedBootMode -eq "opposite_slot")
+    $useRam = (-not $useOpp)
+    if ($useRam) {
+        if (-not (Test-Path -LiteralPath $Image)) {
+            throw "检测到之前为 RAM-boot（内存启动）方式，但未找到 96 MiB 启动镜像: $Image。请先编译第 10 步或通过参数 -Image 指定镜像路径。"
+        }
+        $imgLen = (Get-Item -LiteralPath $Image).Length
+        if ($imgLen -ne $ExpectedBytes) {
+            throw "启动镜像大小必须严格为 96 MiB ($ExpectedBytes 字节)，当前为 $imgLen 字节！"
+        }
+    }
+
+    if ($DryRun) {
+        Write-Host ""
+        Write-Host "=== 干跑预览模式（不会向手机发送任何命令） ===" -ForegroundColor Yellow
+        if ($useOpp) {
+            Write-Host "  [判定] 之前刷入方式为【安卓对侧槽位 boot_$OppositeSlot】，将：" -ForegroundColor Green
+            if ($stInfo.ConnState -in @("android", "twrp")) { Write-Host "    1. adb reboot bootloader -> 等待 ABL Fastboot" }
+            if ($stInfo.ConnState -eq "xnuloader_fastboot") { Write-Host "    1. fastboot -s xnuloader reboot-bootloader -> 等待 ABL Fastboot" }
+            Write-Host "    2. fastboot set_active $OppositeSlot"
+            Write-Host "    3. fastboot reboot（进入 iOS 26，不改写任何分区）"
+        } else {
+            Write-Host "  [判定] 之前刷入方式为【RAM-boot 内存启动】，将：" -ForegroundColor Green
+            if ($stInfo.ConnState -in @("android", "twrp")) { Write-Host "    1. adb reboot bootloader -> 等待 ABL Fastboot" }
+            Write-Host "    2. fastboot boot `"$Image`"（不动任何槽位）"
+        }
+        exit 0
+    }
+
+    if ($stInfo.ConnState -in @("android", "twrp")) {
+        Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（等待最长 30 秒）===" -ForegroundColor Cyan
+        [void](Invoke-Native $Adb ($SelArgs + @("reboot", "bootloader")) -Stream)
+        $wr = Wait-AblOrAdb 30
+        if ($wr.Kind -ne "abl_fastboot") { throw "等待 ABL Fastboot 超时，请手动长按【音量减 + 电源键】进入 Fastboot 后重试。" }
+    } elseif ($stInfo.ConnState -eq "xnuloader_fastboot") {
+        Write-Host "=== 正在从 xnuloader 退回 ABL Fastboot ===" -ForegroundColor Cyan
+        $wr = Wait-AblOrAdb 30
+        if ($wr.Kind -ne "abl_fastboot") { throw "从 xnuloader 退回 ABL Fastboot 超时。" }
+    }
+
+    if ($useOpp) {
+        Write-Host "=== 正在切换到对侧槽位 Slot $OppositeSlot 并启动 iOS 26 ===" -ForegroundColor Green
+        $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $OppositeSlot)) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+        $r = Invoke-Native $Fastboot ($SelArgs + @("reboot")) -Stream
+        if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+        Save-BootMode "opposite_slot"
+    } else {
+        Write-Host "=== 正在通过 RAM-boot 内存无损启动 iOS 26（不动任何槽位） ===" -ForegroundColor Green
+        $r = Invoke-Native $Fastboot ($SelArgs + @("boot", $Image)) -Stream
+        if ($r.ExitCode -ne 0) { throw "fastboot boot 失败（退出码 $($r.ExitCode)）。" }
+        Save-BootMode "ramboot"
+    }
+    Write-Host "=== 正在等待 28 秒让 XNU 完成 USB Dual-CDC 枚举... ==="
+    Start-Sleep -Seconds 28
+    $hp2 = Invoke-HotQuiet @("ping")
+    if ($hp2.Code -eq 0 -and $hp2.Text -match "status=0") {
+        Write-Host ("[完成] iOS 26 已启动上线: " + $hp2.Text) -ForegroundColor Green
+    } else {
+        Write-Host "[提示] 启动指令已发送（COM5 hotd 暂未响应，请稍候手机进入桌面）。" -ForegroundColor Yellow
+    }
+    exit 0
+}
+
+if ($Mode -eq "switch-android") {
+    $swInfo = Detect-DeviceAndIosState $DetectedAndroidSlot $OppositeSlot
+    Write-Host ""
+    Write-Host "=== 一键切回原厂安卓 — 当前状态检测 ===" -ForegroundColor Cyan
+    Write-Host ("  当前手机状态 : {0} ({1})" -f $swInfo.ConnLabel, $swInfo.ConnState)
+    Write-Host ("  目标安卓槽位 : Slot {0}" -f $DetectedAndroidSlot)
+
+    if ($DryRun) {
+        Write-Host ""
+        Write-Host "=== 干跑预览模式（不会向手机发送任何命令） ===" -ForegroundColor Yellow
+        switch ($swInfo.ConnState) {
+            "android"            { Write-Host "  # 手机当前已在原厂安卓系统 (Slot $($swInfo.CurrentSlot))，无需操作。" }
+            "twrp"               { Write-Host "  # $Adb reboot（从 TWRP 重启回安卓）" }
+            "ios_running"        { Write-Host "  # hot.py run /annibale/bin/pkr_store_ctl reboot-bootloader -> 自动监听 ABL Fastboot 或安卓 ADB -> set_active $DetectedAndroidSlot + reboot" }
+            "xnuloader_fastboot" { Write-Host "  # fastboot -s xnuloader reboot-bootloader -> set_active $DetectedAndroidSlot -> reboot" }
+            "abl_fastboot"       { Write-Host "  # fastboot set_active $DetectedAndroidSlot -> reboot" }
+            default              { Write-Host "  # [提示] 未检测到在线设备，请连接手机后再执行。" }
+        }
+        exit 0
+    }
+
+    if ($swInfo.ConnState -eq "android") {
+        Write-Host ("[完成] 手机当前已在原厂安卓系统（Slot {0}），无需切换！" -f $swInfo.CurrentSlot) -ForegroundColor Green
+        exit 0
+    }
+    if ($swInfo.ConnState -eq "twrp") {
+        Write-Host "=== 正在从 TWRP 重启回原厂安卓 ===" -ForegroundColor Green
+        [void](Invoke-Native $Adb ($SelArgs + @("reboot")) -Stream)
+        Write-Host "[完成] 已发送重启命令，等待安卓开机完成。" -ForegroundColor Green
+        exit 0
+    }
+    if ($swInfo.ConnState -eq "ios_running") {
+        Write-Host "=== 检测到手机处于 iOS 26，正在安全退出并切回原厂安卓 ===" -ForegroundColor Cyan
+        $null = Invoke-HotQuiet @("run", "/annibale/bin/pkr_store_ctl", "reboot-bootloader")
+        Write-Host "  已发送退出指令，正在同时监听 ABL Fastboot / xnuloader / 安卓 ADB（最长 90 秒）..."
+        $wr = Wait-AblOrAdb 90 -AllowAdb
+        if ($wr.Kind -eq "none") {
+            Write-Host "[提示] 90 秒内未检测到 Fastboot 或安卓 ADB，请手动长按【音量减 + 电源键】进入 Fastboot（继续等待 60 秒）..." -ForegroundColor Yellow
+            $wr = Wait-AblOrAdb 60 -AllowAdb
+        }
+        if ($wr.Kind -eq "none") { throw "未检测到 ABL Fastboot 或安卓 ADB 设备。" }
+        if ($wr.Kind -eq "android") {
+            Write-Host "[完成] 手机已直接重启回原厂安卓系统（此前为 RAM-boot 启动的 iOS 26）！" -ForegroundColor Green
+            exit 0
+        }
+        if ($wr.Kind -eq "twrp") {
+            [void](Invoke-Native $Adb ($SelArgs + @("reboot")) -Stream)
+            Write-Host "[完成] 已从 TWRP 重启回原厂安卓。" -ForegroundColor Green
+            exit 0
+        }
+    } elseif ($swInfo.ConnState -eq "xnuloader_fastboot") {
+        Write-Host "=== 正在从 xnuloader 退回 ABL Fastboot ===" -ForegroundColor Cyan
+        $wr = Wait-AblOrAdb 35
+        if ($wr.Kind -ne "abl_fastboot") { throw "从 xnuloader 退回 ABL Fastboot 超时。" }
+    } elseif ($swInfo.ConnState -eq "none") {
+        throw "未检测到任何在线手机！请连接手机（iOS 26 / Fastboot / xnuloader / TWRP 均可）后重试。"
+    }
+
+    Write-Host "=== 正在切回原厂安卓槽位 Slot $DetectedAndroidSlot ===" -ForegroundColor Green
+    $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $DetectedAndroidSlot)) -Stream
+    if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+    $r = Invoke-Native $Fastboot ($SelArgs + @("reboot")) -Stream
+    if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+    Write-Host "[完成] 已切回原厂安卓 Slot $DetectedAndroidSlot 并重启。" -ForegroundColor Green
+    exit 0
+}
 
 if ($Mode -eq "flash-b" -and $DetectedAndroidSlot -eq "b") {
     throw "【安全拦截】当前检测到原厂安卓就在 Slot b！已拒绝 flash-b，请使用 -Mode flash-opposite（刷入对侧 boot_a）。"
@@ -520,6 +877,7 @@ switch ($Mode) {
             }
         }
         Write-Host "[完成] RAM-boot 启动指令已发送。" -ForegroundColor Green
+        Save-BootMode "ramboot"
     }
     { $_ -in @("flash-opposite", "flash-b") } {
         if (-not $Force) {
@@ -535,6 +893,7 @@ switch ($Mode) {
         if ($r.ExitCode -ne 0) { exit $r.ExitCode }
         $r = Invoke-Native $Fastboot ($SelArgs + @("reboot")) -Stream
         if ($r.ExitCode -ne 0) { exit $r.ExitCode }
+        Save-BootMode "opposite_slot"
         Write-Host "[完成] 已刷入对侧槽位 boot_$OppositeSlot 并激活 Slot $OppositeSlot 重启。" -ForegroundColor Green
     }
     "switch-android" {

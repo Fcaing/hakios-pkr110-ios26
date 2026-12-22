@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 
 namespace Pkr110Launcher
 {
@@ -94,6 +95,25 @@ namespace Pkr110Launcher
         public bool CleanTools = true;
         public bool CleanWslWork = true;
         public bool CleanWslApt = false;
+    }
+
+    public class IosDeviceProbeResult
+    {
+        public string ConnState = "none";       // android | twrp | abl_fastboot | xnuloader_fastboot | ios_running | none
+        public string ConnLabel = "未连接手机";
+        public string CurrentSlot = "";
+        public string AndroidSlot = "a";
+        public string OppositeSlot = "b";
+        public bool HasRootAdb = false;
+        public bool HasIosInstalled = false;
+        public bool HasValidApfs = false;
+        public bool OppositeSlotHasIos = false;
+        public string BootMode = "none";        // opposite_slot | ramboot | none | unknown
+        public string BootModeLabel = "未刷入 iOS 26";
+        public string SavedBootMode = "";
+        public bool HasLocalBootImg = false;
+        public string LocalBootImgPath = "";
+        public string SummaryLine = "未检测到在线设备";
     }
 
     public static class StepEngine
@@ -1022,6 +1042,281 @@ namespace Pkr110Launcher
             }
         }
 
+        private static string RunQuickCapture(string exe, string args, int timeoutMs)
+        {
+            if (string.IsNullOrEmpty(exe)) return "";
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = exe;
+                psi.Arguments = args;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.StandardOutputEncoding = Encoding.UTF8;
+                psi.StandardErrorEncoding = Encoding.UTF8;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return "";
+                    string stdout = "";
+                    string stderr = "";
+                    Thread tOut = new Thread(delegate() { try { stdout = p.StandardOutput.ReadToEnd(); } catch { } });
+                    Thread tErr = new Thread(delegate() { try { stderr = p.StandardError.ReadToEnd(); } catch { } });
+                    tOut.IsBackground = true; tErr.IsBackground = true;
+                    tOut.Start(); tErr.Start();
+                    if (!p.WaitForExit(timeoutMs))
+                    {
+                        try { p.Kill(); } catch { }
+                        return "";
+                    }
+                    tOut.Join(1000); tErr.Join(1000);
+                    string combined = (stdout ?? "") + "\n" + (stderr ?? "");
+                    return combined.Trim();
+                }
+            }
+            catch { return ""; }
+        }
+
+        private static string FindPythonExe(out string prefix)
+        {
+            prefix = "";
+            foreach (string cand in new string[] { "python.exe", "py.exe" })
+            {
+                string full = FindExeInPath(cand);
+                if (!string.IsNullOrEmpty(full))
+                {
+                    if (cand == "py.exe") prefix = "-3 ";
+                    return full;
+                }
+            }
+            return null;
+        }
+
+        private static string FindExeInPath(string name)
+        {
+            try
+            {
+                string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+                foreach (string dir in pathEnv.Split(';'))
+                {
+                    string d = (dir ?? "").Trim();
+                    if (d.Length == 0) continue;
+                    string candidate = Path.Combine(d, name);
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static IosDeviceProbeResult ProbeIosDeviceState(WizardContext ctx, Action<string> log)
+        {
+            IosDeviceProbeResult res = new IosDeviceProbeResult();
+            res.AndroidSlot = string.IsNullOrEmpty(ctx.AndroidSlot) ? LoadSavedSlot(ctx.RepoRoot) : ctx.AndroidSlot;
+            res.OppositeSlot = GetOppositeSlot(res.AndroidSlot);
+
+            string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
+            res.LocalBootImgPath = bootImg;
+            try
+            {
+                if (File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L)
+                    res.HasLocalBootImg = true;
+            }
+            catch { }
+
+            string modeFile = Path.Combine(ctx.RepoRoot, @"backups\ios-boot-mode.txt");
+            try
+            {
+                if (File.Exists(modeFile))
+                {
+                    string m = File.ReadAllText(modeFile, Encoding.ASCII).Trim().ToLower();
+                    if (m == "ramboot" || m == "opposite_slot") res.SavedBootMode = m;
+                }
+            }
+            catch { }
+
+            string adb = FindTool(ctx.RepoRoot, "adb.exe");
+            string fb = FindTool(ctx.RepoRoot, "fastboot.exe");
+
+            if (!string.IsNullOrEmpty(adb))
+            {
+                string stRaw = RunQuickCapture(adb, "get-state", 6000);
+                string[] stLines = stRaw.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                string st = "";
+                foreach (string ln in stLines)
+                {
+                    string t = ln.Trim();
+                    if (!t.StartsWith("*", StringComparison.Ordinal)) st = t;
+                }
+
+                if (st == "device" || st == "recovery")
+                {
+                    res.ConnState = (st == "recovery") ? "twrp" : "android";
+                    string sfx = RunQuickCapture(adb, "shell getprop ro.boot.slot_suffix", 5000).Trim().ToLower();
+                    if (sfx == "_a" || sfx == "_b")
+                    {
+                        res.CurrentSlot = sfx.Substring(1);
+                        if (st == "device")
+                        {
+                            res.AndroidSlot = res.CurrentSlot;
+                            res.OppositeSlot = GetOppositeSlot(res.AndroidSlot);
+                        }
+                    }
+                    if (st == "recovery")
+                    {
+                        string tw = RunQuickCapture(adb, "shell getprop ro.twrp.version", 5000).Trim();
+                        res.ConnLabel = string.IsNullOrEmpty(tw) ? "Recovery 模式" : ("TWRP " + tw);
+                    }
+                    else
+                    {
+                        res.ConnLabel = string.IsNullOrEmpty(res.CurrentSlot) ? "原厂安卓" : ("安卓 Slot " + res.CurrentSlot);
+                    }
+
+                    string duid = RunQuickCapture(adb, "shell id -u", 5000).Trim();
+                    bool directRoot = (duid == "0");
+                    bool hasRoot = directRoot;
+                    if (!hasRoot)
+                    {
+                        string suid = RunQuickCapture(adb, "shell \"su -c 'id -u'\"", 5000).Trim();
+                        hasRoot = (suid == "0");
+                    }
+                    res.HasRootAdb = hasRoot;
+
+                    if (hasRoot)
+                    {
+                        string probeSh =
+                            "has_d=0; has_v=0; apfs_ok=0; opp_ios=0\n" +
+                            "test -e /dev/block/by-name/darwin && has_d=1\n" +
+                            "test -e /dev/block/by-name/darwin_var && has_v=1\n" +
+                            "if [ \"$has_d\" = \"1\" ]; then sig=$(dd if=/dev/block/by-name/darwin bs=1 skip=32 count=4 2>/dev/null); [ \"$sig\" = \"NXSB\" ] && apfs_ok=1; fi\n" +
+                            "if [ -e /dev/block/by-name/boot_" + res.OppositeSlot + " ]; then grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_" + res.OppositeSlot + " && opp_ios=1; fi\n" +
+                            "echo \"D=$has_d V=$has_v APFS=$apfs_ok OPP=$opp_ios\"\n";
+                        string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(probeSh));
+                        string shTarget = directRoot ? "sh" : "su";
+                        string prOut = RunQuickCapture(adb, "shell \"echo " + b64 + " | base64 -d | " + shTarget + "\"", 15000);
+                        int di = prOut.IndexOf("D=", StringComparison.Ordinal);
+                        if (di >= 0)
+                        {
+                            string tail = prOut.Substring(di);
+                            bool hasD = tail.IndexOf("D=1", StringComparison.Ordinal) >= 0;
+                            bool hasV = tail.IndexOf("V=1", StringComparison.Ordinal) >= 0;
+                            bool apfsOk = tail.IndexOf("APFS=1", StringComparison.Ordinal) >= 0;
+                            bool oppIos = tail.IndexOf("OPP=1", StringComparison.Ordinal) >= 0;
+                            res.HasIosInstalled = (hasD && hasV);
+                            res.HasValidApfs = apfsOk;
+                            res.OppositeSlotHasIos = oppIos;
+                            if (!res.HasIosInstalled)
+                            {
+                                res.BootMode = "none";
+                                res.BootModeLabel = "未刷入 iOS 26";
+                            }
+                            else if (oppIos)
+                            {
+                                res.BootMode = "opposite_slot";
+                                res.BootModeLabel = "安卓对侧槽位 boot_" + res.OppositeSlot + " 启动";
+                            }
+                            else
+                            {
+                                res.BootMode = "ramboot";
+                                res.BootModeLabel = "RAM-boot 内存启动";
+                            }
+                        }
+                    }
+                    else
+                    {
+                        res.BootMode = string.IsNullOrEmpty(res.SavedBootMode) ? "unknown" : res.SavedBootMode;
+                        res.BootModeLabel = "未获 Root，无法深查分区";
+                    }
+
+                    res.SummaryLine = res.ConnLabel + "  |  " + res.BootModeLabel;
+                    if (log != null) log("[状态检测] " + res.SummaryLine);
+                    return res;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(fb))
+            {
+                string fbOut = RunQuickCapture(fb, "devices", 6000);
+                if (!string.IsNullOrEmpty(fbOut))
+                {
+                    if (fbOut.IndexOf("xnuloader", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        res.ConnState = "xnuloader_fastboot";
+                        res.ConnLabel = "xnuloader Fastboot";
+                        res.HasIosInstalled = true;
+                        res.HasValidApfs = true;
+                        res.BootMode = string.IsNullOrEmpty(res.SavedBootMode) ? "opposite_slot" : res.SavedBootMode;
+                        res.BootModeLabel = (res.BootMode == "ramboot") ? "RAM-boot 内存启动" : ("安卓对侧槽位 boot_" + res.OppositeSlot + " 启动");
+                        res.SummaryLine = res.ConnLabel + "  |  " + res.BootModeLabel;
+                        if (log != null) log("[状态检测] " + res.SummaryLine);
+                        return res;
+                    }
+                    res.ConnState = "abl_fastboot";
+                    string slRaw = RunQuickCapture(fb, "getvar current-slot", 6000);
+                    if (slRaw.IndexOf("current-slot: a", StringComparison.OrdinalIgnoreCase) >= 0 || slRaw.IndexOf("current-slot:a", StringComparison.OrdinalIgnoreCase) >= 0)
+                        res.CurrentSlot = "a";
+                    else if (slRaw.IndexOf("current-slot: b", StringComparison.OrdinalIgnoreCase) >= 0 || slRaw.IndexOf("current-slot:b", StringComparison.OrdinalIgnoreCase) >= 0)
+                        res.CurrentSlot = "b";
+                    res.ConnLabel = string.IsNullOrEmpty(res.CurrentSlot) ? "ABL Fastboot" : ("Fastboot (Slot " + res.CurrentSlot + ")");
+
+                    string psD = RunQuickCapture(fb, "getvar partition-size:darwin", 6000);
+                    string psV = RunQuickCapture(fb, "getvar partition-size:darwin_var", 6000);
+                    bool hasD = (psD.IndexOf("partition-size:darwin:", StringComparison.OrdinalIgnoreCase) >= 0 && psD.IndexOf("FAILED", StringComparison.OrdinalIgnoreCase) < 0 && psD.IndexOf("0x0\n", StringComparison.OrdinalIgnoreCase) < 0 && !psD.Trim().EndsWith(": 0x0", StringComparison.OrdinalIgnoreCase));
+                    bool hasV = (psV.IndexOf("partition-size:darwin_var:", StringComparison.OrdinalIgnoreCase) >= 0 && psV.IndexOf("FAILED", StringComparison.OrdinalIgnoreCase) < 0 && psV.IndexOf("0x0\n", StringComparison.OrdinalIgnoreCase) < 0 && !psV.Trim().EndsWith(": 0x0", StringComparison.OrdinalIgnoreCase));
+                    res.HasIosInstalled = (hasD && hasV);
+                    res.HasValidApfs = res.HasIosInstalled;
+                    if (!res.HasIosInstalled)
+                    {
+                        res.BootMode = "none";
+                        res.BootModeLabel = "未刷入 iOS 26";
+                    }
+                    else if (res.CurrentSlot == res.OppositeSlot)
+                    {
+                        res.BootMode = "opposite_slot";
+                        res.BootModeLabel = "安卓对侧槽位 boot_" + res.OppositeSlot + " 启动";
+                    }
+                    else if (!string.IsNullOrEmpty(res.SavedBootMode))
+                    {
+                        res.BootMode = res.SavedBootMode;
+                        res.BootModeLabel = (res.BootMode == "ramboot") ? "RAM-boot 内存启动" : ("安卓对侧槽位 boot_" + res.OppositeSlot + " 启动");
+                    }
+                    else
+                    {
+                        res.BootMode = "unknown";
+                        res.BootModeLabel = "已刷入 iOS 26（启动方式未知）";
+                    }
+                    res.SummaryLine = res.ConnLabel + "  |  " + res.BootModeLabel;
+                    if (log != null) log("[状态检测] " + res.SummaryLine);
+                    return res;
+                }
+            }
+
+            string hotPy = Path.Combine(ctx.RepoRoot, @"scripts\windows\hot.py");
+            string pyPrefix;
+            string pyExe = FindPythonExe(out pyPrefix);
+            if (File.Exists(hotPy) && !string.IsNullOrEmpty(pyExe))
+            {
+                string hp = RunQuickCapture(pyExe, pyPrefix + "\"" + hotPy + "\" ping", 6000);
+                if (hp.IndexOf("status=0", StringComparison.Ordinal) >= 0)
+                {
+                    res.ConnState = "ios_running";
+                    res.ConnLabel = "iOS 26 运行中 (hotd 在线)";
+                    res.HasIosInstalled = true;
+                    res.HasValidApfs = true;
+                    res.BootMode = string.IsNullOrEmpty(res.SavedBootMode) ? "unknown" : res.SavedBootMode;
+                    res.BootModeLabel = (res.BootMode == "ramboot") ? "RAM-boot 内存启动" : ((res.BootMode == "opposite_slot") ? ("对侧槽位 boot_" + res.OppositeSlot) : "iOS 26 已启动");
+                    res.SummaryLine = res.ConnLabel + "  |  " + res.BootModeLabel;
+                    if (log != null) log("[状态检测] " + res.SummaryLine);
+                    return res;
+                }
+            }
+
+            res.SummaryLine = "未检测到在线设备（支持安卓 / TWRP / Fastboot / iOS 26）";
+            if (log != null) log("[状态检测] " + res.SummaryLine);
+            return res;
+        }
+
         public static int RunSelfTest(string repoRoot)
         {
             List<WizardStep> steps = CreateSteps();
@@ -1070,6 +1365,9 @@ namespace Pkr110Launcher
             PhonePullCacheInfo pullCache = CheckPhonePullCache(ctx, delegate(string m) { Console.WriteLine("  " + m); });
             Console.WriteLine(string.Format("  phone_pull_cache complete={0} fdt={1} tars={2} dev={3} slot={4}",
                 pullCache.IsComplete, pullCache.HasFdt, pullCache.TarCount, pullCache.Device, pullCache.Slot));
+            IosDeviceProbeResult iosProbe = ProbeIosDeviceState(ctx, null);
+            Console.WriteLine(string.Format("  ios_probe state={0} slot={1} installed={2} apfs={3} mode={4} local_img={5}",
+                iosProbe.ConnState, iosProbe.CurrentSlot, iosProbe.HasIosInstalled, iosProbe.HasValidApfs, iosProbe.BootMode, iosProbe.HasLocalBootImg));
             return RunCleanSelfTest();
         }
     }

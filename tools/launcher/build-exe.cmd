@@ -11,7 +11,7 @@ set "OUT=%~dp0..\..\PKR110-iOS26-Tool.exe"
 echo 正在编译 PKR110-iOS26-Tool.exe ...
 "%CSC%" /nologo /target:winexe /utf8output /optimize+ /out:"%OUT%" ^
     /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll ^
-    "%SRC%NetHelper.cs" "%SRC%StepEngine.cs" "%SRC%MainForm.cs" "%SRC%Program.cs"
+    "%SRC%NetHelper.cs" "%SRC%StepEngine.cs" "%SRC%UiControls.cs" "%SRC%MainForm.cs" "%SRC%Program.cs"
 if errorlevel 1 (
     echo [失败] 编译出错，请查看上方 C# 错误提示。
     exit /b 1

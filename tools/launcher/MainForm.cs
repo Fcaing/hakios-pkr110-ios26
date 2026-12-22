@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Threading;
 using System.Windows.Forms;
@@ -14,177 +15,417 @@ namespace Pkr110Launcher
         private List<WizardStep> steps;
         private int currentIdx = 0;
         private bool busy = false;
+        private bool isPreview = false;
 
         private ListBox stepList;
         private Label lblTitle;
-        private Label lblRisk;
+        private RoundedBadge lblRisk;
         private Label lblSlotBanner;
+        private RoundedBadge lblDeviceBadge;
         private TextBox txtWhat;
         private TextBox txtRisk;
-        private Panel optPanel;
+        private CardPanel optPanel;
         private RichTextBox logBox;
         private Label lblProgress;
-        private ProgressBar progressBar;
+        private ModernProgressBar progressBar;
         private string lastProgressStage = "";
         private int lastLoggedPct = -10;
-        private Button btnRun;
-        private Button btnSkip;
-        private Button btnPrev;
-        private Button btnNext;
-        private Button btnSwitchAndroid;
-        private Button btnCleanAll;
-        private Button btnOpenPdf;
-        private Button btnOpenDisclaimer;
 
-        public MainForm(string repoRoot)
+        private ModernButton btnRebootIos;
+        private ModernButton btnSwitchAndroid;
+        private ModernButton btnRefreshStatus;
+        private ModernButton btnRun;
+        private ModernButton btnSkip;
+        private ModernButton btnPrev;
+        private ModernButton btnNext;
+        private ModernButton btnRestoreStock;
+        private ModernButton btnCleanAll;
+        private ModernButton btnOpenPdf;
+        private ModernButton btnOpenDisclaimer;
+        private ModernButton btnClearLog;
+
+        public MainForm(string repoRoot) : this(repoRoot, false)
         {
+        }
+
+        public MainForm(string repoRoot, bool previewMode)
+        {
+            isPreview = previewMode;
             ctx = new WizardContext();
             ctx.RepoRoot = repoRoot;
             ctx.AndroidSlot = StepEngine.LoadSavedSlot(repoRoot);
             steps = StepEngine.CreateSteps();
 
-            Text = "一加 Ace 5 Pro (pkr110) iOS 26 一键集成安装向导 — Stage 58i";
-            Size = new Size(1080, 740);
-            MinimumSize = new Size(940, 650);
+            Text = "一加 Ace 5 Pro (pkr110) iOS 26.6.2 双系统工具箱 — Stage 58i";
+            Size = new Size(1220, 800);
+            MinimumSize = new Size(1100, 700);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9f);
-            BackColor = Color.FromArgb(245, 247, 250);
+            BackColor = UiTheme.CanvasBg;
+            DoubleBuffered = true;
 
             BuildUI();
             RefreshStepList();
             SelectStep(0);
-            AppendLog("欢迎使用一加 Ace 5 Pro (pkr110) iOS 26 一键集成向导。");
-            AppendLog("安全提示：每一步执行前均需你明确阅读风险并点击同意；彻底退出恢复原厂 GPT 请运行根目录 restore-stock.cmd。");
-            AppendLog("当前记录的原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永久保护），对侧 iOS 槽位: Slot " + ctx.OppositeSlot());
+            AppendLog("欢迎使用一加 Ace 5 Pro (pkr110) iOS 26.6.2 双系统工具箱。");
+            AppendLog("[提示] 右上角支持「重启到 iOS 26」（自动检测是否已刷入及 RAM-boot / 对侧槽位启动方式）与「一键切回安卓」。");
+            AppendLog("[提示] 当前记录的原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永久保护），对侧槽位: Slot " + ctx.OppositeSlot() + "。");
+
+            if (isPreview)
+            {
+                lblDeviceBadge.Text = "安卓 Slot a  |  未刷入 iOS 26";
+                lblDeviceBadge.FillColor = Color.FromArgb(30, 64, 175);
+                AppendLog("[OK] 离线 vendor/ 上游依赖校验就绪，可按步骤执行或直接双系统切换。");
+                AppendLog("[进度 100%] 界面预览加载完成");
+            }
+            else
+            {
+                Shown += delegate { RefreshDeviceStatusAsync(false); };
+            }
         }
 
         private void BuildUI()
         {
-            Panel header = new Panel();
+            GradientPanel header = new GradientPanel();
             header.Dock = DockStyle.Top;
-            header.Height = 62;
-            header.BackColor = Color.FromArgb(15, 23, 42);
+            header.Height = 92;
+            header.StartColor = UiTheme.HeaderDark;
+            header.EndColor = UiTheme.HeaderAccent;
+            header.BottomAccentColor = UiTheme.SkyAccent;
+            header.BottomAccentHeight = 3;
+
             Label hTitle = new Label();
-            hTitle.Text = "一加 Ace 5 Pro (pkr110) iOS 26.6.2 一键安装向导";
+            hTitle.Text = "一加 Ace 5 Pro (pkr110)  ·  iOS 26.6.2 双系统工具箱";
             hTitle.ForeColor = Color.White;
-            hTitle.Font = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Bold);
-            hTitle.Location = new Point(16, 10);
+            hTitle.BackColor = Color.Transparent;
+            hTitle.Font = new Font("Microsoft YaHei UI", 12.8f, FontStyle.Bold);
+            hTitle.Location = new Point(20, 13);
             hTitle.AutoSize = true;
+
             lblSlotBanner = new Label();
-            lblSlotBanner.ForeColor = Color.FromArgb(125, 211, 252);
-            lblSlotBanner.Font = new Font("Microsoft YaHei UI", 8.8f);
-            lblSlotBanner.Location = new Point(18, 37);
+            lblSlotBanner.ForeColor = Color.FromArgb(186, 230, 253);
+            lblSlotBanner.BackColor = Color.Transparent;
+            lblSlotBanner.Font = new Font("Microsoft YaHei UI", 8.6f);
+            lblSlotBanner.Location = new Point(22, 42);
             lblSlotBanner.AutoSize = true;
-            lblSlotBanner.Text = "原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永不覆盖） | 对侧槽位: Slot " + ctx.OppositeSlot() + " | 恢复原厂请用 restore-stock.cmd";
-            header.Controls.Add(hTitle);
-            header.Controls.Add(lblSlotBanner);
+            lblSlotBanner.Text = "原厂安卓: Slot " + ctx.AndroidSlot + "（永久保护）  ·  对侧槽位: Slot " + ctx.OppositeSlot() + "  ·  Stage 58i";
+
+            lblDeviceBadge = new RoundedBadge();
+            lblDeviceBadge.Location = new Point(22, 63);
+            lblDeviceBadge.Size = new Size(340, 21);
+            lblDeviceBadge.CornerRadius = 10;
+            lblDeviceBadge.FillColor = Color.FromArgb(51, 65, 85);
+            lblDeviceBadge.BorderColor = Color.FromArgb(100, 116, 139);
+            lblDeviceBadge.TextColor = Color.FromArgb(241, 245, 249);
+            lblDeviceBadge.Font = new Font("Microsoft YaHei UI", 7.9f, FontStyle.Bold);
+            lblDeviceBadge.Text = "正在检测手机连接状态...";
+
+            btnRebootIos = new ModernButton {
+                Text = "重启到 iOS 26", Size = new Size(126, 38),
+                FillColor = UiTheme.PrimaryIndigo, HoverColor = Color.FromArgb(99, 102, 241),
+                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold)
+            };
+            btnRebootIos.Click += delegate { RunRebootToIos(); };
+
+            btnSwitchAndroid = new ModernButton {
+                Text = "一键切回安卓", Size = new Size(118, 38),
+                FillColor = UiTheme.Emerald, HoverColor = Color.FromArgb(16, 185, 129),
+                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold)
+            };
+            btnSwitchAndroid.Click += delegate { RunQuickSwitchAndroid(); };
+
+            btnRefreshStatus = new ModernButton {
+                Text = "检测状态", Size = new Size(88, 38),
+                FillColor = Color.FromArgb(51, 65, 85), HoverColor = Color.FromArgb(71, 85, 105),
+                BorderColor = Color.FromArgb(148, 163, 184), CornerRadius = 8,
+                Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold)
+            };
+            btnRefreshStatus.Click += delegate { RefreshDeviceStatusAsync(true); };
+
+            Action layoutHeaderButtons = delegate {
+                int right = header.ClientSize.Width - 20;
+                int y = (header.ClientSize.Height - 3 - btnRebootIos.Height) / 2;
+                btnRefreshStatus.Location = new Point(right - btnRefreshStatus.Width, y);
+                btnSwitchAndroid.Location = new Point(btnRefreshStatus.Left - 8 - btnSwitchAndroid.Width, y);
+                btnRebootIos.Location = new Point(btnSwitchAndroid.Left - 8 - btnRebootIos.Width, y);
+            };
+            header.Resize += delegate { layoutHeaderButtons(); };
+            header.Controls.AddRange(new Control[] { hTitle, lblSlotBanner, lblDeviceBadge, btnRebootIos, btnSwitchAndroid, btnRefreshStatus });
             Controls.Add(header);
+            layoutHeaderButtons();
 
             Panel bottom = new Panel();
             bottom.Dock = DockStyle.Bottom;
-            bottom.Height = 56;
+            bottom.Height = 62;
             bottom.BackColor = Color.White;
-            bottom.BorderStyle = BorderStyle.FixedSingle;
+            bottom.Paint += delegate(object s, PaintEventArgs pe) {
+                using (Pen p = new Pen(UiTheme.CardBorder, 1f))
+                    pe.Graphics.DrawLine(p, 0, 0, bottom.Width, 0);
+            };
             Controls.Add(bottom);
             BuildBottomButtons(bottom);
 
-            SplitContainer split = new SplitContainer();
-            split.Dock = DockStyle.Fill;
-            split.SplitterDistance = 285;
-            split.FixedPanel = FixedPanel.Panel1;
-            Controls.Add(split);
-            split.BringToFront();
+            Panel sideHost = new Panel { Dock = DockStyle.Left, Width = 300, BackColor = UiTheme.SidebarBg };
+            Panel sideBorder = new Panel { Dock = DockStyle.Right, Width = 1, BackColor = UiTheme.CardBorder };
+            Panel sideContent = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.SidebarBg };
+            sideHost.Controls.Add(sideContent);
+            sideHost.Controls.Add(sideBorder);
 
+            Panel rightHost = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.CanvasBg };
+            Controls.Add(rightHost);
+            Controls.Add(sideHost);
+            rightHost.BringToFront();
+
+            BuildSidebar(sideContent);
+            BuildRightPanel(rightHost);
+        }
+
+        private void BuildSidebar(Panel panel)
+        {
+            panel.BackColor = UiTheme.SidebarBg;
+            Label sideHeader = new Label {
+                Text = "安装与构建流程（共 " + steps.Count + " 步）",
+                Dock = DockStyle.Top, Height = 36, BackColor = UiTheme.SidebarBg,
+                ForeColor = UiTheme.TextSecondary, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
+                TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(14, 2, 0, 0)
+            };
             stepList = new ListBox();
             stepList.Dock = DockStyle.Fill;
-            stepList.Font = new Font("Microsoft YaHei UI", 9f);
-            stepList.ItemHeight = 32;
+            stepList.BackColor = UiTheme.SidebarBg;
+            stepList.BorderStyle = BorderStyle.None;
+            stepList.DrawMode = DrawMode.OwnerDrawFixed;
+            stepList.ItemHeight = 48;
             stepList.IntegralHeight = false;
+            stepList.DrawItem += DrawStepItem;
             stepList.SelectedIndexChanged += delegate {
                 if (!busy && stepList.SelectedIndex >= 0 && stepList.SelectedIndex != currentIdx)
                     SelectStep(stepList.SelectedIndex);
             };
-            split.Panel1.Controls.Add(stepList);
-            BuildRightPanel(split.Panel2);
+            panel.Controls.Add(stepList);
+            panel.Controls.Add(sideHeader);
+        }
+
+        private void DrawStepItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0 || e.Index >= steps.Count) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+            WizardStep st = steps[e.Index];
+            bool selected = ((e.State & DrawItemState.Selected) == DrawItemState.Selected);
+            Rectangle row = e.Bounds;
+
+            using (SolidBrush bg = new SolidBrush(selected ? UiTheme.SidebarSelectBg : UiTheme.SidebarBg))
+                g.FillRectangle(bg, row);
+            if (selected)
+            {
+                using (SolidBrush bar = new SolidBrush(UiTheme.PrimaryBlue))
+                    g.FillRectangle(bar, row.X, row.Y + 4, 4, row.Height - 8);
+            }
+            using (Pen sep = new Pen(Color.FromArgb(226, 232, 240), 1f))
+                g.DrawLine(sep, row.X + 12, row.Bottom - 1, row.Right - 12, row.Bottom - 1);
+
+            Color circleColor = Color.FromArgb(203, 213, 225);
+            Color circleText = Color.FromArgb(51, 65, 85);
+            string glyph = st.Index.ToString();
+            string subTag = "待执行";
+            Color tagColor = UiTheme.TextMuted;
+
+            if (st.Status == StepStatus.Running) { circleColor = UiTheme.PrimaryBlue; circleText = Color.White; glyph = "●"; subTag = "进行中"; tagColor = UiTheme.PrimaryBlue; }
+            else if (st.Status == StepStatus.Done) { circleColor = UiTheme.Emerald; circleText = Color.White; glyph = "✓"; subTag = "已完成"; tagColor = UiTheme.Emerald; }
+            else if (st.Status == StepStatus.Skipped) { circleColor = Color.FromArgb(148, 163, 184); circleText = Color.White; glyph = "–"; subTag = "已跳过"; tagColor = Color.FromArgb(100, 116, 139); }
+            else if (st.Status == StepStatus.Failed) { circleColor = UiTheme.DangerRed; circleText = Color.White; glyph = "!"; subTag = "失败，请看日志"; tagColor = UiTheme.DangerRed; }
+            else if (selected) { circleColor = UiTheme.PrimaryBlue; circleText = Color.White; }
+
+            Rectangle badgeRc = new Rectangle(row.X + 12, row.Y + 11, 26, 26);
+            using (SolidBrush cb = new SolidBrush(circleColor))
+                g.FillEllipse(cb, badgeRc);
+            using (Font gf = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold))
+                TextRenderer.DrawText(g, glyph, gf, badgeRc, circleText, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+            string cleanTitle = st.Title;
+            int dotPos = cleanTitle.IndexOf(". ");
+            if (dotPos >= 0 && dotPos <= 3) cleanTitle = cleanTitle.Substring(dotPos + 2);
+
+            Rectangle titleRc = new Rectangle(row.X + 46, row.Y + 6, row.Width - 54, 20);
+            Rectangle tagRc = new Rectangle(row.X + 46, row.Y + 26, row.Width - 54, 16);
+            using (Font tf = new Font("Microsoft YaHei UI", 8.8f, selected ? FontStyle.Bold : FontStyle.Regular))
+                TextRenderer.DrawText(g, cleanTitle, tf, titleRc, selected ? Color.FromArgb(12, 74, 110) : UiTheme.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            using (Font sf = new Font("Microsoft YaHei UI", 7.6f))
+                TextRenderer.DrawText(g, subTag, sf, tagRc, tagColor, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
 
         private void BuildBottomButtons(Panel bottom)
         {
-            btnOpenPdf = new Button { Text = "PDF 指南", Location = new Point(12, 12), Size = new Size(78, 32) };
+            btnOpenPdf = new ModernButton {
+                Text = "PDF 指南", Location = new Point(14, 14), Size = new Size(76, 34),
+                FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder,
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular)
+            };
             btnOpenPdf.Click += delegate { OpenRepoFile(@"Documentation\PKR110-iOS26-Guide.pdf"); };
-            btnOpenDisclaimer = new Button { Text = "免责声明", Location = new Point(96, 12), Size = new Size(78, 32) };
+
+            btnOpenDisclaimer = new ModernButton {
+                Text = "免责声明", Location = new Point(96, 14), Size = new Size(76, 34),
+                FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder,
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular)
+            };
             btnOpenDisclaimer.Click += delegate { OpenRepoFile("DISCLAIMER.md"); };
-            btnSwitchAndroid = new Button { Text = "切回原厂安卓", Location = new Point(180, 12), Size = new Size(98, 32), BackColor = Color.FromArgb(220, 252, 231) };
-            btnSwitchAndroid.Click += delegate { RunQuickSwitchAndroid(); };
-            btnCleanAll = new Button {
-                Text = "一键清除所有", Location = new Point(284, 12), Size = new Size(104, 32),
-                BackColor = Color.FromArgb(254, 226, 226), ForeColor = Color.FromArgb(185, 28, 28),
-                FlatStyle = FlatStyle.Flat, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold)
+
+            btnRestoreStock = new ModernButton {
+                Text = "彻底还原原厂", Location = new Point(178, 14), Size = new Size(100, 34),
+                FillColor = Color.FromArgb(255, 247, 237), ForeColor = Color.FromArgb(194, 65, 12),
+                BorderColor = Color.FromArgb(253, 186, 116),
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold)
+            };
+            btnRestoreStock.Click += delegate { RunRestoreStockCmd(); };
+
+            btnCleanAll = new ModernButton {
+                Text = "一键清除缓存", Location = new Point(284, 14), Size = new Size(100, 34),
+                FillColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(185, 28, 28),
+                BorderColor = Color.FromArgb(252, 165, 165),
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold)
             };
             btnCleanAll.Click += delegate { RunCleanAll(); };
 
-            btnPrev = new Button { Text = "上一步", Location = new Point(540, 12), Size = new Size(76, 32), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnPrev = new ModernButton {
+                Text = "上一步", Size = new Size(68, 34),
+                FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder,
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular)
+            };
             btnPrev.Click += delegate { if (currentIdx > 0) SelectStep(currentIdx - 1); };
-            btnNext = new Button { Text = "下一步", Location = new Point(622, 12), Size = new Size(76, 32), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+
+            btnNext = new ModernButton {
+                Text = "下一步", Size = new Size(68, 34),
+                FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder,
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular)
+            };
             btnNext.Click += delegate { if (currentIdx < steps.Count - 1) SelectStep(currentIdx + 1); };
-            btnSkip = new Button { Text = "跳过此步", Location = new Point(704, 12), Size = new Size(82, 32), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            btnSkip.Click += delegate { steps[currentIdx].Status = StepStatus.Skipped; RefreshStepList(); if (currentIdx < steps.Count - 1) SelectStep(currentIdx + 1); };
-            btnRun = new Button {
-                Text = "我已知晓风险，同意执行此步", Location = new Point(794, 11), Size = new Size(260, 34),
-                BackColor = Color.FromArgb(2, 132, 199), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
-                Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold), Anchor = AnchorStyles.Top | AnchorStyles.Right
+
+            btnSkip = new ModernButton {
+                Text = "跳过此步", Size = new Size(76, 34),
+                FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextSecondary, BorderColor = UiTheme.CardBorder,
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular)
+            };
+            btnSkip.Click += delegate {
+                steps[currentIdx].Status = StepStatus.Skipped;
+                RefreshStepList();
+                if (currentIdx < steps.Count - 1) SelectStep(currentIdx + 1);
+            };
+
+            btnRun = new ModernButton {
+                Text = "我已知晓风险，同意执行此步", Size = new Size(234, 38),
+                FillColor = UiTheme.PrimaryBlue, HoverColor = Color.FromArgb(3, 105, 161),
+                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.9f, FontStyle.Bold)
             };
             btnRun.Click += delegate { ConfirmAndRunCurrentStep(); };
 
-            bottom.Controls.AddRange(new Control[] { btnOpenPdf, btnOpenDisclaimer, btnSwitchAndroid, btnCleanAll, btnPrev, btnNext, btnSkip, btnRun });
+            Action layoutBottom = delegate {
+                int right = bottom.ClientSize.Width - 14;
+                btnRun.Location = new Point(right - btnRun.Width, 12);
+                btnSkip.Location = new Point(btnRun.Left - 6 - btnSkip.Width, 14);
+                btnNext.Location = new Point(btnSkip.Left - 6 - btnNext.Width, 14);
+                btnPrev.Location = new Point(btnNext.Left - 6 - btnPrev.Width, 14);
+            };
+            bottom.Resize += delegate { layoutBottom(); };
+            bottom.Controls.AddRange(new Control[] { btnOpenPdf, btnOpenDisclaimer, btnRestoreStock, btnCleanAll, btnPrev, btnNext, btnSkip, btnRun });
+            layoutBottom();
         }
 
         private void BuildRightPanel(Control parent)
         {
-            Panel topCard = new Panel { Dock = DockStyle.Top, Height = 266, Padding = new Padding(14), BackColor = Color.White };
-            lblTitle = new Label { Location = new Point(14, 12), Size = new Size(540, 26), Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold), ForeColor = Color.FromArgb(15, 23, 42) };
-            lblRisk = new Label { Location = new Point(560, 13), Size = new Size(190, 24), TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.White, Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold), Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            Label lWhat = new Label { Text = "【这一步会做什么】", Location = new Point(14, 46), AutoSize = true, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold), ForeColor = Color.FromArgb(12, 74, 110) };
-            txtWhat = new TextBox { Location = new Point(14, 67), Size = new Size(736, 58), Multiline = true, ReadOnly = true, BackColor = Color.FromArgb(248, 250, 252), BorderStyle = BorderStyle.FixedSingle, ScrollBars = ScrollBars.Vertical, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            Label lRisk = new Label { Text = "【风险提示与前置要求】", Location = new Point(14, 132), AutoSize = true, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold), ForeColor = Color.FromArgb(185, 28, 28) };
-            txtRisk = new TextBox { Location = new Point(14, 153), Size = new Size(736, 52), Multiline = true, ReadOnly = true, BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(127, 29, 29), BorderStyle = BorderStyle.FixedSingle, ScrollBars = ScrollBars.Vertical, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            optPanel = new Panel { Location = new Point(14, 212), Size = new Size(736, 46), BackColor = Color.FromArgb(241, 245, 249), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            topCard.Controls.AddRange(new Control[] { lblTitle, lblRisk, lWhat, txtWhat, lRisk, txtRisk, optPanel });
+            parent.BackColor = UiTheme.CanvasBg;
 
+            Panel topWrap = new Panel { Dock = DockStyle.Top, Height = 286, BackColor = UiTheme.CanvasBg, Padding = new Padding(14, 12, 14, 8) };
+            CardPanel topCard = new CardPanel { Dock = DockStyle.Fill, FillColor = Color.White, BorderColor = UiTheme.CardBorder, CornerRadius = 10 };
+            topWrap.Controls.Add(topCard);
+
+            lblTitle = new Label { Location = new Point(18, 14), Size = new Size(540, 28), Font = new Font("Microsoft YaHei UI", 12.2f, FontStyle.Bold), ForeColor = UiTheme.TextPrimary, BackColor = Color.White, AutoEllipsis = true };
+            lblRisk = new RoundedBadge { Size = new Size(204, 26), CornerRadius = 12 };
+
+            CardPanel whatBox = new CardPanel {
+                Location = new Point(18, 50), Size = new Size(600, 68),
+                FillColor = Color.FromArgb(240, 249, 255), BorderColor = Color.FromArgb(186, 230, 253),
+                LeftAccentColor = UiTheme.PrimaryBlue, LeftAccentWidth = 4, CornerRadius = 8
+            };
+            Label lWhat = new Label { Text = "这一步会做什么", Location = new Point(14, 6), AutoSize = true, Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold), ForeColor = Color.FromArgb(3, 105, 161), BackColor = Color.FromArgb(240, 249, 255) };
+            txtWhat = new TextBox { Location = new Point(14, 24), Size = new Size(572, 38), Multiline = true, ReadOnly = true, BackColor = Color.FromArgb(240, 249, 255), ForeColor = Color.FromArgb(15, 23, 42), BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.None };
+            whatBox.Controls.AddRange(new Control[] { lWhat, txtWhat });
+
+            CardPanel riskBox = new CardPanel {
+                Location = new Point(18, 126), Size = new Size(600, 66),
+                FillColor = Color.FromArgb(254, 242, 242), BorderColor = Color.FromArgb(254, 202, 202),
+                LeftAccentColor = UiTheme.DangerRed, LeftAccentWidth = 4, CornerRadius = 8
+            };
+            Label lRisk = new Label { Text = "风险提示与前置要求", Location = new Point(14, 6), AutoSize = true, Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold), ForeColor = Color.FromArgb(185, 28, 28), BackColor = Color.FromArgb(254, 242, 242) };
+            txtRisk = new TextBox { Location = new Point(14, 24), Size = new Size(572, 36), Multiline = true, ReadOnly = true, BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(127, 29, 29), BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.None };
+            riskBox.Controls.AddRange(new Control[] { lRisk, txtRisk });
+
+            optPanel = new CardPanel {
+                Location = new Point(18, 200), Size = new Size(600, 52),
+                FillColor = Color.FromArgb(248, 250, 252), BorderColor = UiTheme.CardBorder,
+                CornerRadius = 8
+            };
+
+            Action layoutTopCard = delegate {
+                int w = Math.Max(320, topCard.ClientSize.Width - 36);
+                lblRisk.Location = new Point(18 + w - lblRisk.Width, 15);
+                lblTitle.Size = new Size(Math.Max(180, w - lblRisk.Width - 12), 28);
+                whatBox.Size = new Size(w, 68);
+                txtWhat.Size = new Size(Math.Max(180, w - 26), 38);
+                riskBox.Size = new Size(w, 66);
+                txtRisk.Size = new Size(Math.Max(180, w - 26), 36);
+                optPanel.Size = new Size(w, 52);
+            };
+            topCard.Resize += delegate { layoutTopCard(); };
+            topCard.Controls.AddRange(new Control[] { lblTitle, lblRisk, whatBox, riskBox, optPanel });
+
+            Panel progWrap = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = UiTheme.CanvasBg };
             lblProgress = new Label {
-                Dock = DockStyle.Top, Height = 24, BackColor = Color.FromArgb(226, 232, 240),
-                ForeColor = Color.FromArgb(15, 23, 42), Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold),
-                TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(10, 0, 0, 0),
-                Text = "就绪 — 选择左侧步骤并点击右下角按钮开始"
+                Location = new Point(16, 2), Size = new Size(500, 20),
+                BackColor = UiTheme.CanvasBg, ForeColor = UiTheme.TextSecondary,
+                Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold),
+                Text = "就绪 — 选择左侧步骤执行，或使用右上角双系统快捷开关"
             };
-            progressBar = new ProgressBar { Dock = DockStyle.Top, Height = 18, Style = ProgressBarStyle.Continuous };
+            btnClearLog = new ModernButton {
+                Text = "清空日志", Size = new Size(76, 22),
+                FillColor = Color.FromArgb(226, 232, 240), ForeColor = UiTheme.TextSecondary,
+                BorderColor = Color.FromArgb(203, 213, 225),
+                CornerRadius = 5, Font = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Regular)
+            };
+            btnClearLog.Click += delegate { logBox.Clear(); AppendLog("[提示] 日志已清空。"); };
+            progressBar = new ModernProgressBar { Location = new Point(14, 27), Size = new Size(500, 12), TrackColor = Color.FromArgb(203, 213, 225) };
+
+            Action layoutProg = delegate {
+                int w = Math.Max(200, progWrap.ClientSize.Width - 28);
+                btnClearLog.Location = new Point(14 + w - btnClearLog.Width, 1);
+                lblProgress.Size = new Size(Math.Max(120, w - btnClearLog.Width - 10), 20);
+                progressBar.Size = new Size(w, 12);
+            };
+            progWrap.Resize += delegate { layoutProg(); };
+            progWrap.Controls.AddRange(new Control[] { lblProgress, btnClearLog, progressBar });
+
+            Panel logWrap = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.CanvasBg, Padding = new Padding(14, 0, 14, 12) };
+            CardPanel logCard = new CardPanel { Dock = DockStyle.Fill, FillColor = UiTheme.TerminalBg, BorderColor = Color.FromArgb(30, 41, 59), CornerRadius = 10, Padding = new Padding(10, 8, 10, 8) };
             logBox = new RichTextBox {
-                Dock = DockStyle.Fill, ReadOnly = true, BackColor = Color.FromArgb(15, 23, 42),
-                ForeColor = Color.FromArgb(226, 232, 240), Font = new Font("Consolas", 9f), BorderStyle = BorderStyle.None
+                Dock = DockStyle.Fill, ReadOnly = true, BackColor = UiTheme.TerminalBg,
+                ForeColor = UiTheme.TerminalFg, Font = new Font("Consolas", 9.0f), BorderStyle = BorderStyle.None
             };
-            parent.Controls.Add(logBox);
-            parent.Controls.Add(progressBar);
-            parent.Controls.Add(lblProgress);
-            parent.Controls.Add(topCard);
+            logCard.Controls.Add(logBox);
+            logWrap.Controls.Add(logCard);
+
+            parent.Controls.Add(logWrap);
+            parent.Controls.Add(progWrap);
+            parent.Controls.Add(topWrap);
+            layoutTopCard();
+            layoutProg();
         }
 
         private void RefreshStepList()
         {
-            int sel = currentIdx;
-            stepList.BeginUpdate();
-            stepList.Items.Clear();
-            foreach (WizardStep st in steps)
-            {
-                string tag = "[待执行]";
-                if (st.Status == StepStatus.Running) tag = "[进行中]";
-                else if (st.Status == StepStatus.Done) tag = "[已完成]";
-                else if (st.Status == StepStatus.Skipped) tag = "[已跳过]";
-                else if (st.Status == StepStatus.Failed) tag = "[失败!]";
-                stepList.Items.Add(tag + " " + st.Title);
-            }
-            if (sel >= 0 && sel < stepList.Items.Count) stepList.SelectedIndex = sel;
-            stepList.EndUpdate();
-            lblSlotBanner.Text = "原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永不覆盖） | 对侧槽位: Slot " + ctx.OppositeSlot() + " | 恢复原厂请用 restore-stock.cmd";
+            if (stepList == null) return;
+            stepList.Invalidate();
+            lblSlotBanner.Text = "原厂安卓: Slot " + ctx.AndroidSlot + "（永久保护）  ·  对侧槽位: Slot " + ctx.OppositeSlot() + "  ·  Stage 58i";
         }
 
         private void SelectStep(int idx)
@@ -193,22 +434,29 @@ namespace Pkr110Launcher
             WizardStep st = steps[idx];
             lblTitle.Text = st.Title;
             lblRisk.Text = st.RiskLabel;
-            lblRisk.BackColor = ColorTranslator.FromHtml(st.RiskColorHex);
+            lblRisk.FillColor = ColorTranslator.FromHtml(st.RiskColorHex);
             txtWhat.Text = st.WhatItDoes;
             txtRisk.Text = st.Risks;
-            btnPrev.Enabled = (idx > 0);
-            btnNext.Enabled = (idx < steps.Count - 1);
+            btnPrev.Enabled = (idx > 0 && !busy);
+            btnNext.Enabled = (idx < steps.Count - 1 && !busy);
+            if (stepList.Items.Count != steps.Count)
+            {
+                stepList.Items.Clear();
+                foreach (WizardStep s in steps) stepList.Items.Add(s.Title);
+            }
             if (stepList.SelectedIndex != idx) stepList.SelectedIndex = idx;
+            stepList.Invalidate();
             BuildStepOptions(st.Id);
         }
 
         private void BuildStepOptions(string id)
         {
             optPanel.Controls.Clear();
+            Color optBg = Color.FromArgb(248, 250, 252);
             if (id == "dl_ipsw")
             {
-                Button bPick = new Button { Text = "选择本地 .ipsw（跳过下载）", Location = new Point(10, 9), Size = new Size(190, 28) };
-                Label lInfo = new Label { Text = string.IsNullOrEmpty(ctx.IpswPath) ? "默认从官方 Apple CDN 下载到 inputs\\" : ("已选: " + Path.GetFileName(ctx.IpswPath)), Location = new Point(210, 14), AutoSize = true };
+                Button bPick = new Button { Text = "选择本地 .ipsw（跳过下载）", Location = new Point(12, 11), Size = new Size(192, 30) };
+                Label lInfo = new Label { Text = string.IsNullOrEmpty(ctx.IpswPath) ? "默认从官方 Apple CDN 下载到 inputs\\" : ("已选: " + Path.GetFileName(ctx.IpswPath)), Location = new Point(214, 16), AutoSize = true, BackColor = optBg, ForeColor = UiTheme.TextPrimary };
                 bPick.Click += delegate {
                     OpenFileDialog d = new OpenFileDialog { Filter = "iOS 固件 (*.ipsw)|*.ipsw|所有文件 (*.*)|*.*" };
                     if (d.ShowDialog() == DialogResult.OK) { ctx.IpswPath = d.FileName; lInfo.Text = "已选: " + Path.GetFileName(d.FileName); }
@@ -231,22 +479,16 @@ namespace Pkr110Launcher
                     catch { }
                 }
                 bool hasLocalUnpackMeta = File.Exists(Path.Combine(ctx.RepoRoot, @"out\ipsw-unpacked\UNPACK_LOCATION.txt"));
-                Button bPick = new Button { Text = "选择本地 .ipsw", Location = new Point(10, 9), Size = new Size(122, 28) };
+                Button bPick = new Button { Text = "选择本地 .ipsw", Location = new Point(12, 11), Size = new Size(124, 30) };
                 Label lInfo = new Label {
                     Text = string.IsNullOrEmpty(ctx.IpswPath)
                         ? (hasLocalUnpackMeta ? "检测到本地解包缓存（将自动复用）" : "未选（优先沿用本地缓存）")
                         : (hasLocalUnpackMeta ? ("有缓存 | " + Path.GetFileName(ctx.IpswPath)) : ("IPSW: " + Path.GetFileName(ctx.IpswPath))),
-                    Location = new Point(138, 14), Size = new Size(278, 20), AutoEllipsis = true,
-                    ForeColor = hasLocalUnpackMeta ? Color.FromArgb(22, 101, 52) : Color.FromArgb(15, 23, 42)
+                    Location = new Point(144, 16), Size = new Size(276, 20), AutoEllipsis = true, BackColor = optBg,
+                    ForeColor = hasLocalUnpackMeta ? Color.FromArgb(22, 101, 52) : UiTheme.TextPrimary
                 };
-                CheckBox cbApfs = new CheckBox {
-                    Text = "同时组装 APFS 镜像", Checked = ctx.MakeApfs,
-                    Location = new Point(422, 12), AutoSize = true
-                };
-                CheckBox cbForce = new CheckBox {
-                    Text = "强制重解（忽略缓存）", Checked = ctx.ForceUnpackIpsw,
-                    Location = new Point(574, 12), AutoSize = true
-                };
+                CheckBox cbApfs = new CheckBox { Text = "同时组装 APFS 镜像", Checked = ctx.MakeApfs, Location = new Point(428, 15), AutoSize = true, BackColor = optBg };
+                CheckBox cbForce = new CheckBox { Text = "强制重解（忽略缓存）", Checked = ctx.ForceUnpackIpsw, Location = new Point(588, 15), AutoSize = true, BackColor = optBg };
                 cbApfs.CheckedChanged += delegate { ctx.MakeApfs = cbApfs.Checked; };
                 cbForce.CheckedChanged += delegate { ctx.ForceUnpackIpsw = cbForce.Checked; };
                 bPick.Click += delegate {
@@ -264,29 +506,19 @@ namespace Pkr110Launcher
                 }
                 bool hasTwrp = !string.IsNullOrEmpty(ctx.TwrpPath) && File.Exists(ctx.TwrpPath);
                 bool hasBuiltIn = !string.IsNullOrEmpty(StepEngine.FindBuiltInTwrpArchive(ctx.RepoRoot));
-                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(10, 9), Size = new Size(142, 28) };
+                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(12, 11), Size = new Size(146, 30) };
                 Label lUrl = new Label {
-                    Text = hasTwrp
-                        ? ("已复用: " + Path.GetFileName(ctx.TwrpPath))
-                        : (hasBuiltIn ? "已内置离线 TWRP（无需下载）" : "自定义URL:"),
-                    Location = new Point(158, 14), Size = new Size(220, 20), AutoEllipsis = true,
-                    ForeColor = (hasTwrp || hasBuiltIn) ? Color.FromArgb(22, 101, 52) : Color.FromArgb(15, 23, 42)
+                    Text = hasTwrp ? ("已复用: " + Path.GetFileName(ctx.TwrpPath)) : (hasBuiltIn ? "已内置离线 TWRP（无需下载）" : "自定义URL:"),
+                    Location = new Point(166, 16), Size = new Size(218, 20), AutoEllipsis = true, BackColor = optBg,
+                    ForeColor = (hasTwrp || hasBuiltIn) ? Color.FromArgb(22, 101, 52) : UiTheme.TextPrimary
                 };
-                TextBox tUrl = new TextBox { Text = ctx.TwrpUrl, Location = new Point(382, 11), Size = new Size(224, 24) };
+                TextBox tUrl = new TextBox { Text = ctx.TwrpUrl, Location = new Point(392, 14), Size = new Size(232, 24) };
                 tUrl.TextChanged += delegate { ctx.TwrpUrl = tUrl.Text.Trim(); };
-                CheckBox cbForce = new CheckBox {
-                    Text = hasBuiltIn ? "强制重新解压" : "强制重新下载", Checked = ctx.ForceDownloadTwrp,
-                    Location = new Point(614, 12), AutoSize = true
-                };
+                CheckBox cbForce = new CheckBox { Text = hasBuiltIn ? "强制重新解压" : "强制重新下载", Checked = ctx.ForceDownloadTwrp, Location = new Point(636, 15), AutoSize = true, BackColor = optBg };
                 cbForce.CheckedChanged += delegate { ctx.ForceDownloadTwrp = cbForce.Checked; };
                 bPick.Click += delegate {
                     OpenFileDialog d = new OpenFileDialog { Filter = "TWRP 镜像 (*.img)|*.img|所有文件 (*.*)|*.*" };
-                    if (d.ShowDialog() == DialogResult.OK)
-                    {
-                        ctx.TwrpPath = d.FileName;
-                        ctx.ForceDownloadTwrp = false;
-                        BuildStepOptions("dl_twrp");
-                    }
+                    if (d.ShowDialog() == DialogResult.OK) { ctx.TwrpPath = d.FileName; ctx.ForceDownloadTwrp = false; BuildStepOptions("dl_twrp"); }
                 };
                 optPanel.Controls.AddRange(new Control[] { bPick, lUrl, tUrl, cbForce });
             }
@@ -297,17 +529,19 @@ namespace Pkr110Launcher
                     Text = pc.IsComplete
                         ? string.Format("已检测到本地提取缓存（{0} {1}, {2} 个固件包），将直接复用", string.IsNullOrEmpty(pc.Device) ? "pkr110" : pc.Device, pc.Slot, pc.TarCount)
                         : "未检测到完整提取缓存，执行时将通过 Root ADB 只读拉取",
-                    Location = new Point(12, 14), Size = new Size(510, 20), AutoEllipsis = true,
-                    ForeColor = pc.IsComplete ? Color.FromArgb(22, 101, 52) : Color.FromArgb(71, 85, 105)
+                    Location = new Point(14, 16), Size = new Size(540, 20), AutoEllipsis = true, BackColor = optBg,
+                    ForeColor = pc.IsComplete ? Color.FromArgb(22, 101, 52) : UiTheme.TextSecondary
                 };
-                CheckBox cbForce = new CheckBox {
-                    Text = "强制重新提取（忽略缓存）", Checked = ctx.ForcePullPhone,
-                    Location = new Point(536, 12), AutoSize = true
-                };
+                CheckBox cbForce = new CheckBox { Text = "强制重新提取（忽略缓存）", Checked = ctx.ForcePullPhone, Location = new Point(564, 15), AutoSize = true, BackColor = optBg };
                 cbForce.CheckedChanged += delegate { ctx.ForcePullPhone = cbForce.Checked; };
                 optPanel.Controls.AddRange(new Control[] { lInfo, cbForce });
             }
-            else if (id == "twrp")
+            else { BuildStepOptionsPart2(id, optBg); }
+        }
+
+        private void BuildStepOptionsPart2(string id, Color optBg)
+        {
+            if (id == "twrp")
             {
                 if (string.IsNullOrEmpty(ctx.TwrpPath) || !File.Exists(ctx.TwrpPath))
                 {
@@ -324,32 +558,24 @@ namespace Pkr110Launcher
                 }
                 bool kernelLess = StepEngine.IsKernelLessRecoveryImage(ctx.TwrpPath);
                 if (kernelLess) ctx.TwrpBootOnly = false;
-
-                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(10, 9), Size = new Size(138, 28) };
+                Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(12, 11), Size = new Size(146, 30) };
                 CheckBox cb = new CheckBox {
                     Text = kernelLess
-                        ? ("检测到 GKI 2.0 recovery 镜像（无内核），将自动备份原厂 recovery 后刷入 recovery_" + ctx.AndroidSlot)
-                        : "仅临时启动 TWRP（fastboot boot，仅限带内核的 TWRP 镜像）",
-                    Checked = ctx.TwrpBootOnly,
-                    Enabled = !kernelLess,
-                    Location = new Point(158, 12),
-                    AutoSize = true
+                        ? ("检测到 GKI 2.0 无内核镜像，将自动备份原厂 recovery 后刷入 recovery_" + ctx.AndroidSlot)
+                        : "仅临时启动 TWRP（fastboot boot，仅限带内核镜像）",
+                    Checked = ctx.TwrpBootOnly, Enabled = !kernelLess, Location = new Point(168, 15), AutoSize = true, BackColor = optBg
                 };
                 cb.CheckedChanged += delegate { ctx.TwrpBootOnly = cb.Checked; };
                 bPick.Click += delegate {
                     OpenFileDialog d = new OpenFileDialog { Filter = "TWRP 镜像 (*.img)|*.img|所有文件 (*.*)|*.*" };
-                    if (d.ShowDialog() == DialogResult.OK)
-                    {
-                        ctx.TwrpPath = d.FileName;
-                        BuildStepOptions("twrp");
-                    }
+                    if (d.ShowDialog() == DialogResult.OK) { ctx.TwrpPath = d.FileName; BuildStepOptions("twrp"); }
                 };
                 optPanel.Controls.AddRange(new Control[] { bPick, cb });
             }
             else if (id == "shrink")
             {
-                Label l = new Label { Text = "分配给 iOS 的总容量 (GiB，保留 ≥32 GiB 安卓空间):", Location = new Point(12, 14), AutoSize = true };
-                NumericUpDown num = new NumericUpDown { Minimum = 32, Maximum = 512, Value = ctx.IosGib, Location = new Point(320, 11), Size = new Size(76, 24) };
+                Label l = new Label { Text = "分配给 iOS 的总容量 (GiB，保留 ≥32 GiB 安卓空间):", Location = new Point(14, 16), AutoSize = true, BackColor = optBg };
+                NumericUpDown num = new NumericUpDown { Minimum = 32, Maximum = 512, Value = ctx.IosGib, Location = new Point(328, 13), Size = new Size(76, 24) };
                 num.ValueChanged += delegate { ctx.IosGib = (int)num.Value; };
                 optPanel.Controls.Add(l); optPanel.Controls.Add(num);
             }
@@ -357,41 +583,49 @@ namespace Pkr110Launcher
             {
                 Label lInfo = new Label {
                     Text = "默认检测 darwin / darwin_var 已有有效 APFS 时自动跳过，保护现有 iOS 数据",
-                    Location = new Point(12, 14), Size = new Size(490, 20), AutoEllipsis = true,
+                    Location = new Point(14, 16), Size = new Size(510, 20), AutoEllipsis = true, BackColor = optBg,
                     ForeColor = Color.FromArgb(22, 101, 52)
                 };
-                CheckBox cbForce = new CheckBox {
-                    Text = "强制重写 iOS 分区（清空现有 iOS 数据）", Checked = ctx.ForceFlashIosPartitions,
-                    Location = new Point(508, 12), AutoSize = true
-                };
+                CheckBox cbForce = new CheckBox { Text = "强制重写 iOS 分区（清空现有 iOS 数据）", Checked = ctx.ForceFlashIosPartitions, Location = new Point(530, 15), AutoSize = true, BackColor = optBg };
                 cbForce.CheckedChanged += delegate { ctx.ForceFlashIosPartitions = cbForce.Checked; };
                 optPanel.Controls.AddRange(new Control[] { lInfo, cbForce });
             }
             else if (id == "boot")
             {
-                RadioButton rRam = new RadioButton { Text = "RAM-boot 内存无损测试（推荐，不动任何槽位）", Checked = ctx.UseRamBoot, Location = new Point(12, 12), AutoSize = true };
-                RadioButton rOpp = new RadioButton { Text = "刷入当前安卓对侧槽位 boot_" + ctx.OppositeSlot() + "（永不动安卓 boot_" + ctx.AndroidSlot + "）", Checked = !ctx.UseRamBoot, Location = new Point(310, 12), AutoSize = true };
+                RadioButton rRam = new RadioButton { Text = "RAM-boot 内存无损测试（推荐，不动任何槽位）", Checked = ctx.UseRamBoot, Location = new Point(14, 15), AutoSize = true, BackColor = optBg };
+                RadioButton rOpp = new RadioButton { Text = "刷入当前安卓对侧槽位 boot_" + ctx.OppositeSlot() + "（永不动安卓 boot_" + ctx.AndroidSlot + "）", Checked = !ctx.UseRamBoot, Location = new Point(332, 15), AutoSize = true, BackColor = optBg };
                 rRam.CheckedChanged += delegate { ctx.UseRamBoot = rRam.Checked; };
                 optPanel.Controls.Add(rRam); optPanel.Controls.Add(rOpp);
             }
             else
             {
-                optPanel.Controls.Add(new Label { Text = "此步骤无需额外配置，点击右下角「我已知晓风险，同意执行此步」即可开始。", Location = new Point(12, 14), AutoSize = true, ForeColor = Color.FromArgb(71, 85, 105) });
+                optPanel.Controls.Add(new Label { Text = "此步骤无需额外配置，点击右下角「我已知晓风险，同意执行此步」即可开始。", Location = new Point(14, 16), AutoSize = true, BackColor = optBg, ForeColor = UiTheme.TextSecondary });
             }
         }
 
         private void AppendLog(string line)
         {
-            if (IsDisposed) return;
+            if (IsDisposed || line == null) return;
             if (InvokeRequired) { BeginInvoke(new Action<string>(AppendLog), line); return; }
+            Color col = UiTheme.TerminalFg;
+            if (line.IndexOf("[完成]", StringComparison.Ordinal) >= 0 || line.IndexOf("[OK]", StringComparison.Ordinal) >= 0 || line.IndexOf("[沿用缓存]", StringComparison.Ordinal) >= 0)
+                col = Color.FromArgb(74, 222, 128);
+            else if (line.IndexOf("[错误]", StringComparison.Ordinal) >= 0 || line.IndexOf("[失败]", StringComparison.Ordinal) >= 0 || line.IndexOf("[异常]", StringComparison.Ordinal) >= 0 || line.IndexOf("ERROR", StringComparison.OrdinalIgnoreCase) >= 0)
+                col = Color.FromArgb(248, 113, 113);
+            else if (line.IndexOf("[警告]", StringComparison.Ordinal) >= 0 || line.IndexOf("[提示]", StringComparison.Ordinal) >= 0 || line.IndexOf("[跳过", StringComparison.Ordinal) >= 0)
+                col = Color.FromArgb(251, 191, 36);
+            else if (line.IndexOf("[进度", StringComparison.Ordinal) >= 0 || line.IndexOf("==========", StringComparison.Ordinal) >= 0 || line.IndexOf("===", StringComparison.Ordinal) >= 0 || line.IndexOf("[状态检测]", StringComparison.Ordinal) >= 0)
+                col = Color.FromArgb(56, 189, 248);
+
+            logBox.SelectionStart = logBox.TextLength;
+            logBox.SelectionLength = 0;
+            logBox.SelectionColor = col;
             logBox.AppendText(line + Environment.NewLine);
+            logBox.SelectionColor = UiTheme.TerminalFg;
             logBox.ScrollToCaret();
         }
 
-        private void SetProgress(int pct)
-        {
-            SetProgress(pct, null);
-        }
+        private void SetProgress(int pct) { SetProgress(pct, null); }
 
         private void SetProgress(int pct, string statusText)
         {
@@ -400,9 +634,7 @@ namespace Pkr110Launcher
             int clamped = Math.Max(0, Math.Min(100, pct));
             progressBar.Value = clamped;
             if (statusText != null && lblProgress != null)
-            {
-                lblProgress.Text = string.Format("进度 {0}%  |  {1}", clamped, statusText);
-            }
+                lblProgress.Text = string.Format("进度 {0}%  ·  {1}", clamped, statusText);
         }
 
         private void HandleProcessOutput(string line)
@@ -438,9 +670,48 @@ namespace Pkr110Launcher
             if (IsDisposed) return;
             if (InvokeRequired) { BeginInvoke(new Action<bool>(SetBusy), flag); return; }
             busy = flag;
-            btnRun.Enabled = !flag; btnSkip.Enabled = !flag; btnPrev.Enabled = !flag && currentIdx > 0; btnNext.Enabled = !flag && currentIdx < steps.Count - 1;
-            stepList.Enabled = !flag; btnSwitchAndroid.Enabled = !flag;
-            if (btnCleanAll != null) btnCleanAll.Enabled = !flag;
+            btnRun.Enabled = !flag; btnSkip.Enabled = !flag;
+            btnPrev.Enabled = !flag && currentIdx > 0;
+            btnNext.Enabled = !flag && currentIdx < steps.Count - 1;
+            stepList.Enabled = !flag;
+            btnRebootIos.Enabled = !flag;
+            btnSwitchAndroid.Enabled = !flag;
+            btnRefreshStatus.Enabled = !flag;
+            btnRestoreStock.Enabled = !flag;
+            btnCleanAll.Enabled = !flag;
+        }
+
+        private void UpdateDeviceBadge(IosDeviceProbeResult pr)
+        {
+            if (IsDisposed || pr == null) return;
+            if (InvokeRequired) { BeginInvoke(new Action<IosDeviceProbeResult>(UpdateDeviceBadge), pr); return; }
+            if (pr.ConnState == "android" && !string.IsNullOrEmpty(pr.CurrentSlot))
+                ctx.AndroidSlot = pr.CurrentSlot;
+            lblDeviceBadge.Text = pr.SummaryLine;
+            if (pr.ConnState == "ios_running")
+                lblDeviceBadge.FillColor = UiTheme.PrimaryIndigo;
+            else if (pr.ConnState == "android" && pr.HasIosInstalled)
+                lblDeviceBadge.FillColor = Color.FromArgb(30, 64, 175);
+            else if (pr.ConnState == "android")
+                lblDeviceBadge.FillColor = Color.FromArgb(6, 95, 70);
+            else if (pr.ConnState == "abl_fastboot" || pr.ConnState == "xnuloader_fastboot" || pr.ConnState == "twrp")
+                lblDeviceBadge.FillColor = Color.FromArgb(146, 64, 14);
+            else
+                lblDeviceBadge.FillColor = Color.FromArgb(51, 65, 85);
+            RefreshStepList();
+        }
+
+        private void RefreshDeviceStatusAsync(bool logVerbose)
+        {
+            if (busy || isPreview) return;
+            lblDeviceBadge.Text = "正在检测手机连接与 iOS 26 状态...";
+            lblDeviceBadge.FillColor = Color.FromArgb(51, 65, 85);
+            Thread th = new Thread(delegate() {
+                IosDeviceProbeResult pr = StepEngine.ProbeIosDeviceState(ctx, logVerbose ? (Action<string>)AppendLog : null);
+                UpdateDeviceBadge(pr);
+            });
+            th.IsBackground = true;
+            th.Start();
         }
 
         private void ConfirmAndRunCurrentStep()
@@ -457,8 +728,7 @@ namespace Pkr110Launcher
             SetBusy(true);
             st.Status = StepStatus.Running;
             RefreshStepList();
-            lastProgressStage = "";
-            lastLoggedPct = -10;
+            lastProgressStage = ""; lastLoggedPct = -10;
             SetProgress(0, "正在初始化: " + st.Title + " ...");
             Thread th = new Thread(delegate() {
                 bool ok = false;
@@ -506,28 +776,20 @@ namespace Pkr110Launcher
                 AdbRootCheckResult rootCheck = StepEngine.CheckAdbRoot(ctx, AppendLog);
                 if (!rootCheck.AdbFound)
                 {
-                    Invoke(new Action(delegate {
-                        MessageBox.Show(this, "未找到 adb.exe，请先执行步骤 1 安装 Android platform-tools。", "缺少 ADB 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }));
+                    Invoke(new Action(delegate { MessageBox.Show(this, "未找到 adb.exe，请先执行步骤 1 安装 Android platform-tools。", "缺少 ADB 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
                     return false;
                 }
                 if (!rootCheck.DeviceConnected)
                 {
-                    string devMsg = "未检测到已授权的 ADB 设备（" + rootCheck.Detail + "）。\n\n请按以下步骤检查：\n1. 用数据线连接手机与电脑（选择「传输文件」或保持默认）；\n2. 在手机「开发者选项」中开启「USB 调试」；\n3. 若手机弹出「是否允许 USB 调试」，请勾选一律允许并点击确定；\n4. 完成后重新点击执行步骤 2。";
-                    AppendLog("[提示] " + rootCheck.Detail);
-                    Invoke(new Action(delegate {
-                        MessageBox.Show(this, devMsg, "未检测到已授权的 ADB 设备", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }));
+                    string devMsg = "未检测到已授权的 ADB 设备（" + rootCheck.Detail + "）。\n\n请检查数据线连接、开启「USB 调试」并授权电脑。";
+                    Invoke(new Action(delegate { MessageBox.Show(this, devMsg, "未检测到已授权的 ADB 设备", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
                     return false;
                 }
                 if (!rootCheck.HasRoot)
                 {
                     string guide = StepEngine.GetAdbRootGuideText();
-                    AppendLog("=== 未获得 ADB Root 权限，已暂停步骤 2 ===");
                     AppendLog(guide);
-                    Invoke(new Action(delegate {
-                        MessageBox.Show(this, guide, "未获得 ADB Root 权限 — 请先开启", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }));
+                    Invoke(new Action(delegate { MessageBox.Show(this, guide, "未获得 ADB Root 权限 — 请先开启", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
                     return false;
                 }
                 AppendLog("[OK] ADB Root 权限检测通过（模式: " + rootCheck.RootMode + "，uid=0）。");
@@ -542,43 +804,9 @@ namespace Pkr110Launcher
                 if (info == null) { AppendLog("[错误] 无法从 api.ipsw.me 查询 23G90，请手动下载后点「选择本地 .ipsw」。"); return false; }
                 string dest = Path.Combine(ctx.RepoRoot, @"inputs\" + info.Name);
                 AppendLog(string.Format("已找到: {0} ({1:0.00} GiB) -> {2}", info.Name, info.SizeBytes / 1073741824.0, dest));
-                NetHelper.DownloadFile(info.Url, dest, delegate(long d, long t) {
-                    if (t > 0)
-                    {
-                        int p = (int)(d * 100 / t);
-                        SetProgress(p, string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", info.Name, d / 1048576.0, t / 1048576.0));
-                    }
-                }, AppendLog);
+                NetHelper.DownloadFile(info.Url, dest, delegate(long d, long t) { if (t > 0) SetProgress((int)(d * 100 / t), string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", info.Name, d / 1048576.0, t / 1048576.0)); }, AppendLog);
                 ctx.IpswPath = dest;
                 return true;
-            }
-            if (id == "unpack")
-            {
-                if (!ctx.ForceUnpackIpsw)
-                {
-                    SetProgress(5, "正在检查本地是否已有解密解包过的 IPSW 缓存...");
-                    UnpackedIpswCacheInfo cache = StepEngine.CheckUnpackedIpswCache(ctx, AppendLog);
-                    if (cache.HasUnpackedTree && cache.MatchesSelectedIpsw)
-                    {
-                        if (!ctx.MakeApfs || cache.HasWinApfs)
-                        {
-                            AppendLog(string.Format("[沿用缓存] 已检测到本地完整解密解包的 IPSW（版本: {0}，WSL 目录: {1}），直接沿用，跳过重新解包！",
-                                string.IsNullOrEmpty(cache.IosVersion) ? "未知" : cache.IosVersion, cache.WslStageDir));
-                            SetProgress(100, "已沿用本地解密解包缓存（跳过重复解包）");
-                            return true;
-                        }
-                        AppendLog("[沿用缓存] 检测到本地已有完整解包目录，跳过 IPSW 解密与 7z 解包，仅补充组装/导出 root-pkr110.apfs ...");
-                    }
-                    else if (cache.HasUnpackedTree && !cache.MatchesSelectedIpsw)
-                    {
-                        AppendLog("[提示] 所选 IPSW 与本地缓存不一致，将重新解密解包新固件...");
-                    }
-                }
-                string ipswArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
-                string flags = "";
-                if (ctx.MakeApfs) flags += "-MakeApfs ";
-                if (ctx.ForceUnpackIpsw) flags += "-Force ";
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\unpack-ipsw.ps1", (ipswArg + flags).Trim(), HandleProcessOutput, false) == 0;
             }
             return ExecuteStepPart2(st);
         }
@@ -586,6 +814,23 @@ namespace Pkr110Launcher
         private bool ExecuteStepPart2(WizardStep st)
         {
             string id = st.Id;
+            if (id == "unpack")
+            {
+                if (!ctx.ForceUnpackIpsw)
+                {
+                    SetProgress(5, "正在检查本地是否已有解密解包过的 IPSW 缓存...");
+                    UnpackedIpswCacheInfo cache = StepEngine.CheckUnpackedIpswCache(ctx, AppendLog);
+                    if (cache.HasUnpackedTree && cache.MatchesSelectedIpsw && (!ctx.MakeApfs || cache.HasWinApfs))
+                    {
+                        AppendLog(string.Format("[沿用缓存] 已检测到本地完整解包缓存（版本: {0}），跳过重复解包！", string.IsNullOrEmpty(cache.IosVersion) ? "未知" : cache.IosVersion));
+                        SetProgress(100, "已沿用本地解密解包缓存");
+                        return true;
+                    }
+                }
+                string ipswArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
+                string flags = (ctx.MakeApfs ? "-MakeApfs " : "") + (ctx.ForceUnpackIpsw ? "-Force " : "");
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\unpack-ipsw.ps1", (ipswArg + flags).Trim(), HandleProcessOutput, false) == 0;
+            }
             if (id == "dl_twrp")
             {
                 if (!ctx.ForceDownloadTwrp)
@@ -597,7 +842,7 @@ namespace Pkr110Launcher
                     }
                     if (!string.IsNullOrEmpty(ctx.TwrpPath) && File.Exists(ctx.TwrpPath))
                     {
-                        AppendLog("[沿用缓存] 已检测到本地 TWRP 镜像: " + ctx.TwrpPath + "，跳过重复下载！");
+                        AppendLog("[沿用缓存] 已检测到本地 TWRP 镜像: " + ctx.TwrpPath);
                         SetProgress(100, "已沿用本地 TWRP 缓存");
                         return true;
                     }
@@ -607,26 +852,14 @@ namespace Pkr110Launcher
                 if (string.IsNullOrEmpty(url))
                 {
                     string builtInPath = StepEngine.EnsureBuiltInTwrp(ctx.RepoRoot, AppendLog, SetProgress);
-                    if (!string.IsNullOrEmpty(builtInPath) && File.Exists(builtInPath))
-                    {
-                        ctx.TwrpPath = builtInPath;
-                        return true;
-                    }
+                    if (!string.IsNullOrEmpty(builtInPath) && File.Exists(builtInPath)) { ctx.TwrpPath = builtInPath; return true; }
                     RemoteAssetInfo tw = NetHelper.QueryTwrpRelease(ctx.AndroidVersion);
-                    if (tw == null) { AppendLog("[提示] 未找到内置 TWRP 且暂未在预设源检索到匹配安卓 " + ctx.AndroidVersion + " 的成品。请在上方填入下载 URL 或点「选择本地 TWRP .img」。"); return false; }
-                    url = tw.Url;
-                    destName = tw.Name;
-                    AppendLog("匹配到 TWRP: " + tw.Name + " (" + tw.Note + ")");
+                    if (tw == null) { AppendLog("[提示] 未找到内置 TWRP，请在上方填入 URL 或选择本地 .img。"); return false; }
+                    url = tw.Url; destName = tw.Name;
                 }
                 else if (File.Exists(url)) { ctx.TwrpPath = url; return true; }
                 string dest = Path.Combine(ctx.RepoRoot, @"inputs\" + destName);
-                NetHelper.DownloadFile(url, dest, delegate(long d, long t) {
-                    if (t > 0)
-                    {
-                        int p = (int)(d * 100 / t);
-                        SetProgress(p, string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", destName, d / 1048576.0, t / 1048576.0));
-                    }
-                }, AppendLog);
+                NetHelper.DownloadFile(url, dest, delegate(long d, long t) { if (t > 0) SetProgress((int)(d * 100 / t), string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", destName, d / 1048576.0, t / 1048576.0)); }, AppendLog);
                 ctx.TwrpPath = dest;
                 return true;
             }
@@ -634,65 +867,44 @@ namespace Pkr110Launcher
             {
                 if (!ctx.ForcePullPhone)
                 {
-                    SetProgress(10, "正在检查本地是否已有提取过的手机固件与 FDT...");
                     PhonePullCacheInfo pc = StepEngine.CheckPhonePullCache(ctx, AppendLog);
-                    if (pc.IsComplete)
-                    {
-                        AppendLog(string.Format("[沿用缓存] 已检测到本地完整手机固件与设备树（{0} {1}，{2} 个固件包），直接沿用，跳过重复提取！",
-                            string.IsNullOrEmpty(pc.Device) ? "pkr110" : pc.Device,
-                            pc.Slot,
-                            pc.TarCount));
-                        SetProgress(100, "已沿用本地手机固件与 FDT 缓存");
-                        return true;
-                    }
+                    if (pc.IsComplete) { AppendLog("[沿用缓存] 已检测到本地完整手机固件与设备树，直接复用！"); SetProgress(100, "已沿用本地固件缓存"); return true; }
                 }
-                string pArgs = "-AutoDownloadPlatformTools" + (ctx.ForcePullPhone ? " -Force" : "");
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", pArgs, AppendLog, false) == 0;
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools" + (ctx.ForcePullPhone ? " -Force" : ""), AppendLog, false) == 0;
             }
             if (id == "twrp")
             {
-                bool twrpReady = false;
-                bool twrpNeedDecrypt = false;
-                bool twrpMtpStillOn = false;
-                bool twrpTimeout = false;
-                Action<string> onTwrpLine = delegate(string line) {
+                bool ready = false, needDec = false, mtpOn = false, timedOut = false;
+                Action<string> onLine = delegate(string line) {
                     if (line != null)
                     {
-                        if (line.IndexOf("[TWRP_READY]", StringComparison.Ordinal) >= 0) twrpReady = true;
-                        if (line.IndexOf("[TWRP_NEED_DECRYPT]", StringComparison.Ordinal) >= 0) twrpNeedDecrypt = true;
-                        if (line.IndexOf("[TWRP_MTP_STILL_ON]", StringComparison.Ordinal) >= 0) twrpMtpStillOn = true;
-                        if (line.IndexOf("[TWRP_WAIT_TIMEOUT]", StringComparison.Ordinal) >= 0) twrpTimeout = true;
+                        if (line.IndexOf("[TWRP_READY]", StringComparison.Ordinal) >= 0) ready = true;
+                        if (line.IndexOf("[TWRP_NEED_DECRYPT]", StringComparison.Ordinal) >= 0) needDec = true;
+                        if (line.IndexOf("[TWRP_MTP_STILL_ON]", StringComparison.Ordinal) >= 0) mtpOn = true;
+                        if (line.IndexOf("[TWRP_WAIT_TIMEOUT]", StringComparison.Ordinal) >= 0) timedOut = true;
                     }
                     HandleProcessOutput(line);
                 };
                 string tArg = string.IsNullOrEmpty(ctx.TwrpPath) ? "" : ("-TwrpImage \"" + ctx.TwrpPath + "\" ");
-                string bArg = ctx.TwrpBootOnly ? "-BootOnly " : "-Force ";
-                bool ok = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-twrp -FromAdb -AutoDownloadPlatformTools " + tArg + bArg + "-AndroidSlot " + ctx.AndroidSlot, onTwrpLine, false) == 0;
-                if (ok && twrpReady && !twrpNeedDecrypt && !twrpMtpStillOn)
-                {
-                    AppendLog("[完成] TWRP 已全自动就绪（/data 已解密读写挂载并启用 checkpoint，MTP 已自动关闭），可直接点击「下一步」执行第 8 步无损缩容！");
-                }
-                else if (ok && twrpNeedDecrypt)
-                {
-                    Invoke(new Action(delegate { MessageBox.Show(this, "手机已进入 TWRP，但 /data 仍未解密。\n请在手机 TWRP 屏幕输入锁屏密码完成解密！\n（MTP 已由工具自动处理，解密后可直接执行第 8 步。）", "需要输入锁屏密码解密 /data", MessageBoxButtons.OK, MessageBoxIcon.Information); }));
-                }
-                else if (ok && twrpMtpStillOn)
-                {
-                    Invoke(new Action(delegate { MessageBox.Show(this, "手机已进入 TWRP，但自动关闭 MTP 未生效。\n请在 TWRP「挂载」菜单手动点击「禁用 MTP」后再执行第 8 步。", "需要手动关闭 MTP", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
-                }
-                else if (ok && twrpTimeout)
-                {
-                    Invoke(new Action(delegate { MessageBox.Show(this, "等待 TWRP ADB 上线超时。\n请确认手机已进入 TWRP 界面并重新插拔数据线后，再次点击执行步骤 7（已进入 TWRP 时不会重复刷写）。", "等待 TWRP 连接超时", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
-                }
+                bool ok = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-twrp -FromAdb -AutoDownloadPlatformTools " + tArg + (ctx.TwrpBootOnly ? "-BootOnly " : "-Force ") + "-AndroidSlot " + ctx.AndroidSlot, onLine, false) == 0;
+                if (ok && needDec) Invoke(new Action(delegate { MessageBox.Show(this, "手机已进入 TWRP，请在手机屏幕输入锁屏密码解密 /data。", "需要解密 /data", MessageBoxButtons.OK, MessageBoxIcon.Information); }));
+                else if (ok && mtpOn) Invoke(new Action(delegate { MessageBox.Show(this, "请在 TWRP 挂载菜单手动禁用 MTP。", "需要关闭 MTP", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                else if (ok && timedOut) Invoke(new Action(delegate { MessageBox.Show(this, "等待 TWRP ADB 超时，请重插数据线后重试。", "等待超时", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                else if (ok && ready) AppendLog("[完成] TWRP 已全自动就绪，可直接执行第 8 步！");
                 return ok;
             }
+            return ExecuteStepPart3(st);
+        }
+
+        private bool ExecuteStepPart3(WizardStep st)
+        {
+            string id = st.Id;
             if (id == "shrink")
                 return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\partition-pkr110.ps1", "-Mode partition -IosGib " + ctx.IosGib + " -AutoDownloadPlatformTools", AppendLog, true) == 0;
             if (id == "flash_ios")
             {
                 string iArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
-                string fArg = ctx.ForceFlashIosPartitions ? "-Force " : "";
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\install-ios-partitions.ps1", "-AutoDownloadPlatformTools " + iArg + fArg, HandleProcessOutput, false) == 0;
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\install-ios-partitions.ps1", "-AutoDownloadPlatformTools " + iArg + (ctx.ForceFlashIosPartitions ? "-Force" : ""), HandleProcessOutput, false) == 0;
             }
             if (id == "build")
             {
@@ -701,11 +913,7 @@ namespace Pkr110Launcher
                 if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target ramdisk", AppendLog, false) != 0) return false;
                 if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target all", AppendLog, false) != 0) return false;
                 string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
-                if (!File.Exists(bootImg) || new FileInfo(bootImg).Length != 100663296L)
-                {
-                    AppendLog("[错误] 未生成有效的 96 MiB 启动镜像: " + bootImg + "（请检查上方缺失输入提示）");
-                    return false;
-                }
+                if (!File.Exists(bootImg) || new FileInfo(bootImg).Length != 100663296L) { AppendLog("[错误] 未生成有效的 96 MiB 启动镜像: " + bootImg); return false; }
                 AppendLog("[OK] 已生成并校验 96 MiB 启动镜像: " + bootImg);
                 return true;
             }
@@ -718,17 +926,123 @@ namespace Pkr110Launcher
             return false;
         }
 
-        private void RunQuickSwitchAndroid()
+        private void RunRebootToIos()
         {
-            string msg = "即将把活动槽位切回原厂安卓 Slot " + ctx.AndroidSlot + " 并重启（不会刷写任何镜像）。\n确认手机处于 Fastboot 模式后点「是」继续。";
-            if (MessageBox.Show(this, msg, "切回原厂安卓确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (busy) return;
             SetBusy(true);
+            SetProgress(10, "正在检测手机是否已刷入 iOS 26 及历史启动方式...");
+            AppendLog("\n========== 开始: 检测并重启到 iOS 26 ==========");
             Thread th = new Thread(delegate() {
-                StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode switch-android -AndroidSlot " + ctx.AndroidSlot + " -AutoDownloadPlatformTools", AppendLog, false);
-                SetBusy(false);
+                IosDeviceProbeResult pr = StepEngine.ProbeIosDeviceState(ctx, AppendLog);
+                UpdateDeviceBadge(pr);
+                BeginInvoke(new Action(delegate() {
+                    if (pr.ConnState == "none")
+                    {
+                        SetBusy(false); SetProgress(0, "未检测到在线手机");
+                        MessageBox.Show(this, "未检测到在线手机。\n请将手机连接电脑（安卓 USB 调试、TWRP 或 Fastboot 模式均可）。", "未检测到手机", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    if (pr.ConnState == "ios_running")
+                    {
+                        SetBusy(false); SetProgress(100, "手机已在 iOS 26 系统中");
+                        MessageBox.Show(this, "手机当前已经在 iOS 26 系统中运行（hotd 在线），无需重启！", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    }
+                    if (!pr.HasIosInstalled)
+                    {
+                        SetBusy(false); SetProgress(0, "未检测到 iOS 26 系统");
+                        MessageBox.Show(this, "检测结果：手机上未发现 iOS 26 系统分区（darwin / darwin_var）。\n\n当前状态：" + pr.ConnLabel + "\n请先完成左侧安装向导后再使用「重启到 iOS 26」。", "未刷入 iOS 26", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    if ((pr.ConnState == "android" || pr.ConnState == "twrp") && pr.HasRootAdb && !pr.HasValidApfs)
+                    {
+                        SetBusy(false); SetProgress(0, "iOS 分区缺少有效 APFS 系统");
+                        MessageBox.Show(this, "检测到 darwin / darwin_var 分区，但尚未刷入有效的 APFS 系统（缺少 NXSB 签名）。\n请先执行左侧第 9 步刷入 iOS 系统分区。", "iOS 系统未刷写完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    string imgPath = pr.LocalBootImgPath;
+                    if (pr.BootMode != "opposite_slot" && !pr.HasLocalBootImg)
+                    {
+                        DialogResult pick = MessageBox.Show(this, "检测到之前刷入 iOS 26 的方式为【" + pr.BootModeLabel + "】，\n但本地未找到 96 MiB 启动镜像：\n" + imgPath + "\n\n是否现在手动选择本地 96 MiB .img 启动镜像？", "选择 RAM-boot 启动镜像", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                        if (pick != DialogResult.Yes) { SetBusy(false); SetProgress(0, "已取消"); return; }
+                        OpenFileDialog ofd = new OpenFileDialog { Filter = "iOS 26 启动镜像 (*.img)|*.img|所有文件 (*.*)|*.*" };
+                        if (ofd.ShowDialog(this) != DialogResult.OK) { SetBusy(false); SetProgress(0, "已取消"); return; }
+                        imgPath = ofd.FileName;
+                    }
+                    string summary = "已完成自动检测：\n\n• 当前手机状态：" + pr.ConnLabel + "\n• iOS 26 分区：已安装（APFS 有效）\n• 之前启动方式：" + pr.BootModeLabel + "\n\n" +
+                        (pr.BootMode == "opposite_slot"
+                            ? ("将自动切换活动槽位至 Slot " + pr.OppositeSlot + " 并重启进入 iOS 26。")
+                            : ("将自动进入 Fastboot 并通过 RAM-boot 发送 96 MiB 镜像启动 iOS 26（不动任何槽位）。\n镜像：" + Path.GetFileName(imgPath))) +
+                        "\n\n确定立即重启到 iOS 26 吗？";
+                    if (MessageBox.Show(this, summary, "确认重启到 iOS 26", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        SetBusy(false); SetProgress(0, "已取消重启到 iOS 26");
+                        return;
+                    }
+                    StartRebootIosWorker(pr, imgPath);
+                }));
             });
             th.IsBackground = true;
             th.Start();
+        }
+
+        private void StartRebootIosWorker(IosDeviceProbeResult pr, string imgPath)
+        {
+            SetProgress(30, "正在重启到 iOS 26（" + pr.BootModeLabel + "）...");
+            Thread runTh = new Thread(delegate() {
+                string args = "-Mode reboot-ios -AutoDownloadPlatformTools -AndroidSlot " + pr.AndroidSlot;
+                if (pr.BootMode != "opposite_slot" && !string.IsNullOrEmpty(imgPath))
+                    args += " -Image \"" + imgPath + "\"";
+                int rc = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", args, AppendLog, false);
+                IosDeviceProbeResult after = StepEngine.ProbeIosDeviceState(ctx, null);
+                UpdateDeviceBadge(after);
+                BeginInvoke(new Action(delegate() {
+                    SetBusy(false);
+                    SetProgress(rc == 0 ? 100 : 0, rc == 0 ? "已发送重启到 iOS 26 指令" : "重启到 iOS 26 失败，请查看日志");
+                }));
+            });
+            runTh.IsBackground = true;
+            runTh.Start();
+        }
+
+        private void RunQuickSwitchAndroid()
+        {
+            if (busy) return;
+            string msg = "即将自动检测手机当前状态（iOS 26 / Fastboot / xnuloader / TWRP / 安卓），\n并一键切回原厂安卓 Slot " + ctx.AndroidSlot + "（不会刷写任何镜像，不改动数据）。\n\n确定立即切回原厂安卓吗？";
+            if (MessageBox.Show(this, msg, "一键切回原厂安卓确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            SetBusy(true);
+            SetProgress(20, "正在检测手机状态并切回原厂安卓...");
+            AppendLog("\n========== 开始: 一键切回原厂安卓 ==========");
+            Thread th = new Thread(delegate() {
+                int rc = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode switch-android -AndroidSlot " + ctx.AndroidSlot + " -AutoDownloadPlatformTools", AppendLog, false);
+                IosDeviceProbeResult after = StepEngine.ProbeIosDeviceState(ctx, null);
+                UpdateDeviceBadge(after);
+                BeginInvoke(new Action(delegate() {
+                    SetBusy(false);
+                    SetProgress(rc == 0 ? 100 : 0, rc == 0 ? "已完成一键切回原厂安卓" : "切回安卓失败，请查看日志");
+                }));
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        private void RunRestoreStockCmd()
+        {
+            if (busy) return;
+            string cmdPath = Path.Combine(ctx.RepoRoot, "restore-stock.cmd");
+            if (!File.Exists(cmdPath)) { MessageBox.Show(this, "未找到 restore-stock.cmd: " + cmdPath, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            string msg = "将打开独立命令行工具 restore-stock.cmd 执行彻底原厂还原：\n• 自动检测手机状态并切回原厂安卓槽位\n• 还原原厂 GPT（移除 darwin*，保留全部安卓数据）\n• 自动在 TWRP 中无损扩回 /data 满容量\n• 自动还原对侧 boot 与原厂 recovery（移除 TWRP）\n\n是否打开并开始？";
+            if (MessageBox.Show(this, msg, "打开彻底原厂还原工具", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "cmd.exe";
+                psi.Arguments = "/c \"" + cmdPath + "\"";
+                psi.WorkingDirectory = ctx.RepoRoot;
+                Process.Start(psi);
+                AppendLog("[提示] 已启动独立窗口: restore-stock.cmd");
+            }
+            catch (Exception ex) { MessageBox.Show(this, "无法启动 restore-stock.cmd: " + ex.Message); }
         }
 
         private CleanOptions ShowCleanAllDialog()
@@ -738,49 +1052,22 @@ namespace Pkr110Launcher
                 dlg.Text = "一键清除所有已产生的文件与环境";
                 dlg.Size = new Size(560, 380);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
-                dlg.MaximizeBox = false;
-                dlg.MinimizeBox = false;
+                dlg.MaximizeBox = false; dlg.MinimizeBox = false;
                 dlg.StartPosition = FormStartPosition.CenterParent;
-                dlg.Font = new Font("Microsoft YaHei UI", 9f);
-                dlg.BackColor = Color.White;
-
-                Label warn = new Label {
-                    Text = "警告：本操作仅清理电脑上由本工具产生的文件，绝不触碰手机。\n若手机仍处于双系统状态，请先将 backups\\ 原厂 GPT 备份拷贝到 U 盘！\n不会删除仓库源码、README.md、restore-stock.cmd 与本程序。",
-                    Location = new Point(16, 14), Size = new Size(512, 58),
-                    BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(153, 27, 27),
-                    BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(8, 6, 8, 6)
-                };
-
+                dlg.Font = new Font("Microsoft YaHei UI", 9f); dlg.BackColor = Color.White;
+                Label warn = new Label { Text = "警告：本操作仅清理电脑上由本工具产生的文件，绝不触碰手机。\n若手机仍处于双系统状态，请先将 backups\\ 原厂 GPT 备份拷贝到 U 盘！\n不会删除仓库源码、README.md、restore-stock.cmd 与本程序。", Location = new Point(16, 14), Size = new Size(512, 58), BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(153, 27, 27), BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(8, 6, 8, 6) };
                 CheckBox cbOut = new CheckBox { Text = "产物目录 out\\（解包产物、APFS、内核、启动镜像等）", Checked = true, Location = new Point(20, 86), Size = new Size(500, 26) };
                 CheckBox cbInputs = new CheckBox { Text = "输入与下载目录 inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）", Checked = true, Location = new Point(20, 118), Size = new Size(500, 26) };
                 CheckBox cbBackups = new CheckBox { Text = "GPT 与校准备份 backups\\（高危：删除后本地将无原厂 GPT 备份）", Checked = true, Location = new Point(20, 150), Size = new Size(500, 26), ForeColor = Color.FromArgb(185, 28, 28), Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
                 CheckBox cbTools = new CheckBox { Text = "Windows 工具环境 tools\\platform-tools\\（adb / fastboot）与本地配置", Checked = true, Location = new Point(20, 182), Size = new Size(500, 26) };
                 CheckBox cbWsl = new CheckBox { Text = "WSL2 构建环境与高速解包缓存（$HOME/pkr110-oneclick）", Checked = true, Location = new Point(20, 214), Size = new Size(500, 26) };
                 CheckBox cbApt = new CheckBox { Text = "同时卸载 WSL2 中由本工具安装的 apt 编译依赖（可选，耗时较长）", Checked = false, Location = new Point(20, 246), Size = new Size(500, 26) };
-
-                Button btnOk = new Button {
-                    Text = "确认清除", Location = new Point(320, 290), Size = new Size(100, 34),
-                    BackColor = Color.FromArgb(220, 38, 38), ForeColor = Color.White, FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold), DialogResult = DialogResult.OK
-                };
-                Button btnCancel = new Button {
-                    Text = "取消", Location = new Point(428, 290), Size = new Size(100, 34),
-                    DialogResult = DialogResult.Cancel
-                };
-
+                ModernButton btnOk = new ModernButton { Text = "确认清除", Location = new Point(320, 290), Size = new Size(100, 34), FillColor = UiTheme.DangerRed, DialogResult = DialogResult.OK };
+                ModernButton btnCancel = new ModernButton { Text = "取消", Location = new Point(428, 290), Size = new Size(100, 34), FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder, DialogResult = DialogResult.Cancel };
                 dlg.Controls.AddRange(new Control[] { warn, cbOut, cbInputs, cbBackups, cbTools, cbWsl, cbApt, btnOk, btnCancel });
-                dlg.AcceptButton = btnOk;
-                dlg.CancelButton = btnCancel;
-
+                dlg.AcceptButton = btnOk; dlg.CancelButton = btnCancel;
                 if (dlg.ShowDialog(this) != DialogResult.OK) return null;
-                CleanOptions opts = new CleanOptions();
-                opts.CleanOut = cbOut.Checked;
-                opts.CleanInputs = cbInputs.Checked;
-                opts.CleanBackups = cbBackups.Checked;
-                opts.CleanTools = cbTools.Checked;
-                opts.CleanWslWork = cbWsl.Checked;
-                opts.CleanWslApt = cbApt.Checked;
-                return opts;
+                return new CleanOptions { CleanOut = cbOut.Checked, CleanInputs = cbInputs.Checked, CleanBackups = cbBackups.Checked, CleanTools = cbTools.Checked, CleanWslWork = cbWsl.Checked, CleanWslApt = cbApt.Checked };
             }
         }
 
@@ -794,7 +1081,6 @@ namespace Pkr110Launcher
                 AppendLog("[提示] 未勾选任何清理项，已取消。");
                 return;
             }
-
             List<string> summary = new List<string>();
             if (opts.CleanOut) summary.Add("• out\\ 产物目录");
             if (opts.CleanInputs) summary.Add("• inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）");
@@ -802,30 +1088,23 @@ namespace Pkr110Launcher
             if (opts.CleanTools) summary.Add("• tools\\platform-tools\\ 与 pkr110-build.conf");
             if (opts.CleanWslWork) summary.Add("• WSL2 $HOME/pkr110-oneclick（构建与高速解包缓存）");
             if (opts.CleanWslApt) summary.Add("• WSL2 apt 编译依赖包");
-
             string confirmMsg = "即将永久删除以下内容（无法从回收站恢复）：\n\n" + string.Join("\n", summary.ToArray()) + "\n\n确定立即执行清除吗？";
             if (MessageBox.Show(this, confirmMsg, "最终确认 — 一键清除所有", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 AppendLog("[已取消] 用户放弃一键清除。");
                 return;
             }
-
             SetBusy(true);
             SetProgress(0, "正在执行一键清除...");
             AppendLog("\n========== 开始: 一键清除所有已产生的文件与环境 ==========");
             Thread th = new Thread(delegate() {
                 bool ok = StepEngine.CleanAllArtifacts(ctx.RepoRoot, opts, AppendLog, SetProgress);
                 BeginInvoke(new Action(delegate() {
-                    ctx.IpswPath = "";
-                    ctx.TwrpPath = "";
-                    ctx.TwrpUrl = "";
-                    ctx.AndroidVersion = "";
-                    ctx.DeviceCode = "";
+                    ctx.IpswPath = ""; ctx.TwrpPath = ""; ctx.TwrpUrl = "";
+                    ctx.AndroidVersion = ""; ctx.DeviceCode = "";
                     ctx.AndroidSlot = StepEngine.LoadSavedSlot(ctx.RepoRoot);
                     foreach (WizardStep s in steps) s.Status = StepStatus.Pending;
-                    SetBusy(false);
-                    RefreshStepList();
-                    SelectStep(0);
+                    SetBusy(false); RefreshStepList(); SelectStep(0);
                     SetProgress(ok ? 100 : 0, ok ? "一键清除完成（所有步骤状态已重置）" : "部分项目清理失败，请查看日志");
                 }));
             });

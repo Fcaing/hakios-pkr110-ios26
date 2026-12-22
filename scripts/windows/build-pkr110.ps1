@@ -111,7 +111,7 @@ else
     cp -a '$WslRepoSrc/.' '$WorkDir/repo/'
     rm -rf '$WorkDir/repo/.git' '$WorkDir/repo/out'
 fi
-find '$WorkDir/repo' -type f \( -name '*.sh' -o -name '*.py' -o -name '*.patch' -o -name '*.conf' -o -name '*.conf.example' \) -exec sed -i 's/\r$//' {} +
+find '$WorkDir/repo' -type f \( -name '*.sh' -o -name '*.py' -o -name '*.patch' -o -name '*.conf' -o -name '*.conf.example' \) -exec sed -i 's/\x0d$//' {} +
 chmod +x '$WorkDir/repo/scripts/wsl/'*.sh '$WorkDir/repo/xnuloader/build.sh' 2>/dev/null || true
 "@
 $rc = Invoke-Wsl $syncCmd

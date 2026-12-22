@@ -97,7 +97,7 @@ Write-Host "=== hakios-pkr110-ios26 IPSW 解密解包工具 ==="
 Write-Host "IPSW 文件 : $(if ($UseLocalCacheOnly) { '（沿用本地缓存）' } else { $Ipsw })"
 Write-Host "输出目录  : $OutDir"
 
-$rc = Invoke-Wsl "export PYTHONUNBUFFERED=1; sed -i 's/\r$//' '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','mkapfs.py')' 2>/dev/null || true; chmod +x '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' 2>/dev/null || true; bash '$wslScript' $ipswArg--out '$wslOut'$extraArgs"
+$rc = Invoke-Wsl "export PYTHONUNBUFFERED=1; sed -i 's/\x0d$//' '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','mkapfs.py')' 2>/dev/null || true; chmod +x '$wslScript' '$($wslScript -replace 'unpack_ipsw_pkr110\.sh$','fast_aea_decrypt.py')' 2>/dev/null || true; bash '$wslScript' $ipswArg--out '$wslOut'$extraArgs"
 if ($rc -ne 0) {
     Write-Host "[错误] IPSW 解密/解包失败（退出码 $rc）。" -ForegroundColor Red
     Write-Host "[排查] 1) 请确认 WSL 中 7z 版本 ≥23（支持 APFS）；"

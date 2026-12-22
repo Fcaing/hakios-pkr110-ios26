@@ -17,7 +17,7 @@ input gives the same image byte for byte.
 
 The image is what Apple's newfs_apfs and a single transaction would leave (one checkpoint,
 transaction 1): the container superblock, the checkpoint (its map, the space manager with
-its internal pool, the reaper, the two free queues), the container's object map, and pe
+its internal pool, the reaper, the two free queues), the container's object map, and per
 volume its superblock, object map, file-system tree, extent-reference tree and an empty
 snapshot tree; then the files' data.  What the layout of the space manager has to be is
 taken from linux-apfs/apfsprogs' mkapfs (and checked with its apfsck, which has to find the
@@ -131,7 +131,7 @@ def div_up(a, b):
 
 class Node:
     def __init__(self, name, mode, source=None, target=None):
-        self.name = name                # st
+        self.name = name                # str
         self.mode = mode                # st_mode
         self.uid = self.gid = 0
         self.source = source            # a regular file's path on this machine
@@ -206,7 +206,7 @@ class Tree:
         level = self._pack(records, leaf=True)
         self.levels.append(level)
         while len(level) > 1:
-            index = [(node[0][0], b'\0' * 8) for node in level]   # child pointers come late
+            index = [(node[0][0], b'\0' * 8) for node in level]   # child pointers come later
             level = self._pack(index, leaf=False)
             self.levels.append(level)
         return sum(len(lv) for lv in self.levels)
@@ -350,7 +350,7 @@ class Volume:
             node.size = os.path.getsize(node.source)
         forks = iter(())
         if self.compress:
-            # compressed by as many processes as there are processors, taken in the files' orde
+            # compressed by as many processes as there are processors, taken in the files' order
             pool = concurrent.futures.ProcessPoolExecutor()
             forks = pool.map(compressed_fork, [n.source for n in files if n.size > 0 and not self.is_plain(n)],
                              chunksize=16)
@@ -546,7 +546,7 @@ def zlib_rsrc(content):
     return out
 
 
-# ---------------------------------------------------------------------- the containe
+# ---------------------------------------------------------------------- the container
 
 def cpoint_desc_blocks(block_count):
     if block_count < 512 * 1024 // 4:
@@ -589,12 +589,12 @@ def main_fq_node_limit(blocks):
         r = 116 + (blocks - 261281) // 2272
     else:
         r = 512
-    return 3 if r == 2 else 
+    return 3 if r == 2 else r
 
 
 def ip_fq_node_limit(chunks):
     r = 3 * (chunks + 751) // 1127 - 1
-    return 3 if r == 2 else 
+    return 3 if r == 2 else r
 
 
 class Container:
@@ -681,7 +681,7 @@ class Container:
             v.er_tree = Tree(T_BLOCKREF, PHYSICAL, tree_flags=BTREE_PHYSICAL | BTREE_KV_NONALIGNED)
             n_er = v.er_tree.plan(v.extentref_records())
             v.er_addrs = list(range(at, at + n_er))
-            at += n_e
+            at += n_er
             v.snap_bno = at
             at += 1
         self.next_oid = oid
