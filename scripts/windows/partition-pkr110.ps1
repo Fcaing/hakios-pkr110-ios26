@@ -8,6 +8,13 @@
     [int]$MinAndroidGib = 32,
     [string]$Serial = "",
     [string]$Distro = "",
+    [ValidateSet("", "a", "b")]
+    [string]$AndroidSlot = "",
+    [switch]$RestoreRecovery,
+    [switch]$KeepTwrp,
+    [switch]$KeepOppositeBoot,
+    [switch]$SkipF2fsExpand,
+    [switch]$NoReboot,
     [switch]$DryRun,
     [switch]$Force,
     [switch]$AutoDownloadPlatformTools,
@@ -25,14 +32,15 @@ if ($Help) {
     Write-Host "常用用法："
     Write-Host "  .\backup-gpt.cmd                                  # 只读备份 sda GPT 与校准分区（TWRP 或 Root 安卓均可）"
     Write-Host "  .\partition-ios.cmd [-IosGib 64] [-DryRun]        # TWRP 在线无损缩容 F2FS 并改 GPT（保留安卓数据！）"
-    Write-Host "  .\restore-stock.cmd -BackupDir <目录> [-DryRun]   # 校验并写回原厂 GPT（仅移 iOS 分区，保留安卓数据）"
+    Write-Host "  .\restore-stock.cmd [-BackupDir <目录>] [-AndroidSlot a|b] [-KeepTwrp] [-KeepOppositeBoot] [-SkipF2fsExpand] [-NoReboot] [-DryRun]"
+Write-Host "                                                    # 一键彻底还原（状态检测 + GPT + /data 扩容 + 对侧 boot + 原厂 recovery，保留安卓数据）"
     Write-Host ""
     Write-Host "安全保障："
     Write-Host "  - backup 模式 100% 只读，不向手机写入任何字节。"
     Write-Host "  - partition 模式走 TWRP + F2FS_IOC_RESIZE_FS 无损缩容：保留安卓应用与数据，无需格式化。"
     Write-Host "  - 本脚本永不修改原厂 boot_a（安卓）分区。"
     Write-Host "  - partition 模式须输入：yes（不区分大小写）"
-    Write-Host "  - restore   模式须英文逐字输入：RESTORE STOCK"
+    Write-Host "  - restore   模式支持自动检测状态与备份（或安全 uncarve），输入 yes（不区分大小写）或 RESTORE STOCK 确认"
     exit 0
 }
 
@@ -41,7 +49,11 @@ $ToolsPt     = Join-Path $RepoRoot "tools\platform-tools"
 $GptTool     = Join-Path $RepoRoot "scripts\wsl\pkr110_gpt_tool.py"
 $ShrinkBuild = Join-Path $RepoRoot "scripts\wsl\build_f2fs_shrink.sh"
 
-if ([string]::IsNullOrWhiteSpace($BackupDir)) {
+$HotPy       = Join-Path $RepoRoot "scripts\windows\hot.py"
+$SlotRecord  = Join-Path $RepoRoot "backups\android-slot.txt"
+$ExplicitBackupDir = -not [string]::IsNullOrWhiteSpace($BackupDir)
+
+if (-not $ExplicitBackupDir -and $Mode -ne "restore") {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $BackupDir = Join-Path $RepoRoot "backups\gpt-$stamp"
 }
@@ -108,8 +120,253 @@ if (-not [string]::IsNullOrWhiteSpace($Serial)) { $SelArgs = @("-s", $Serial) }
 
 Write-Host "=== hakios-pkr110-ios26 GPT 分区、TWRP 无损缩容与原厂还原工具 ==="
 Write-Host "运行模式 : $Mode"
-Write-Host "备份目录 : $BackupDir"
-Write-Host "安全原则 : 正常 TWRP 流程保留安卓数据无需格式化；永不修改原厂 boot_a。" -ForegroundColor Cyan
+if (-not [string]::IsNullOrWhiteSpace($BackupDir)) {
+    Write-Host "备份目录 : $BackupDir"
+} elseif ($Mode -eq "restore") {
+    Write-Host "备份目录 : 自动扫描 backups\gpt-*（无备份时自动安全 uncarve 实时 GPT）"
+}
+Write-Host "安全原则 : 正常流程保留安卓数据无需格式化；永不修改原厂安卓 boot 分区。" -ForegroundColor Cyan
+
+function Find-Python {
+    foreach ($cand in @("python", "py")) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd) {
+            if ($cand -eq "py") { return @{ Exe = $cmd.Source; Prefix = @("-3") } }
+            return @{ Exe = $cmd.Source; Prefix = @() }
+        }
+    }
+    return $null
+}
+
+function Invoke-NativeQuiet([string]$Exe, [string[]]$ArgList) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = & $Exe @ArgList 2>&1
+        $lines = @($raw | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\*\s*daemon\s' })
+        return ($lines -join "`n").Trim()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Invoke-HotQuiet([string[]]$HotArgs) {
+    if (-not (Test-Path -LiteralPath $HotPy)) { return @{ Code = -1; Text = "hot.py missing" } }
+    $py = Find-Python
+    if (-not $py) { return @{ Code = -1; Text = "python missing" } }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = & $py.Exe @($py.Prefix) $HotPy @HotArgs 2>&1
+        $code = [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    $text = (@($raw) | ForEach-Object { "$_" }) -join "`n"
+    return @{ Code = $code; Text = $text.Trim() }
+}
+
+function Get-FastbootDevicesText {
+    if (-not $Fastboot -or $Fastboot -eq "<fastboot.exe>") { return "" }
+    return (Invoke-NativeQuiet $Fastboot @("devices"))
+}
+
+function Get-FastbootCurrentSlot([string]$FbSerial = "") {
+    if (-not $Fastboot -or $Fastboot -eq "<fastboot.exe>") { return "" }
+    $argsList = @()
+    if (-not [string]::IsNullOrWhiteSpace($FbSerial)) {
+        $argsList += @("-s", $FbSerial)
+    } elseif ($SelArgs.Count -gt 0) {
+        $argsList += $SelArgs
+    }
+    $argsList += @("getvar", "current-slot")
+    $raw = Invoke-NativeQuiet $Fastboot $argsList
+    if ($raw -match 'current-slot:\s*([abAB])') {
+        return $Matches[1].ToLower()
+    }
+    return ""
+}
+
+function Resolve-AndroidSlotInfo([string]$AdbSlotHint = "") {
+    if (-not [string]::IsNullOrWhiteSpace($AndroidSlot)) {
+        return @{ Slot = $AndroidSlot.ToLower(); Source = "命令行参数 -AndroidSlot" }
+    }
+    if (Test-Path -LiteralPath $SlotRecord) {
+        $saved = (Get-Content -LiteralPath $SlotRecord -ErrorAction SilentlyContinue | Out-String).Trim().ToLower()
+        if ($saved -in @("a", "b")) {
+            return @{ Slot = $saved; Source = "backups\android-slot.txt" }
+        }
+    }
+    if ($AdbSlotHint -in @("a", "b")) {
+        return @{ Slot = $AdbSlotHint; Source = "当前 ADB ro.boot.slot_suffix" }
+    }
+    return @{ Slot = "a"; Source = "默认值（a）" }
+}
+
+function Detect-PhoneState {
+    $result = @{
+        State      = "none"
+        Label      = "未检测到在线设备"
+        AdbState   = ""
+        TwrpVer    = ""
+        Slot       = ""
+        FbText     = ""
+        IosVer     = ""
+        IosReply   = ""
+        SlotSource = ""
+    }
+
+    if ($Adb -and $Adb -ne "<adb.exe>") {
+        $adbSt = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+        if ($adbSt -eq "device") {
+            $sfx = (Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.boot.slot_suffix"))).ToLower()
+            $slot = if ($sfx -in @("_a", "_b")) { $sfx.TrimStart("_") } else { "" }
+            $result.State = "android"
+            $result.AdbState = "device"
+            $result.Slot = $slot
+            $result.Label = if ($slot) { "原厂安卓系统（Slot $slot）" } else { "原厂安卓系统" }
+            return $result
+        }
+        if ($adbSt -eq "recovery") {
+            $twrpVer = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.twrp.version"))
+            $sfx = (Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.boot.slot_suffix"))).ToLower()
+            $slot = if ($sfx -in @("_a", "_b")) { $sfx.TrimStart("_") } else { "" }
+            $result.State = "twrp"
+            $result.AdbState = "recovery"
+            $result.TwrpVer = $twrpVer
+            $result.Slot = $slot
+            $result.Label = if ($twrpVer) { "TWRP Recovery（$twrpVer）" } else { "Recovery 模式" }
+            return $result
+        }
+    }
+
+    $fbText = Get-FastbootDevicesText
+    if (-not [string]::IsNullOrWhiteSpace($fbText)) {
+        $result.FbText = $fbText
+        if ($fbText -match 'xnuloader') {
+            $result.State = "xnuloader_fastboot"
+            $result.Label = "xnuloader Fastboot（驻留引导器）"
+            return $result
+        }
+        $slot = Get-FastbootCurrentSlot
+        $result.State = "abl_fastboot"
+        $result.Slot = $slot
+        $result.Label = if ($slot) { "ABL Fastboot（current-slot=$slot）" } else { "ABL Fastboot" }
+        return $result
+    }
+
+    $hp = Invoke-HotQuiet @("ping")
+    if ($hp.Code -eq 0 -and $hp.Text -match "status=0") {
+        $iosVer = ""
+        $sv = Invoke-HotQuiet @("sysctl", "kern.osversion")
+        if ($sv.Code -eq 0 -and $sv.Text -match "status=0:\s*([^\r\n]+)") {
+            $iosVer = $Matches[1].Trim()
+        }
+        $result.State = "ios_running"
+        $result.IosReply = $hp.Text
+        $result.IosVer = $iosVer
+        $slotInfo = Resolve-AndroidSlotInfo ""
+        $result.SlotSource = $slotInfo.Source
+        $result.Label = if ($iosVer) {
+            "iOS 26 运行中（$iosVer，Dual-CDC hotd 在线；退回 ABL Fastboot 后自动区分 RAM-boot / 对侧槽位刷入）"
+        } else {
+            "iOS 26 运行中（Dual-CDC hotd 在线；退回 ABL Fastboot 后自动区分 RAM-boot / 对侧槽位刷入）"
+        }
+        return $result
+    }
+
+    return $result
+}
+
+function Wait-AblFastboot([int]$TimeoutSec = 45, [switch]$AllowAdb) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $txt = Get-FastbootDevicesText
+        if (-not [string]::IsNullOrWhiteSpace($txt)) {
+            if ($txt -match 'xnuloader') {
+                Write-Host "[自动切换] 检测到 xnuloader fastboot，正在重启进入 ABL Fastboot..." -ForegroundColor Cyan
+                [void](Invoke-NativeQuiet $Fastboot @("-s", "xnuloader", "reboot-bootloader"))
+                Start-Sleep -Seconds 3
+                continue
+            }
+            return @{ Kind = "abl_fastboot"; Text = $txt }
+        }
+        if ($AllowAdb -and $Adb -and $Adb -ne "<adb.exe>") {
+            $st = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+            if ($st -eq "device") {
+                return @{ Kind = "android"; Text = $st }
+            }
+            if ($st -eq "recovery") {
+                return @{ Kind = "twrp"; Text = $st }
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    return @{ Kind = "none"; Text = "" }
+}
+
+function Wait-AdbOnline([int]$TimeoutSec = 120, [switch]$PreferDevice) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        $st = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+        if ($PreferDevice) {
+            if ($st -eq "device") { return $st }
+        } else {
+            if ($st -in @("device", "recovery")) { return $st }
+        }
+        Start-Sleep -Seconds 2
+    }
+    return ""
+}
+
+function Verify-BackupSums([string]$Dir) {
+    $sumsFile = Join-Path $Dir "SHA256SUMS.txt"
+    if (-not (Test-Path -LiteralPath $sumsFile)) { return }
+    foreach ($line in Get-Content -LiteralPath $sumsFile) {
+        if ($line -match '^([0-9a-fA-F]{64})\s+(.+)$') {
+            $want = $Matches[1].ToLower()
+            $f = Join-Path $Dir $Matches[2]
+            if (-not (Test-Path -LiteralPath $f)) { throw "备份文件缺失: $f" }
+            $got = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
+            if ($got -ne $want) { throw "SHA-256 校验不匹配 ($($Matches[2]))，已拒绝写回！" }
+        }
+    }
+}
+
+function Find-StockGptBackup {
+    if ($ExplicitBackupDir) {
+        $prim = Join-Path $BackupDir "gpt-primary.live"
+        $back = Join-Path $BackupDir "gpt-backup.live"
+        if (-not (Test-Path -LiteralPath $prim) -or -not (Test-Path -LiteralPath $back)) {
+            throw "在指定的备份目录 $BackupDir 中未找到 gpt-primary.live / gpt-backup.live。"
+        }
+        return @{ Dir = $BackupDir; Primary = $prim; Backup = $back; Source = "用户指定 -BackupDir" }
+    }
+
+    $backupsRoot = Join-Path $RepoRoot "backups"
+    if (-not (Test-Path -LiteralPath $backupsRoot)) { return $null }
+    $candidates = Get-ChildItem -LiteralPath $backupsRoot -Directory -Filter "gpt-*" -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+    $wslTool = Convert-ToWslPath $GptTool
+    foreach ($d in $candidates) {
+        $prim = Join-Path $d.FullName "gpt-primary.live"
+        $back = Join-Path $d.FullName "gpt-backup.live"
+        if (-not (Test-Path -LiteralPath $prim) -or -not (Test-Path -LiteralPath $back)) { continue }
+        $wslPrim = Convert-ToWslPath $prim
+        $wslBack = Convert-ToWslPath $back
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $null = & wsl.exe -- bash -lc "python3 '$wslTool' verify-backup --primary '$wslPrim' --backup '$wslBack' --require-stock" 2>&1
+            $rc = [int]$LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prev
+        }
+        if ($rc -eq 0) {
+            return @{ Dir = $d.FullName; Primary = $prim; Backup = $back; Source = "自动发现备份 $($d.Name)" }
+        }
+    }
+    return $null
+}
 
 if ($DryRun) {
     Write-Host ""
@@ -132,10 +389,54 @@ if ($DryRun) {
             Write-Host "  # 8. 直接重启回安卓，原有应用与数据完好保留，无需格式化！"
         }
         "restore" {
-            Write-Host "  # 1. 校验 $BackupDir 中的 SHA256SUMS.txt 与 pkr110_gpt_tool.py verify-backup"
-            Write-Host "  # 2. 英文逐字输入: RESTORE STOCK"
-            Write-Host "  # 3. 写回原始 gpt-primary.live 与 gpt-backup.live 到 /dev/block/sda 并 sync"
-            Write-Host "  # 4. 仅移除 iOS darwin* 分区，保留安卓数据无需格式化；重启后安卓自动扩回满容量"
+            $det = Detect-PhoneState
+            $slotInfo = Resolve-AndroidSlotInfo $det.Slot
+            $bk = Find-StockGptBackup
+            Write-Host ("  检测手机状态 : {0} ({1})" -f $det.Label, $det.State) -ForegroundColor Cyan
+            Write-Host ("  原厂安卓槽位 : Slot {0}（来源: {1}）" -f $slotInfo.Slot, $slotInfo.Source)
+            if ($bk) {
+                Write-Host ("  GPT 还原来源 : {0} -> {1}" -f $bk.Source, $bk.Dir)
+            } else {
+                Write-Host "  GPT 还原来源 : 未找到本地原厂备份，将自动读取手机实时 GPT 并安全 uncarve（仅移除 darwin*，保留安卓数据）" -ForegroundColor Yellow
+            }
+            if (-not $KeepTwrp) {
+                Write-Host "  Recovery 恢复: 默认自动还原原厂 recovery_$($slotInfo.Slot)（优先本地备份，无备份时检测对侧纯净 recovery 兜底；在 F2FS 扩容完成后执行）"
+            } else {
+                Write-Host "  Recovery 恢复: 已指定 -KeepTwrp，保留当前 recovery_$($slotInfo.Slot)"
+            }
+            if (-not $KeepOppositeBoot) {
+                $oppPreview = if ($slotInfo.Slot -eq "a") { "b" } else { "a" }
+                Write-Host "  对侧 Boot    : 默认检查并还原 boot_$oppPreview（永不修改原厂 boot_$($slotInfo.Slot)）"
+            }
+            if (-not $SkipF2fsExpand) {
+                Write-Host "  F2FS 扩容    : 若 /data 小于 sda15 超 1 GiB，自动进入 TWRP 执行离线无损 resize.f2fs -s"
+            }
+            Write-Host "  计划步骤："
+            switch ($det.State) {
+                "ios_running" {
+                    Write-Host "    1. 通过 hot.py 调用 /annibale/bin/pkr_store_ctl reboot-bootloader 退回 ABL Fastboot"
+                    Write-Host "    2. 读取 fastboot current-slot 判断是 RAM-boot iOS 还是对侧槽位刷入的 iOS"
+                    Write-Host ("    3. 若当前槽位 != Slot {0}，执行 fastboot set_active {0}；然后 fastboot reboot 回安卓" -f $slotInfo.Slot)
+                    Write-Host "    4. 等待 Root ADB 上线 -> 只读快照实时 GPT -> 校验/uncarve -> 写回原厂 GPT -> 复验 -> 重启"
+                }
+                "xnuloader_fastboot" {
+                    Write-Host "    1. 执行 fastboot -s xnuloader reboot-bootloader 退回 ABL Fastboot"
+                    Write-Host ("    2. 切回原厂安卓 Slot {0} 并重启进安卓 -> 还原并复验原厂 GPT" -f $slotInfo.Slot)
+                }
+                "abl_fastboot" {
+                    Write-Host ("    1. 检查并切回原厂安卓 Slot {0}（若已在 Slot {0} 则跳过 set_active）" -f $slotInfo.Slot)
+                    Write-Host "    2. fastboot reboot 回安卓 -> 等待 Root ADB -> 校验/uncarve -> 写回原厂 GPT -> 复验 -> 重启"
+                }
+                "twrp" {
+                    Write-Host "    1. 直接使用 TWRP Root ADB 只读快照实时 GPT -> 校验/uncarve -> 写回原厂 GPT -> 复验 -> 重启"
+                }
+                "android" {
+                    Write-Host "    1. 使用安卓 Root ADB 只读快照实时 GPT -> 校验/uncarve -> 若含 darwin* 则写回原厂 GPT -> 复验 -> 重启"
+                }
+                default {
+                    Write-Host "    [提示] 当前未检测到在线设备；正式执行时会提示连接安卓/TWRP/Fastboot/iOS 任一状态" -ForegroundColor Yellow
+                }
+            }
         }
     }
     exit 0
@@ -148,18 +449,6 @@ function Invoke-RootShell([string]$Cmd) {
         return (& $Adb @SelArgs shell $Cmd)
     }
     return (& $Adb @SelArgs shell "su -c '$Cmd'")
-}
-
-function Invoke-NativeQuiet([string]$Exe, [string[]]$ArgList) {
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $raw = & $Exe @ArgList 2>&1
-        $lines = @($raw | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\*\s*daemon\s' })
-        return ($lines -join "`n").Trim()
-    } finally {
-        $ErrorActionPreference = $prev
-    }
 }
 
 function Ensure-RootAdb([switch]$RequireTwpr) {
@@ -247,8 +536,341 @@ function Backup-PhoneGpt([string]$TargetDir) {
     $wslBack = Convert-ToWslPath (Join-Path $TargetDir "gpt-backup.live")
     $rc = Invoke-Wsl "python3 '$wslTool' verify-backup --primary '$wslPrim' --backup '$wslBack' --disk-blocks $totalBlocks4k"
     if ($rc -ne 0) { throw "GPT 备份校验失败！请重新导出并检查数据线连接。" }
+
+    if ($sfx -eq "_a" -or $sfx -eq "_b") {
+        $aSlot = $sfx.TrimStart("_")
+        $oSlot = if ($aSlot -eq "a") { "b" } else { "a" }
+        $bkRoot = Join-Path $RepoRoot "backups"
+        $recDst = Join-Path $bkRoot "recovery_$aSlot.stock.img"
+        if (-not (Test-Path -LiteralPath $recDst)) {
+            $recChk = (Invoke-RootShell "test -e /dev/block/by-name/recovery_$aSlot && (grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$aSlot && echo TWRP || echo CLEAN) || echo NONE" | Out-String).Trim()
+            if ($recChk -eq "CLEAN") {
+                Write-Host "=== 正在只读备份原厂 recovery_$aSlot -> $recDst ===" -ForegroundColor Cyan
+                Save-FileFromAdb "dd if=/dev/block/by-name/recovery_$aSlot bs=4194304" $recDst
+            } elseif ($recChk -eq "TWRP") {
+                Write-Host "[跳过] 当前 recovery_$aSlot 已是 TWRP，不作为原厂 Recovery 备份。" -ForegroundColor Yellow
+            }
+        }
+        $bootDst = Join-Path $bkRoot "boot_$oSlot.stock.img"
+        if (-not (Test-Path -LiteralPath $bootDst)) {
+            $bootChk = (Invoke-RootShell "test -e /dev/block/by-name/boot_$oSlot && (grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$oSlot && echo IOS || echo CLEAN) || echo NONE" | Out-String).Trim()
+            if ($bootChk -eq "CLEAN") {
+                Write-Host "=== 正在只读备份对侧原厂 boot_$oSlot -> $bootDst ===" -ForegroundColor Cyan
+                Save-FileFromAdb "dd if=/dev/block/by-name/boot_$oSlot bs=4194304" $bootDst
+            } elseif ($bootChk -eq "IOS") {
+                Write-Host "[跳过] 当前 boot_$oSlot 已含 iOS/xnuloader 特征，不作为原厂 Boot 备份。" -ForegroundColor Yellow
+            }
+        }
+    }
+
     Write-Host "[完成] 已校验的只读备份保存在: $TargetDir" -ForegroundColor Green
     Write-Host "[建议] 请立刻将此文件夹额外复制到 U 盘或网盘离线保存！" -ForegroundColor Yellow
+}
+
+function Invoke-RootQuiet([string]$Cmd) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $clean = (($Cmd -replace "`r`n", "`n") -replace "`r", "") + "`n"
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($clean))
+    try {
+        if ($script:IsRootShell) {
+            $raw = & $Adb @SelArgs shell "echo $b64 | base64 -d | sh" 2>&1
+        } else {
+            $raw = & $Adb @SelArgs shell "echo $b64 | base64 -d | su" 2>&1
+        }
+        $code = [int]$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    $lines = @($raw | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\*\s*daemon\s' })
+    return @{ Code = $code; Text = ($lines -join "`n").Trim() }
+}
+
+function Get-PartMeta([string]$PartName) {
+    $cmd = @'
+dev=/dev/block/by-name/__PART__
+test -e "$dev" || exit 2
+sz=$(blockdev --getsize64 "$dev")
+sha=$(sha256sum "$dev" | cut -d' ' -f1)
+mg=$(dd if="$dev" bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
+echo "$sz|$sha|$mg"
+'@ -replace '__PART__', $PartName
+    $r = Invoke-RootQuiet $cmd
+    if ($r.Code -ne 0 -or $r.Text -notmatch '^(\d+)\|([0-9a-fA-F]{64})\|(.*)$') { return $null }
+    return @{ Size = [int64]$Matches[1]; Sha256 = $Matches[2].ToLower(); Magic = $Matches[3] }
+}
+
+function Get-LocalImageMeta([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    $item = Get-Item -LiteralPath $Path
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        $buf = New-Object byte[] 8
+        $n = $fs.Read($buf, 0, 8)
+        $mg = if ($n -eq 8) { [System.Text.Encoding]::ASCII.GetString($buf) } else { "" }
+    } finally {
+        $fs.Close()
+    }
+    $sha = (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLower()
+    return @{ Size = [int64]$item.Length; Sha256 = $sha; Magic = $mg }
+}
+
+function Disable-TwrpMtpIfNeeded {
+    $usbCfg = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop sys.usb.config"))
+    $usbState = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop sys.usb.state"))
+    if ($usbCfg -notmatch 'mtp' -and $usbState -notmatch 'mtp') { return }
+    Write-Host "  [自动准备] 检测到 TWRP MTP 开启，正在通过 ConfigFS 安全切换纯 ADB..." -ForegroundColor Cyan
+    $mtpSh = @'
+#!/system/bin/sh
+trap '' HUP PIPE
+ctrl=$(getprop sys.usb.controller)
+[ -n "$ctrl" ] || ctrl=$(cat /config/usb_gadget/g1/UDC 2>/dev/null)
+if [ -n "$ctrl" ] && [ "$ctrl" != "none" ] && [ -e /config/usb_gadget/g1/functions/ffs.adb ]; then
+    twrp set tw_mtp_enabled 0 >/dev/null 2>&1 || true
+    echo "" > /config/usb_gadget/g1/UDC
+    rm -f /config/usb_gadget/g1/configs/b.1/f1 /config/usb_gadget/g1/configs/b.1/f2 /config/usb_gadget/g1/configs/b.1/f3
+    echo 0x18D1 > /config/usb_gadget/g1/idVendor
+    echo 0x4EE7 > /config/usb_gadget/g1/idProduct
+    echo "adb" > /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration
+    ln -s /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    echo "$ctrl" > /config/usb_gadget/g1/UDC
+    setprop sys.usb.config adb
+    setprop sys.usb.state adb
+fi
+rm -f /tmp/pkr110_disable_mtp.sh
+'@
+    ($mtpSh -replace "`r`n", "`n") + "`n" | & $Adb @SelArgs shell "tr -d '\r' > /tmp/pkr110_disable_mtp.sh && chmod 700 /tmp/pkr110_disable_mtp.sh" 2>&1 | Out-Null
+    & $Adb @SelArgs shell "sh /tmp/pkr110_disable_mtp.sh </dev/null >/dev/null 2>&1 &" 2>&1 | Out-Null
+    Start-Sleep -Seconds 2
+    $deadline = (Get-Date).AddSeconds(25)
+    while ((Get-Date) -lt $deadline) {
+        $st = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+        if ($st -eq "recovery") { return }
+        Start-Sleep -Milliseconds 1500
+    }
+    throw "关闭 TWRP MTP 后 ADB 未在 25 秒内恢复连接，请手动关闭 MTP 后重试。"
+}
+
+function Get-DataGapBytes {
+    $cmd = @'
+ps=$(blockdev --getsize64 /dev/block/by-name/userdata)
+st=$(stat -f -c '%b %S' /data 2>/dev/null)
+echo "$ps|$st"
+'@
+    $r = Invoke-RootQuiet $cmd
+    if ($r.Code -ne 0 -or $r.Text -notmatch '^(\d+)\|(\d+)\s+(\d+)$') { return $null }
+    $ps = [int64]$Matches[1]
+    $fs = ([int64]$Matches[2]) * ([int64]$Matches[3])
+    return @{ PartBytes = $ps; FsBytes = $fs; GapBytes = ($ps - $fs) }
+}
+
+function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChanged) {
+    $oneGib = 1073741824L
+    $gapInfo = Get-DataGapBytes
+    if ($gapInfo -and $gapInfo.GapBytes -lt $oneGib -and -not $GptJustChanged) {
+        Write-Host ("  [跳过] /data 文件系统已达满容量（FS={0:N2} GiB / 分区={1:N2} GiB），无需扩容。" -f ($gapInfo.FsBytes / 1GB), ($gapInfo.PartBytes / 1GB)) -ForegroundColor Green
+        return $false
+    }
+    if ($gapInfo -and $gapInfo.GapBytes -lt $oneGib -and $GptJustChanged) {
+        Write-Host ("  [跳过] /data 文件系统已与原厂分区匹配（FS={0:N2} GiB / 分区={1:N2} GiB），无需扩容。" -f ($gapInfo.FsBytes / 1GB), ($gapInfo.PartBytes / 1GB)) -ForegroundColor Green
+        return $false
+    }
+    if ($gapInfo) {
+        Write-Host ("  检测到 /data 尚有约 {0:N2} GiB 未扩回（FS={1:N2} GiB / 分区={2:N2} GiB），准备通过 TWRP 无损扩容..." -f ($gapInfo.GapBytes / 1GB), ($gapInfo.FsBytes / 1GB), ($gapInfo.PartBytes / 1GB)) -ForegroundColor Cyan
+    }
+
+    $curSt = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+    $curTwrp = if ($curSt -eq "recovery") { Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.twrp.version")) } else { "" }
+    if ([string]::IsNullOrWhiteSpace($curTwrp)) {
+        $hasTwrp = (Invoke-RootQuiet "grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$AndroidSlotName && echo YES || echo NO").Text
+        if ($hasTwrp -ne "YES") {
+            Write-Host "  [跳过] 当前 recovery_$AndroidSlotName 非 TWRP，无法自动执行离线 resize.f2fs；重启回安卓后可手动或刷入 TWRP 再扩回剩余空间。" -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host "  正在重启进入 TWRP 执行离线无损 F2FS 扩容（在还原原厂 Recovery 之前执行）..." -ForegroundColor Cyan
+        [void](Invoke-NativeQuiet $Adb ($SelArgs + @("reboot", "recovery")))
+        Start-Sleep -Seconds 5
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            $st2 = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+            if ($st2 -eq "recovery") {
+                $curTwrp = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.twrp.version"))
+                if (-not [string]::IsNullOrWhiteSpace($curTwrp)) { break }
+            }
+            Start-Sleep -Seconds 2
+        }
+        if ([string]::IsNullOrWhiteSpace($curTwrp)) {
+            throw "未能自动进入 TWRP Recovery！请检查手机屏幕（原厂 GPT 已还原，安卓数据完好）。"
+        }
+        $script:IsRootShell = $true
+        Write-Host "  已进入 TWRP Recovery: $curTwrp" -ForegroundColor Green
+    }
+
+    Start-Sleep -Seconds 3
+    Disable-TwrpMtpIfNeeded
+
+    $mntLine = ""
+    for ($i = 0; $i -lt 20; $i++) {
+        $mntLine = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))
+        if (-not [string]::IsNullOrWhiteSpace($mntLine)) { break }
+        Start-Sleep -Seconds 3
+    }
+    if ([string]::IsNullOrWhiteSpace($mntLine)) {
+        Write-Host "  [提示] TWRP 尚未自动解密挂载 /data，请在手机屏幕输入锁屏密码解密（等待最多 60 秒）..." -ForegroundColor Yellow
+        $deadlineDec = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadlineDec) {
+            $mntLine = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))
+            if (-not [string]::IsNullOrWhiteSpace($mntLine)) { break }
+            Start-Sleep -Seconds 3
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($mntLine)) {
+        throw "TWRP 中 /data 仍未解密挂载，已安全跳过 F2FS 扩容（未修改任何文件）。"
+    }
+
+    $dmDev = ($mntLine -split '\s+')[0].Trim()
+    $sda15Bytes = [int64]((Invoke-RootQuiet "blockdev --getsize64 /dev/block/by-name/userdata").Text)
+    $dmBytes = [int64]((Invoke-RootQuiet "blockdev --getsize64 $dmDev").Text)
+    if ($dmBytes -ne $sda15Bytes) {
+        throw "dm 设备容量 ($dmBytes) 与 userdata 分区 ($sda15Bytes) 不一致，已安全跳过扩容！"
+    }
+
+    $umountSh = @'
+set -e
+sync
+mount --make-rprivate /data 2>/dev/null || true
+for m in $(grep '^__DM__ ' /proc/mounts | cut -d' ' -f2 | sort -r); do
+  mount --make-private "$m" 2>/dev/null || true
+  umount "$m" || (sleep 2 && umount "$m")
+done
+sleep 1
+if grep -q '^__DM__ ' /proc/mounts; then
+  umount /data || exit 1
+fi
+test -z "$(grep '^__DM__ ' /proc/mounts)"
+'@ -replace '__DM__', $dmDev
+    $umRes = Invoke-RootQuiet $umountSh
+    if ($umRes.Code -ne 0) {
+        throw "在 TWRP 中干净卸载 $dmDev 失败（严禁强制卸载）！请关闭占用后重试。输出: $($umRes.Text)"
+    }
+
+    Write-Host "  正在执行离线无损扩容: /tmp/resize.f2fs -s $dmDev ..." -ForegroundColor Cyan
+    $rsSh = @'
+ln -sf /system/bin/fsck.f2fs /tmp/resize.f2fs
+/tmp/resize.f2fs -s __DM__
+RC=$?
+sync
+rm -f /tmp/resize.f2fs
+exit $RC
+'@ -replace '__DM__', $dmDev
+    $rsRes = Invoke-RootQuiet $rsSh
+    if ($rsRes.Text) { Write-Host $rsRes.Text }
+    if ($rsRes.Code -ne 0) {
+        throw "resize.f2fs -s 失败（退出码 $($rsRes.Code)）！请勿格式化并查看上方输出。"
+    }
+    Write-Host "  [完成] /data F2FS 已无损扩回满容量（保留全部安卓数据）！" -ForegroundColor Green
+    return $true
+}
+
+function Restore-OppositeBoot([string]$AndroidSlotName, [string]$OppSlotName) {
+    $liveOpp = Get-PartMeta "boot_$OppSlotName"
+    if (-not $liveOpp) {
+        Write-Host "  [跳过] 未找到对侧分区 boot_$OppSlotName。" -ForegroundColor Yellow
+        return $false
+    }
+    $bkBoot = Join-Path $RepoRoot "backups\boot_$OppSlotName.stock.img"
+    if (Test-Path -LiteralPath $bkBoot) {
+        $want = Get-LocalImageMeta $bkBoot
+        if (-not $want -or $want.Size -ne $liveOpp.Size -or $want.Magic -ne "ANDROID!") {
+            Write-Host "  [警告] 本地备份 $bkBoot 大小或魔数异常，已跳过写回 boot_$OppSlotName。" -ForegroundColor Yellow
+            return $false
+        }
+        if ($want.Sha256 -eq $liveOpp.Sha256) {
+            Write-Host "  [跳过] boot_$OppSlotName 已与原厂备份逐字节一致（$($want.Sha256.Substring(0,12))...）。" -ForegroundColor Green
+            return $false
+        }
+        $tmp = if ($script:IsRootShell) { "/tmp/boot_$OppSlotName.restore.img" } else { "/data/local/tmp/boot_$OppSlotName.restore.img" }
+        Write-Host "  正在从本地备份还原 boot_$OppSlotName <- $bkBoot ..." -ForegroundColor Cyan
+        & $Adb @SelArgs push $bkBoot $tmp | Out-Host
+        $wr = Invoke-RootQuiet "dd if=$tmp of=/dev/block/by-name/boot_$OppSlotName bs=4194304 conv=notrunc && sync && rm -f $tmp"
+        if ($wr.Code -ne 0) { throw "写回 boot_$OppSlotName 失败: $($wr.Text)" }
+        $after = Get-PartMeta "boot_$OppSlotName"
+        if (-not $after -or $after.Sha256 -ne $want.Sha256) { throw "boot_$OppSlotName 回读 SHA-256 校验失败！" }
+        Write-Host "  [完成] boot_$OppSlotName 已还原并校验通过（$($after.Sha256.Substring(0,12))...）！" -ForegroundColor Green
+        return $true
+    }
+
+    $liveAnd = Get-PartMeta "boot_$AndroidSlotName"
+    if ($liveAnd -and $liveAnd.Sha256 -eq $liveOpp.Sha256) {
+        Write-Host "  [跳过] boot_$OppSlotName 与原厂 boot_$AndroidSlotName 完全一致（$($liveOpp.Sha256.Substring(0,12))...），无 iOS 残留。" -ForegroundColor Green
+        return $false
+    }
+    $isIos = (Invoke-RootQuiet "grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$OppSlotName && echo IOS || echo NO").Text
+    if ($isIos -ne "IOS") {
+        Write-Host "  [跳过] 未在 boot_$OppSlotName 检测到 iOS/xnuloader 特征，且无本地备份，保持不动。" -ForegroundColor Yellow
+        return $false
+    }
+    $andClean = (Invoke-RootQuiet "grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$AndroidSlotName && echo IOS || echo CLEAN").Text
+    if (-not $liveAnd -or $liveAnd.Size -ne $liveOpp.Size -or $andClean -ne "CLEAN") {
+        Write-Host "  [警告] 源 boot_$AndroidSlotName 未通过纯净检查，跳过自动覆盖 boot_$OppSlotName。" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host "  检测到 boot_$OppSlotName 含 iOS/xnuloader 残留，正在从纯净原厂 boot_$AndroidSlotName 镜像还原..." -ForegroundColor Cyan
+    $wr = Invoke-RootQuiet "dd if=/dev/block/by-name/boot_$AndroidSlotName of=/dev/block/by-name/boot_$OppSlotName bs=4194304 conv=notrunc && sync"
+    if ($wr.Code -ne 0) { throw "还原 boot_$OppSlotName 失败: $($wr.Text)" }
+    $after = Get-PartMeta "boot_$OppSlotName"
+    if (-not $after -or $after.Sha256 -ne $liveAnd.Sha256) { throw "boot_$OppSlotName 回读 SHA-256 校验失败！" }
+    Write-Host "  [完成] boot_$OppSlotName 已清掉 iOS 残留并校验通过（$($after.Sha256.Substring(0,12))...）！" -ForegroundColor Green
+    return $true
+}
+
+function Restore-StockRecovery([string]$AndroidSlotName, [string]$OppSlotName) {
+    $liveRec = Get-PartMeta "recovery_$AndroidSlotName"
+    if (-not $liveRec) {
+        Write-Host "  [跳过] 未找到分区 recovery_$AndroidSlotName。" -ForegroundColor Yellow
+        return $false
+    }
+    $bkRec = Join-Path $RepoRoot "backups\recovery_$AndroidSlotName.stock.img"
+    if (Test-Path -LiteralPath $bkRec) {
+        $want = Get-LocalImageMeta $bkRec
+        if (-not $want -or $want.Size -ne $liveRec.Size -or $want.Magic -ne "ANDROID!") {
+            Write-Host "  [警告] 本地备份 $bkRec 大小或魔数异常，已跳过写回 recovery_$AndroidSlotName。" -ForegroundColor Yellow
+            return $false
+        }
+        if ($want.Sha256 -eq $liveRec.Sha256) {
+            Write-Host "  [跳过] recovery_$AndroidSlotName 已与原厂备份逐字节一致（$($want.Sha256.Substring(0,12))...）。" -ForegroundColor Green
+            return $false
+        }
+        $tmp = if ($script:IsRootShell) { "/tmp/recovery_$AndroidSlotName.restore.img" } else { "/data/local/tmp/recovery_$AndroidSlotName.restore.img" }
+        Write-Host "  正在从本地备份还原原厂 recovery_$AndroidSlotName <- $bkRec ..." -ForegroundColor Cyan
+        & $Adb @SelArgs push $bkRec $tmp | Out-Host
+        $wr = Invoke-RootQuiet "dd if=$tmp of=/dev/block/by-name/recovery_$AndroidSlotName bs=4194304 conv=notrunc && sync && rm -f $tmp"
+        if ($wr.Code -ne 0) { throw "写回 recovery_$AndroidSlotName 失败: $($wr.Text)" }
+        $after = Get-PartMeta "recovery_$AndroidSlotName"
+        if (-not $after -or $after.Sha256 -ne $want.Sha256) { throw "recovery_$AndroidSlotName 回读 SHA-256 校验失败！" }
+        Write-Host "  [完成] recovery_$AndroidSlotName 已还原为原厂 Recovery 并校验通过（$($after.Sha256.Substring(0,12))...）！" -ForegroundColor Green
+        return $true
+    }
+
+    $hasTwrp = (Invoke-RootQuiet "grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$AndroidSlotName && echo TWRP || echo CLEAN").Text
+    if ($hasTwrp -ne "TWRP") {
+        Write-Host "  [跳过] recovery_$AndroidSlotName 当前未检测到 TWRP 特征（已是原厂 Recovery，$($liveRec.Sha256.Substring(0,12))...）。" -ForegroundColor Green
+        return $false
+    }
+
+    $oppRec = Get-PartMeta "recovery_$OppSlotName"
+    $oppClean = if ($oppRec) { (Invoke-RootQuiet "grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$OppSlotName && echo TWRP || echo CLEAN").Text } else { "NONE" }
+    if (-not $oppRec -or $oppRec.Size -ne $liveRec.Size -or $oppRec.Magic -ne "ANDROID!" -or $oppClean -ne "CLEAN") {
+        Write-Host "  [警告] 本地无原厂 recovery_$AndroidSlotName.stock.img 备份，且对侧 recovery_$OppSlotName 未通过纯净原厂校验，已安全跳过。" -ForegroundColor Yellow
+        return $false
+    }
+    Write-Host "  检测到 recovery_$AndroidSlotName 当前为 TWRP，正在从纯净对侧原厂 recovery_$OppSlotName 还原..." -ForegroundColor Cyan
+    $wr = Invoke-RootQuiet "dd if=/dev/block/by-name/recovery_$OppSlotName of=/dev/block/by-name/recovery_$AndroidSlotName bs=4194304 conv=notrunc && sync"
+    if ($wr.Code -ne 0) { throw "还原 recovery_$AndroidSlotName 失败: $($wr.Text)" }
+    $after = Get-PartMeta "recovery_$AndroidSlotName"
+    if (-not $after -or $after.Sha256 -ne $oppRec.Sha256) { throw "recovery_$AndroidSlotName 回读 SHA-256 校验失败！" }
+    Write-Host "  [完成] recovery_$AndroidSlotName 已还原为原厂一加 Recovery 并校验通过（$($after.Sha256.Substring(0,12))...）！" -ForegroundColor Green
+    return $true
 }
 
 switch ($Mode) {
@@ -392,51 +1014,261 @@ rm -f /tmp/pkr110_disable_mtp.sh
         Write-Host "[下一步] 现在可直接重启进入原厂安卓，原有应用与数据完好保留，无需格式化！" -ForegroundColor Cyan
     }
     "restore" {
-        $primFile = Join-Path $BackupDir "gpt-primary.live"
-        $backFile = Join-Path $BackupDir "gpt-backup.live"
-        $sumsFile = Join-Path $BackupDir "SHA256SUMS.txt"
-        if (-not (Test-Path $primFile) -or -not (Test-Path $backFile)) {
-            throw "在 $BackupDir 中未找到备份文件，请传入 -BackupDir <原厂备份目录>。"
-        }
-        if (Test-Path $sumsFile) {
-            Write-Host "=== 正在校验 SHA256SUMS.txt ==="
-            foreach ($line in Get-Content $sumsFile) {
-                if ($line -match '^([0-9a-fA-F]{64})\s+(.+)$') {
-                    $want = $Matches[1].ToLower()
-                    $f = Join-Path $BackupDir $Matches[2]
-                    if (-not (Test-Path $f)) { throw "备份文件缺失: $f" }
-                    $got = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLower()
-                    if ($got -ne $want) { throw "SHA-256 校验不匹配 ($($Matches[2]))，已拒绝写回！" }
-                }
-            }
-        }
-        $wslTool = Convert-ToWslPath $GptTool
-        $wslPrim = Convert-ToWslPath $primFile
-        $wslBack = Convert-ToWslPath $backFile
-        $rc = Invoke-Wsl "python3 '$wslTool' verify-backup --primary '$wslPrim' --backup '$wslBack'"
-        if ($rc -ne 0) { throw "备份 GPT 结构/CRC 校验未通过，已拒绝写回以防止变砖！" }
+        $det = Detect-PhoneState
+        $slotInfo = Resolve-AndroidSlotInfo $det.Slot
+        $targetAndroidSlot = $slotInfo.Slot
+        $bk = Find-StockGptBackup
 
         Write-Host ""
-        Write-Host "【提示】还原原厂 GPT 仅移除 darwin / darwin_var / darwin_nvram 分区。" -ForegroundColor Yellow
-        Write-Host "        正常情况下安卓 userdata 数据完好保留无需格式化；重启后安卓自动扩回满容量。请切换【英文输入法】！" -ForegroundColor Green
-        $phrase = Read-Host "请输入确认短语 'RESTORE STOCK' 写回原厂 GPT（其他任意输入取消）"
-        if ($phrase -cne "RESTORE STOCK") {
-            Write-Host "已安全取消。" -ForegroundColor Green
-            exit 0
+        Write-Host "=== 原厂状态自动检测结果 ===" -ForegroundColor Cyan
+        Write-Host ("  当前手机状态 : {0}" -f $det.Label)
+        Write-Host ("  原厂安卓槽位 : Slot {0}（来源: {1}）" -f $targetAndroidSlot, $slotInfo.Source)
+        if ($bk) {
+            Write-Host ("  GPT 还原来源 : {0} ({1})" -f $bk.Source, $bk.Dir)
+        } else {
+            Write-Host "  GPT 还原来源 : 本地无原厂备份，将从手机实时 GPT 安全 uncarve（仅移除 darwin*，保留安卓数据）" -ForegroundColor Yellow
         }
 
+        if ($det.State -eq "none") {
+            throw "未检测到在线手机！请将手机连接电脑（安卓 USB 调试、TWRP、Fastboot 或 iOS 26 桌面任一状态均可）。"
+        }
+
+        if ($bk) {
+            Write-Host "=== 正在预校验本地原厂 GPT 备份 ==="
+            Verify-BackupSums $bk.Dir
+            $wslToolPre = Convert-ToWslPath $GptTool
+            $wslPrimPre = Convert-ToWslPath $bk.Primary
+            $wslBackPre = Convert-ToWslPath $bk.Backup
+            $rcPre = Invoke-Wsl "python3 '$wslToolPre' verify-backup --primary '$wslPrimPre' --backup '$wslBackPre' --require-stock"
+            if ($rcPre -ne 0) { throw "备份 GPT 结构/CRC 或原厂校验未通过，已拒绝写回！" }
+        }
+
+        if (-not $Force) {
+            Write-Host ""
+            Write-Host "【安全说明】即将自动切回原厂安卓槽位（Slot $targetAndroidSlot）并还原原厂 GPT：" -ForegroundColor Yellow
+            Write-Host "  • 只移除尾部的 darwin / darwin_var / darwin_nvram 分区并将 userdata 扩回末尾。" -ForegroundColor Yellow
+            Write-Host "  • 绝不格式化 userdata，安卓全部应用、照片与数据完好保留。" -ForegroundColor Green
+            Write-Host "  • 永不修改原厂安卓 boot_$targetAndroidSlot 分区。" -ForegroundColor Green
+            $phrase = Read-Host "请切换英文输入法输入 yes 确认继续（不区分大小写，也兼容 RESTORE STOCK；其他任意输入取消）"
+            if (-not $phrase -or ($phrase.Trim().ToLower() -ne "yes" -and $phrase -cne "RESTORE STOCK")) {
+                Write-Host "已安全取消，手机未被修改。" -ForegroundColor Green
+                exit 0
+            }
+        }
+
+        $enteredAbl = $false
+        $bootOrigin = $det.State
+
+        if ($det.State -eq "ios_running") {
+            Write-Host ""
+            Write-Host "=== 步骤 1：从 iOS 26 安全退出（兼容直回安卓或进入 ABL Fastboot） ===" -ForegroundColor Cyan
+            $null = Invoke-HotQuiet @("run", "/annibale/bin/pkr_store_ctl", "reboot-bootloader")
+            Write-Host "  已发送 reboot-bootloader 指令（USB 立即断开属正常现象），同时监听 ABL Fastboot / xnuloader / 安卓 ADB（最多 90 秒）..."
+            $waitRes = Wait-AblFastboot 90 -AllowAdb
+            if ($waitRes.Kind -eq "none") {
+                Write-Host "[提示] 90 秒内未检测到 Fastboot 或安卓 ADB，请手动长按【音量减 + 电源键】进入 Fastboot（继续等待 60 秒）..." -ForegroundColor Yellow
+                $waitRes = Wait-AblFastboot 60 -AllowAdb
+            }
+            if ($waitRes.Kind -eq "none") {
+                throw "未检测到 ABL Fastboot 或安卓 ADB 设备！请确认手机状态后重新运行 restore-stock.cmd。"
+            }
+            if ($waitRes.Kind -eq "android" -or $waitRes.Kind -eq "twrp") {
+                $det.State = $waitRes.Kind
+                $sfx = (Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "getprop ro.boot.slot_suffix"))).ToLower()
+                if ($sfx -in @("_a", "_b")) { $det.Slot = $sfx.TrimStart("_") }
+                $enteredAbl = $true
+                $bootOrigin = "ios_ramboot"
+                Write-Host ("[识别] 从 iOS 26 重启后已直接进入 {0}（Slot {1}）→ 刚才为【RAM-boot 启动的 iOS 26】！跳过 Fastboot 步骤。" -f $(if ($waitRes.Kind -eq "twrp") { "TWRP Recovery" } else { "原厂安卓系统" }), $det.Slot) -ForegroundColor Green
+            } else {
+                $det.State = "abl_fastboot"
+                $det.Slot = Get-FastbootCurrentSlot
+                $enteredAbl = $true
+                if ($det.Slot -and $det.Slot -eq $targetAndroidSlot) {
+                    $bootOrigin = "ios_ramboot"
+                    Write-Host ("[识别] 退回后活动槽位为 Slot {0}（与原厂安卓槽位相同）→ 刚才为【RAM-boot 启动的 iOS 26】！" -f $det.Slot) -ForegroundColor Green
+                } elseif ($det.Slot) {
+                    $bootOrigin = "ios_opposite_slot"
+                    Write-Host ("[识别] 退回后活动槽位为 Slot {0}（原厂安卓在 Slot {1}）→ 刚才为【对侧槽位刷入的 iOS 26】！" -f $det.Slot, $targetAndroidSlot) -ForegroundColor Green
+                }
+            }
+        } elseif ($det.State -eq "xnuloader_fastboot") {
+            Write-Host ""
+            Write-Host "=== 步骤 1：从 xnuloader Fastboot 退回 ABL Fastboot ===" -ForegroundColor Cyan
+            $waitRes = Wait-AblFastboot 35
+            if ($waitRes.Kind -eq "none") {
+                throw "从 xnuloader 退回 ABL Fastboot 超时，请手动长按【音量减 + 电源键】进入 Fastboot 后重试。"
+            }
+            $det.State = "abl_fastboot"
+            $det.Slot = Get-FastbootCurrentSlot
+            $enteredAbl = $true
+        }
+
+        if ($det.State -eq "abl_fastboot") {
+            Write-Host ""
+            Write-Host "=== 步骤 2：在 ABL Fastboot 切回原厂安卓槽位并重启 ===" -ForegroundColor Cyan
+            $curSlot = if ($det.Slot) { $det.Slot } else { Get-FastbootCurrentSlot }
+            if ($curSlot -and $curSlot -ne $targetAndroidSlot) {
+                Write-Host ("  当前活动槽位为 Slot {0}，正在切换至原厂安卓槽位 Slot {1}..." -f $curSlot, $targetAndroidSlot) -ForegroundColor Yellow
+                & $Fastboot @SelArgs set_active $targetAndroidSlot | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "fastboot set_active $targetAndroidSlot 失败！" }
+            } else {
+                Write-Host ("  当前活动槽位已为原厂安卓 Slot {0}，无需切换。" -f $targetAndroidSlot) -ForegroundColor Green
+            }
+
+            $recImg = Join-Path $RepoRoot ("backups\recovery_{0}.stock.img" -f $targetAndroidSlot)
+            if ($RestoreRecovery -and (Test-Path -LiteralPath $recImg)) {
+                Write-Host ("  正在恢复原厂 recovery_{0} <- {1} ..." -f $targetAndroidSlot, $recImg) -ForegroundColor Cyan
+                & $Fastboot @SelArgs flash "recovery_$targetAndroidSlot" $recImg | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "恢复原厂 recovery_$targetAndroidSlot 失败！" }
+            }
+
+            Write-Host "  正在重启进入原厂安卓系统..."
+            & $Fastboot @SelArgs reboot | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "fastboot reboot 失败！" }
+
+            Write-Host "  等待原厂安卓 ADB 上线（最长 120 秒，若手机锁屏请先解锁屏幕）..."
+            $adbBack = Wait-AdbOnline 120 -PreferDevice
+            if ([string]::IsNullOrWhiteSpace($adbBack)) {
+                throw "重启后 120 秒内未检测到安卓 ADB！请解锁手机、确认 USB 调试开启后重新运行 restore-stock.cmd。"
+            }
+            $det.State = if ($adbBack -eq "recovery") { "twrp" } else { "android" }
+            $enteredAbl = $true
+        }
+
+        if ($det.State -eq "android" -and -not $enteredAbl) {
+            if ($det.Slot -and $det.Slot -ne $targetAndroidSlot) {
+                Write-Host ("[提示] 当前安卓运行在 Slot {0}（与记录的 Slot {1} 不同），以当前实际 Slot {0} 为准。" -f $det.Slot, $targetAndroidSlot) -ForegroundColor Yellow
+                $targetAndroidSlot = $det.Slot
+            }
+        }
+
+        Write-Host ""
+        Write-Host "=== 步骤 3：校验 Root ADB 并只读快照手机当前 GPT ===" -ForegroundColor Cyan
         Ensure-RootAdb
-        $totalBlocks4k = [int64]((Get-Content (Join-Path $BackupDir "sda-blocks-4k.txt")).Trim())
-        $primCnt  = [int64]((Get-Item $primFile).Length / 4096L)
-        $backCnt  = [int64]((Get-Item $backFile).Length / 4096L)
-        $backSeek = $totalBlocks4k - $backCnt
-        $tmpP = if ($script:IsRootShell) { "/tmp/gpt-primary.restore" } else { "/data/local/tmp/gpt-primary.restore" }
-        $tmpB = if ($script:IsRootShell) { "/tmp/gpt-backup.restore" } else { "/data/local/tmp/gpt-backup.restore" }
-        & $Adb @SelArgs push $primFile $tmpP | Out-Host
-        & $Adb @SelArgs push $backFile $tmpB | Out-Host
-        Invoke-RootShell "dd if=$tmpP of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=$tmpB of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f $tmpP $tmpB" | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "写回原厂 GPT 失败！请勿重启并检查连接。" }
-        Write-Host "[完成] 原厂 GPT 已写回（安卓数据保留）。切回原厂安卓槽位（见 backups\android-slot.txt）重启后，安卓 fs_mgr 或 TWRP Resize File System 即可扩回满容量。" -ForegroundColor Green
+        $bs = 4096L
+        $sz512 = (Invoke-RootShell "blockdev --getsz /dev/block/sda" | Out-String).Trim()
+        if ($sz512 -notmatch '^\d+$') { throw "查询 /dev/block/sda 容量失败: $sz512" }
+        $totalBlocks4k = [int64](([int64]$sz512 * 512L) / $bs)
+        $backSkip = $totalBlocks4k - 5L
+
+        $snapStamp = Get-Date -Format "yyyyMMdd-HHmmss"
+        $snapDir = Join-Path $RepoRoot "backups\pre-restore-$snapStamp"
+        New-Item -ItemType Directory -Force -Path $snapDir | Out-Null
+        $livePrim = Join-Path $snapDir "gpt-primary.live"
+        $liveBack = Join-Path $snapDir "gpt-backup.live"
+        Save-FileFromAdb "dd if=/dev/block/sda bs=4096 count=6" $livePrim
+        Save-FileFromAdb "dd if=/dev/block/sda bs=4096 skip=$backSkip count=5" $liveBack
+        "$totalBlocks4k" | Set-Content -Path (Join-Path $snapDir "sda-blocks-4k.txt") -Encoding ASCII
+        Write-Host "  已保存还原前只读快照: $snapDir"
+
+        $wslTool = Convert-ToWslPath $GptTool
+        $wslLivePrim = Convert-ToWslPath $livePrim
+        $wslLiveBack = Convert-ToWslPath $liveBack
+        $uncarveDir = Join-Path $snapDir "uncarve"
+        New-Item -ItemType Directory -Force -Path $uncarveDir | Out-Null
+        $wslUncarveDir = Convert-ToWslPath $uncarveDir
+
+        $rcUnc = Invoke-Wsl "python3 '$wslTool' uncarve --primary '$wslLivePrim' --backup '$wslLiveBack' --out-dir '$wslUncarveDir' --disk-blocks $totalBlocks4k"
+        if ($rcUnc -ne 0) { throw "实时 GPT 解析或 uncarve 安全检查失败！已拒绝写入，手机未被修改。" }
+        $planJson = [System.IO.File]::ReadAllText((Join-Path $uncarveDir "gpt-restore-plan.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+
+        $gptChanged = $false
+        $f2fsChanged = $false
+        $bootChanged = $false
+        $recChanged = $false
+        $oppAndroidSlot = if ($targetAndroidSlot -eq "a") { "b" } else { "a" }
+
+        $skipGptWrite = $false
+        $writePrim = ""
+        $writeBack = ""
+        if ($planJson.already_stock -eq $true -and -not $bk) {
+            Write-Host "  [跳过] GPT 已是原厂状态（无 darwin* 分区且 userdata 已达末尾），无需写入。" -ForegroundColor Green
+            $skipGptWrite = $true
+        } elseif ($bk) {
+            $rcMatch = Invoke-Wsl "python3 '$wslTool' verify-backup --primary '$(Convert-ToWslPath $bk.Primary)' --backup '$(Convert-ToWslPath $bk.Backup)' --disk-blocks $totalBlocks4k --require-stock"
+            if ($rcMatch -ne 0) { throw "本地备份与手机当前 /dev/block/sda 总块数 ($totalBlocks4k) 不匹配，已拒绝写回！" }
+            $wantPrimHash = (Get-FileHash -Algorithm SHA256 -Path $bk.Primary).Hash.ToLower()
+            $livePrimHash = (Get-FileHash -Algorithm SHA256 -Path $livePrim).Hash.ToLower()
+            $wantBackHash = (Get-FileHash -Algorithm SHA256 -Path $bk.Backup).Hash.ToLower()
+            $liveBackHash = (Get-FileHash -Algorithm SHA256 -Path $liveBack).Hash.ToLower()
+            if ($wantPrimHash -eq $livePrimHash -and $wantBackHash -eq $liveBackHash) {
+                Write-Host "  [跳过] GPT 已与原厂备份逐字节一致，无需写入。" -ForegroundColor Green
+                $skipGptWrite = $true
+            } elseif ($planJson.already_stock -eq $true) {
+                Write-Host "  [跳过] 手机当前已无 darwin* 分区且 userdata 已达末尾，跳过重复写入。" -ForegroundColor Green
+                $skipGptWrite = $true
+            }
+            $writePrim = $bk.Primary
+            $writeBack = $bk.Backup
+        } else {
+            $writePrim = Join-Path $uncarveDir "gpt-primary.stock"
+            $writeBack = Join-Path $uncarveDir "gpt-backup.stock"
+        }
+
+        if (-not $skipGptWrite) {
+            Write-Host ""
+            Write-Host "=== 步骤 4：写回原厂 GPT 并回读复验 ===" -ForegroundColor Yellow
+            $primCnt  = [int64]((Get-Item $writePrim).Length / 4096L)
+            $backCnt  = [int64]((Get-Item $writeBack).Length / 4096L)
+            $backSeek = $totalBlocks4k - $backCnt
+            $tmpP = if ($script:IsRootShell) { "/tmp/gpt-primary.restore" } else { "/data/local/tmp/gpt-primary.restore" }
+            $tmpB = if ($script:IsRootShell) { "/tmp/gpt-backup.restore" } else { "/data/local/tmp/gpt-backup.restore" }
+            & $Adb @SelArgs push $writePrim $tmpP | Out-Host
+            & $Adb @SelArgs push $writeBack $tmpB | Out-Host
+            Invoke-RootShell "dd if=$tmpP of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=$tmpB of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f $tmpP $tmpB" | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "写回原厂 GPT 失败！请勿重启并检查连接。" }
+
+            $verPrim = Join-Path $snapDir "gpt-primary.after"
+            $verBack = Join-Path $snapDir "gpt-backup.after"
+            Save-FileFromAdb "dd if=/dev/block/sda bs=4096 count=6" $verPrim
+            Save-FileFromAdb "dd if=/dev/block/sda bs=4096 skip=$backSkip count=5" $verBack
+            $rcAfter = Invoke-Wsl "python3 '$wslTool' verify-backup --primary '$(Convert-ToWslPath $verPrim)' --backup '$(Convert-ToWslPath $verBack)' --disk-blocks $totalBlocks4k --require-stock"
+            if ($rcAfter -ne 0) { throw "写回后回读复验失败！请勿重启并立即检查 GPT！" }
+            $gptChanged = $true
+            Write-Host "  [完成] 原厂 GPT 已写回并通过回读复验（安卓数据完整保留）！" -ForegroundColor Green
+        }
+
+        Write-Host ""
+        Write-Host "=== 步骤 5：自动检查并无损扩回 /data F2FS 满容量（在移除 TWRP 前执行） ===" -ForegroundColor Cyan
+        if ($SkipF2fsExpand) {
+            Write-Host "  [跳过] 已指定 -SkipF2fsExpand。" -ForegroundColor Yellow
+        } else {
+            $f2fsChanged = Invoke-SafeTwrpF2fsExpand $targetAndroidSlot $gptChanged
+        }
+
+        Write-Host ""
+        Write-Host "=== 步骤 6：检查并还原对侧 boot_$oppAndroidSlot 与原厂 recovery_$targetAndroidSlot ===" -ForegroundColor Cyan
+        if ($KeepOppositeBoot) {
+            Write-Host "  [跳过] 已指定 -KeepOppositeBoot。" -ForegroundColor Yellow
+        } else {
+            $bootChanged = Restore-OppositeBoot $targetAndroidSlot $oppAndroidSlot
+        }
+
+        if ($KeepTwrp) {
+            Write-Host "  [跳过] 已指定 -KeepTwrp，保留当前 recovery_$targetAndroidSlot。" -ForegroundColor Yellow
+        } else {
+            $recChanged = Restore-StockRecovery $targetAndroidSlot $oppAndroidSlot
+        }
+
+        $curStFinal = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+        $needReboot = ($gptChanged -or $f2fsChanged -or $bootChanged -or $recChanged -or $curStFinal -eq "recovery")
+        Write-Host ""
+        if ($needReboot -and -not $NoReboot) {
+            Write-Host "=== 最终步骤：重启进入纯原厂安卓并复核全部状态 ===" -ForegroundColor Cyan
+            [void](Invoke-NativeQuiet $Adb ($SelArgs + @("reboot")))
+            Start-Sleep -Seconds 6
+            $postAdb = Wait-AdbOnline 120 -PreferDevice
+            if ($postAdb -eq "device") {
+                $script:IsRootShell = ((Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "id -u"))) -eq "0")
+                $dfOut = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "df -h /data"))
+                Write-Host "  [完成] 手机已回到纯原厂安卓（来源识别: $bootOrigin，数据完整保留）！" -ForegroundColor Green
+                Write-Host $dfOut
+            } else {
+                Write-Host "[提示] 已发送重启命令，等待安卓开机完成。" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host ("[完成] 手机已处于彻底原厂状态（来源识别: {0} | GPT原厂 / /data满容量 / boot原厂 / recovery原厂，安卓数据完整保留）！" -f $bootOrigin) -ForegroundColor Green
+        }
     }
 }
 exit 0

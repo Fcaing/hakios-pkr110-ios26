@@ -204,9 +204,139 @@ def cmd_verify_backup(args: argparse.Namespace) -> int:
     names = [e["name"].lower() for e in active_entries(g["p_ents"], g["ph"]["nent"])]
     if "userdata" not in names:
         raise ValueError("校验通过的 GPT 中未找到 'userdata' 分区")
+    if getattr(args, "require_stock", False):
+        darwin_hits = [n for n in names if n in ("darwin", "darwin_var", "darwin_nvram")]
+        if darwin_hits:
+            raise ValueError(f"该 GPT 仍包含 iOS 分区 {darwin_hits}，不是原厂 GPT！")
     print(f"OK: GPT 备份校验通过（共 {g['total_lbas']} 个 LBA，{len(names)} 个分区）")
     print(f"  主 GPT SHA-256: {sha256_bytes(bytes(g['prim']))} ({len(g['prim'])} B)")
     print(f"  备 GPT SHA-256: {sha256_bytes(bytes(g['back']))} ({len(g['back'])} B)")
+    return 0
+
+
+def cmd_uncarve(args: argparse.Namespace) -> int:
+    p_path = Path(args.primary)
+    b_path = Path(args.backup)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    g = load_gpt(p_path, b_path, args.disk_blocks)
+    ph = g["ph"]
+    nent = ph["nent"]
+    entries = [unpack_entry(g["p_ents"], i) for i in range(nent)]
+    used = [e for e in entries if not e["empty"]]
+
+    ud_matches = [e for e in used if e["name"].lower() == "userdata"]
+    if len(ud_matches) != 1:
+        raise ValueError(f"预期恰好存在 1 个 'userdata' 分区，实际找到 {len(ud_matches)} 个")
+    ud = ud_matches[0]
+    ud_idx = ud["index"]
+
+    darwin_names = {"darwin", "darwin_var", "darwin_nvram"}
+    darwin_entries = [e for e in used if e["name"].lower() in darwin_names]
+    darwin_indices = {e["index"] for e in darwin_entries}
+
+    for e in used:
+        if e["index"] == ud_idx or e["index"] in darwin_indices:
+            continue
+        if e["index"] > ud_idx or e["first_lba"] > ud["last_lba"]:
+            raise ValueError(
+                f"检测到 userdata 之后存在非 iOS 分区 '{e['name']}' (sda{e['part_num']}, "
+                f"LBA {e['first_lba']}..{e['last_lba']})，已安全拒绝自动 uncarve！"
+            )
+
+    for d in darwin_entries:
+        if d["index"] <= ud_idx or d["first_lba"] <= ud["last_lba"]:
+            raise ValueError(
+                f"iOS 分区 '{d['name']}' (sda{d['part_num']}, LBA {d['first_lba']}..{d['last_lba']}) "
+                f"未位于 userdata (sda{ud['part_num']}, last={ud['last_lba']}) 之后，已安全拒绝！"
+            )
+
+    old_ud_end = ud["last_lba"]
+    new_ud_end = ph["last_u"]
+    out_plan = out_dir / "gpt-restore-plan.json"
+
+    if not darwin_entries and old_ud_end == new_ud_end:
+        plan = {
+            "already_stock": True,
+            "sector_size": BS,
+            "disk_guid": str(ph["disk_guid"]),
+            "total_lbas": g["total_lbas"],
+            "removed_partitions": [],
+            "userdata": {
+                "part": f"sda{ud_idx + 1}",
+                "old_last_lba": old_ud_end,
+                "new_last_lba": new_ud_end,
+            },
+        }
+        out_plan.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        print("OK: 当前 GPT 已是原厂状态（无 darwin* 分区且 userdata 已达末尾），无需写入。")
+        return 0
+
+    new_ents = bytearray(g["p_ents"])
+    pre_ud_orig = bytes(new_ents[: ud_idx * 128])
+
+    pack_entry(new_ents, ud_idx, ud["type_guid"], ud["unique_guid"], ud["first_lba"], new_ud_end, ud["attr"], ud["name"])
+    for d in darwin_entries:
+        off = d["index"] * 128
+        new_ents[off : off + 128] = b"\x00" * 128
+
+    if bytes(new_ents[: ud_idx * 128]) != pre_ud_orig:
+        raise RuntimeError("内部错误：userdata 之前的受保护分区字节被意外修改！")
+
+    new_prim = bytearray(g["prim"])
+    new_back = bytearray(g["back"])
+    new_prim[g["p_ent_off"] : g["p_ent_off"] + len(new_ents)] = new_ents
+    new_back[g["b_ent_off"] : g["b_ent_off"] + len(new_ents)] = new_ents
+    seal_header(new_prim, BS, ph["hsz"], bytes(new_ents))
+    seal_header(new_back, g["bh_off"], g["bh"]["hsz"], bytes(new_ents))
+
+    out_prim = out_dir / "gpt-primary.stock"
+    out_back = out_dir / "gpt-backup.stock"
+    out_prim.write_bytes(new_prim)
+    out_back.write_bytes(new_back)
+
+    vg = load_gpt(out_prim, out_back, g["total_lbas"])
+    assert vg["p_ents"][: ud_idx * 128] == pre_ud_orig
+    allowed = {ud_idx} | darwin_indices
+    changed = {
+        i for i in range(nent)
+        if g["p_ents"][i * 128 : (i + 1) * 128] != vg["p_ents"][i * 128 : (i + 1) * 128]
+    }
+    if changed != allowed:
+        raise RuntimeError(f"检测到预期外的改动槽位: {sorted(changed)} vs {sorted(allowed)}")
+
+    plan = {
+        "already_stock": False,
+        "sector_size": BS,
+        "disk_guid": str(ph["disk_guid"]),
+        "total_lbas": g["total_lbas"],
+        "primary_blocks": len(new_prim) // BS,
+        "backup_start_lba": g["back_start_lba"],
+        "backup_blocks": len(new_back) // BS,
+        "changed_slots": sorted(i + 1 for i in changed),
+        "pre_userdata_byte_identical": True,
+        "removed_partitions": [d["name"] for d in darwin_entries],
+        "userdata": {
+            "part": f"sda{ud_idx + 1}",
+            "first_lba": ud["first_lba"],
+            "old_last_lba": old_ud_end,
+            "new_last_lba": new_ud_end,
+            "old_gib": round((old_ud_end - ud["first_lba"] + 1) * BS / (1024 ** 3), 3),
+            "new_gib": round((new_ud_end - ud["first_lba"] + 1) * BS / (1024 ** 3), 3),
+        },
+        "new_primary_sha256": sha256_bytes(bytes(new_prim)),
+        "new_backup_sha256": sha256_bytes(bytes(new_back)),
+    }
+    out_plan.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    print("=== 原厂 GPT（uncarve 方案）已生成并复验通过 ===")
+    print(f"  移除 iOS 分区 : {', '.join(d['name'] for d in darwin_entries) or '无'}")
+    print(f"  userdata 扩展 : {plan['userdata']['old_gib']} GiB -> {plan['userdata']['new_gib']} GiB（保留数据，起始 LBA 不变）")
+    print_table(vg)
+    print(f"\n已写入: {out_prim} ({len(new_prim)} B)")
+    print(f"已写入: {out_back} ({len(new_back)} B)")
+    print(f"已写入: {out_plan}")
     return 0
 
 
@@ -408,7 +538,15 @@ def main() -> int:
     p_ver.add_argument("--primary", required=True)
     p_ver.add_argument("--backup", required=True)
     p_ver.add_argument("--disk-blocks", type=int, default=0)
+    p_ver.add_argument("--require-stock", action="store_true", help="要求不包含 darwin / darwin_var / darwin_nvram 分区")
     p_ver.set_defaults(func=cmd_verify_backup)
+
+    p_unc = sub.add_parser("uncarve", help="安全移除 darwin* 分区并将 userdata 扩回末尾（保留数据）")
+    p_unc.add_argument("--primary", required=True)
+    p_unc.add_argument("--backup", required=True)
+    p_unc.add_argument("--out-dir", required=True)
+    p_unc.add_argument("--disk-blocks", type=int, default=0)
+    p_unc.set_defaults(func=cmd_uncarve)
 
     p_car = sub.add_parser("carve", help="缩容 userdata 并添加 darwin / darwin_var / darwin_nvram")
     p_car.add_argument("--primary", required=True)

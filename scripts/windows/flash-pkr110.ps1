@@ -179,6 +179,51 @@ function Backup-StockRecovery([string]$Slot) {
     Write-Host "[提示] 自动备份 recovery_$Slot 未成功（不影响继续操作）。" -ForegroundColor Yellow
 }
 
+function Backup-StockOppositeBoot([string]$Slot) {
+    if (-not $Adb) { return }
+    $bkDir = Join-Path $RepoRoot "backups"
+    New-Item -ItemType Directory -Force -Path $bkDir | Out-Null
+    $dst = Join-Path $bkDir "boot_$Slot.stock.img"
+    if (Test-Path -LiteralPath $dst) {
+        Write-Host "[备份] 已存在对侧原厂 boot_$Slot 备份: $dst（跳过重复备份）" -ForegroundColor Cyan
+        return
+    }
+    $st = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    if ($st -notin @("device", "recovery")) { return }
+    $directUid = (Invoke-Native $Adb ($SelArgs + @("shell", "id -u"))).Output.Trim()
+    $isRoot = ($directUid -eq "0")
+    if (-not $isRoot) {
+        $suUid = (Invoke-Native $Adb ($SelArgs + @("shell", "su -c 'id -u'"))).Output.Trim()
+        if ($suUid -ne "0") {
+            Write-Host "[提示] 当前 ADB 无 Root 权限，跳过对侧原厂 boot_$Slot 自动备份。" -ForegroundColor Yellow
+            return
+        }
+    }
+    $markerCmd = "grep -qaE 'xnuloader|Mu-Silicium|annibale' /dev/block/by-name/boot_$Slot && echo IOS_BOOT || echo CLEAN_BOOT"
+    $mOut = if ($isRoot) {
+        (Invoke-Native $Adb ($SelArgs + @("shell", $markerCmd))).Output.Trim()
+    } else {
+        (Invoke-Native $Adb ($SelArgs + @("shell", "su -c '$markerCmd'"))).Output.Trim()
+    }
+    if ($mOut -match 'IOS_BOOT') {
+        Write-Host "[跳过] 检测到当前 boot_$Slot 已含 iOS/xnuloader 特征，不将其覆盖为原厂备份。" -ForegroundColor Yellow
+        return
+    }
+    Write-Host "=== 正在只读备份对侧原厂 boot_$Slot -> $dst ===" -ForegroundColor Cyan
+    $tmp = if ($isRoot) { "/tmp/boot_$Slot.stock.img" } else { "/data/local/tmp/boot_$Slot.stock.img" }
+    $dumpCmd = if ($isRoot) { "dd if=/dev/block/by-name/boot_$Slot of=$tmp bs=4194304 && chmod 644 $tmp" } else { "su -c 'dd if=/dev/block/by-name/boot_$Slot of=$tmp bs=4194304 && chmod 644 $tmp'" }
+    $r1 = Invoke-Native $Adb ($SelArgs + @("shell", $dumpCmd)) -Stream
+    if ($r1.ExitCode -eq 0) {
+        $r2 = Invoke-Native $Adb ($SelArgs + @("pull", $tmp, $dst)) -Stream
+        [void](Invoke-Native $Adb ($SelArgs + @("shell", "rm -f $tmp")))
+        if ($r2.ExitCode -eq 0) {
+            Write-Host "[完成] 已备份对侧原厂 boot_$Slot -> $dst" -ForegroundColor Green
+            return
+        }
+    }
+    Write-Host "[提示] 自动备份 boot_$Slot 未成功（不影响继续操作）。" -ForegroundColor Yellow
+}
+
 function Wait-TwrpAdb([int]$TimeoutSec = 60) {
     if (-not $Adb) { return "" }
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
@@ -438,6 +483,9 @@ if ([string]::IsNullOrWhiteSpace($devs) -and $FromAdb -and $Adb) {
     if ($adbState -in @("device", "recovery")) {
         if ($Mode -eq "flash-twrp" -and -not $BootOnly) {
             Backup-StockRecovery $DetectedAndroidSlot
+        }
+        if ($Mode -in @("flash-opposite", "flash-b")) {
+            Backup-StockOppositeBoot $OppositeSlot
         }
         Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（轮询等待最多 30 秒）==="
         [void](Invoke-Native $Adb ($SelArgs + @("reboot", "bootloader")) -Stream)
