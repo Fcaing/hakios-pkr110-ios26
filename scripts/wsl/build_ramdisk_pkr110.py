@@ -556,10 +556,31 @@ def main() -> int:
         os.chmod(bundle_dst / "libvulkan_freedreno.dylib", 0o755)
         shutil.copy2(gpu2_dir / "Info.plist", bundle_dst / "Info.plist")
         os.chmod(bundle_dst / "Info.plist", 0o644)
-        legacy_metal = staging / "lib/libannibalemetal.dylib"
-        if legacy_metal.exists():
-            legacy_metal.unlink()
+        for legacy_rel in ("lib/libannibalemetal.dylib", "lib/libannibaleair.dylib"):
+            legacy_p = staging / legacy_rel
+            if legacy_p.exists():
+                legacy_p.unlink()
         say("已集成 GPU2 Metal/Turnip 渲染栈 (RedwoodMetal + libvulkan_freedreno.dylib, SHA-256 verified)")
+
+        # Install patched AIR 2.x app Metal shaders (Aweme/Douyin + Bilibili) redirected by metal_compat.m
+        shader_arc = args.repo / "vendor/app-metal-shaders/aweme-bili-metallibs.tar.xz"
+        if shader_arc.is_file():
+            subprocess.run(["tar", "-xJf", str(shader_arc), "-C", str(staging)], check=True)
+            sh_cnt = 0
+            for sub in (staging / "share/aweme-metal", staging / "share/bili-metal"):
+                if sub.is_dir():
+                    for cur, dirs, files in os.walk(sub):
+                        os.chmod(cur, 0o755)
+                        for fn in files:
+                            os.chmod(os.path.join(cur, fn), 0o644)
+                            sh_cnt += 1
+            trn_p = staging / "fw/trn_processor_air2.metallib"
+            if trn_p.is_file():
+                os.chmod(trn_p, 0o644)
+                sh_cnt += 1
+            say(f"已集成预修补应用着色器 (aweme-metal / bili-metal / trn_processor_air2.metallib, 共 {sh_cnt} 个)")
+        else:
+            say(f"警告: 未找到 {shader_arc}，抖音/B站部分 AIR 1.x 着色器可能无法加载")
 
         # Overlay locally compiled arm64e userland tools, dylibs, and audio bundle
         if args.userland_dir and args.userland_dir.is_dir():

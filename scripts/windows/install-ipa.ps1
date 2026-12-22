@@ -1,72 +1,52 @@
-<#
+﻿<#
 .SYNOPSIS
-    One-click decrypted IPA installer for PKR110 (SM8750) running iOS 26 via xnuloader + trollstorehelper.
+    One-click IPA installer for OnePlus Ace 5 Pro (pkr110) running iOS 26 via Dual-CDC COM5 hot.py.
 
 .DESCRIPTION
-    Transfers a decrypted .ipa (of any size, automatically chunked in 15 MiB pieces to fit the
-    kernel's 16 MiB loader inbox) over USB fastboot (`xnuloader` oem push -> `annsh` pull),
-    installs it via `/annibale/bin/trollstorehelper install`, prints the installation result,
-    and cleans up the temporary IPA file on the device.
+    Transfers a user-supplied .ipa over USB Dual-CDC (`hot.py push` -> `/private/var/tmp/install_app.ipa`),
+    installs it via `/annibale/bin/trollstorehelper install`, prints the result, and clears the temp file.
 
 .EXAMPLE
     .\install-ipa.ps1 C:\path\to\App.ipa
     .\install-ipa.ps1 -Uninstall com.example.app
+    .\install-ipa.ps1 C:\path\to\App.ipa -Port COM5
 #>
 param(
     [Parameter(Position = 0)]
-    [string]$IpaPath,
+    [string]$IpaPath = "",
 
-    [string]$Uninstall,
+    [string]$Uninstall = "",
 
-    [string]$FastbootPath,
-
-    [ValidateRange(1, 15)]
-    [int]$ChunkMB = 15
+    [string]$Port = ""
 )
 
 $ErrorActionPreference = "Stop"
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
-function Resolve-Fastboot {
-    param([string]$Explicit)
-    if ($Explicit) {
-        if (-not (Test-Path -LiteralPath $Explicit)) {
-            throw "Fastboot not found at: $Explicit"
-        }
-        return (Resolve-Path -LiteralPath $Explicit).Path
-    }
-    $scriptDir = $PSScriptRoot
-    $candidates = @(
-        (Join-Path (Split-Path -Parent $scriptDir) "env\windows\platform-tools\fastboot.exe"),
-        "<WORKSPACE_DIR>\env\windows\platform-tools\fastboot.exe",
-        (Join-Path $scriptDir "platform-tools\fastboot.exe")
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path -LiteralPath $c) {
-            return $c
-        }
-    }
-    $cmd = Get-Command fastboot.exe -ErrorAction SilentlyContinue
-    if ($cmd) {
-        return $cmd.Source
-    }
-    $cmd2 = Get-Command fastboot -ErrorAction SilentlyContinue
-    if ($cmd2) {
-        return $cmd2.Source
-    }
-    throw "fastboot.exe not found. Pass -FastbootPath or add platform-tools to PATH."
+$HotPy = Join-Path $PSScriptRoot "hot.py"
+if (-not (Test-Path -LiteralPath $HotPy)) {
+    throw "未找到 hot.py: $HotPy"
 }
 
-$fb = Resolve-Fastboot -Explicit $FastbootPath
-$logFile = Join-Path $env:TEMP ("pkr110_annsh_{0}.log" -f $PID)
-$chunkFile = Join-Path $env:TEMP ("pkr110_ipa_chunk_{0}.bin" -f $PID)
-$remoteIpa = "/private/var/tmp/install_app.ipa"
+$PyExe = $null
+foreach ($cand in @("python", "py")) {
+    if (Get-Command $cand -ErrorAction SilentlyContinue) { $PyExe = $cand; break }
+}
+if (-not $PyExe) {
+    throw "未找到 Python 3（请安装 Python 3 并勾选 Add to PATH）"
+}
+$PyPrefix = @()
+if ($PyExe -eq "py") { $PyPrefix = @("-3") }
 
-function Invoke-Fastboot {
-    param([string[]]$FbArgs)
+function Invoke-Hot {
+    param([string[]]$HotArgs)
+    $all = @()
+    if (-not [string]::IsNullOrWhiteSpace($Port)) { $all += @("--port", $Port) }
+    $all += $HotArgs
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $out = & $fb @FbArgs 2>&1
+        $out = & $PyExe @PyPrefix $HotPy @all 2>&1
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prev
@@ -75,146 +55,60 @@ function Invoke-Fastboot {
     return @{ Code = $code; Text = $text }
 }
 
-function Invoke-Annsh {
-    param(
-        [string]$Cmd,
-        [int]$TimeoutSec = 60,
-        [switch]$IgnoreExitCode
-    )
-    $oemArg = "sh $Cmd"
-    if ($oemArg.Length -ge 119) {
-        throw "annsh command exceeds 119-byte limit ($($oemArg.Length) bytes): $oemArg"
-    }
-    $res = Invoke-Fastboot @("-s", "xnuloader", "oem", $oemArg)
-    if ($res.Code -ne 0) {
-        throw "fastboot oem 'sh ...' failed ($($res.Code)): $($res.Text)"
-    }
-    $jobId = $null
-    if ($res.Text -match '\(bootloader\)\s*(\d+)') {
-        $jobId = $Matches[1]
-    } elseif ($res.Text -match '(?m)^\s*(\d+)\s*$') {
-        $jobId = $Matches[1]
-    }
-    if (-not $jobId) {
-        throw "Failed to parse annsh job ID from output: $($res.Text)"
-    }
+$ping = Invoke-Hot @("ping")
+if ($ping.Code -ne 0 -or $ping.Text -notmatch "status=0") {
+    throw "无法连接 iOS 26 hotd（COM5）。请确认手机已启动进入 iOS 桌面且数据线连接正常。`n详情: $($ping.Text)"
+}
+Write-Host "[连接] $($ping.Text.Trim())"
 
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 350
-        $l1 = Invoke-Fastboot @("-s", "xnuloader", "oem", "log")
-        if ($l1.Code -ne 0) {
-            throw "fastboot oem log failed: $($l1.Text)"
-        }
-        $l2 = Invoke-Fastboot @("-s", "xnuloader", "get_staged", $logFile)
-        if ($l2.Code -ne 0) {
-            throw "fastboot get_staged failed: $($l2.Text)"
-        }
-        $raw = [System.IO.File]::ReadAllText($logFile, [System.Text.Encoding]::UTF8)
-        $lines = $raw -split "`r?`n"
-        $exitLine = $lines | Where-Object { $_ -match "^annsh\s+$jobId\s+exit\s+(-?\d+)" } | Select-Object -Last 1
-        if ($exitLine) {
-            $exitLine -match "^annsh\s+$jobId\s+exit\s+(-?\d+)" | Out-Null
-            $exitCode = [int]$Matches[1]
-            $jobLines = $lines | Where-Object { $_ -match "^annsh\s+$jobId\|" }
-            if ($exitCode -ne 0 -and -not $IgnoreExitCode) {
-                $detail = ($jobLines -join "`n")
-                throw "Remote command '$Cmd' exited with code $exitCode`n$detail"
-            }
-            return @{ JobId = $jobId; ExitCode = $exitCode; Lines = $jobLines }
-        }
+if (-not [string]::IsNullOrWhiteSpace($Uninstall)) {
+    Write-Host "[卸载] 正在卸载 $Uninstall ..."
+    $u = Invoke-Hot @("run", "/annibale/bin/trollstorehelper", "uninstall", $Uninstall)
+    Write-Host $u.Text
+    if ($u.Code -ne 0 -or $u.Text -match "\[exit=([1-9]\d*)\]") {
+        throw "卸载失败: $Uninstall"
     }
-    throw "Timed out after ${TimeoutSec}s waiting for annsh job $jobId ($Cmd)"
+    Write-Host "[完成] 卸载成功: $Uninstall"
+    exit 0
 }
 
-function Push-ToInbox {
-    param([string]$LocalFile)
-    $p1 = Invoke-Fastboot @("-s", "xnuloader", "oem", "push")
-    if ($p1.Code -ne 0) {
-        throw "fastboot oem push failed: $($p1.Text)"
-    }
-    $p2 = Invoke-Fastboot @("-s", "xnuloader", "stage", $LocalFile)
-    if ($p2.Code -ne 0) {
-        throw "fastboot stage failed: $($p2.Text)"
-    }
+if ([string]::IsNullOrWhiteSpace($IpaPath)) {
+    throw "用法: .\install-ipa.ps1 <IPA路径> [-Port COM5]  或  .\install-ipa.ps1 -Uninstall <BundleID>"
+}
+if (-not (Test-Path -LiteralPath $IpaPath)) {
+    throw "找不到 IPA 文件: $IpaPath"
 }
 
+$ipaFull = (Resolve-Path -LiteralPath $IpaPath).Path
+$ipaLen = (Get-Item -LiteralPath $ipaFull).Length
+if ($ipaLen -le 0) {
+    throw "IPA 文件为空: $ipaFull"
+}
+
+$remoteIpa = "/private/var/tmp/install_app.ipa"
+Write-Host ("[上传] {0} ({1:N2} MiB) -> {2}" -f $ipaFull, ($ipaLen / 1MB), $remoteIpa)
+$pu = Invoke-Hot @("push", $ipaFull, $remoteIpa, "--mode", "0644")
+Write-Host $pu.Text
+if ($pu.Code -ne 0 -or $pu.Text -notmatch "status=0") {
+    throw "上传 IPA 到手机失败！"
+}
+
+Write-Host "[安装] 正在调用 /annibale/bin/trollstorehelper install ..."
+$inst = Invoke-Hot @("run", "/annibale/bin/trollstorehelper", "install", $remoteIpa)
+Write-Host $inst.Text
+$instFailed = ($inst.Code -ne 0 -or $inst.Text -match "\[exit=([1-9]\d*)\]")
+
+# Clean up temporary file on device by overwriting with empty payload
+$emptyTmp = Join-Path $env:TEMP ("pkr110_empty_{0}.bin" -f $PID)
 try {
-    $resCheck = Invoke-Fastboot @("-s", "xnuloader", "getvar", "result")
-    if ($resCheck.Code -ne 0 -or $resCheck.Text -notmatch "running\s+0\s+0") {
-        throw "Phone is not running iOS via xnuloader (getvar result did not return 'running 0 0'). Output:`n$($resCheck.Text)"
-    }
-
-    if ($Uninstall) {
-        Write-Host "[1/1] Uninstalling bundle ID: $Uninstall ..."
-        $u = Invoke-Annsh -Cmd "/annibale/bin/trollstorehelper uninstall $Uninstall" -TimeoutSec 60
-        $u.Lines | ForEach-Object { Write-Host $_ }
-        Write-Host "Uninstall finished (exit=$($u.ExitCode))."
-        exit 0
-    }
-
-    if (-not $IpaPath) {
-        throw "Usage: .\install-ipa.ps1 <PathToDecrypted.ipa>  OR  .\install-ipa.ps1 -Uninstall <BundleID>"
-    }
-    if (-not (Test-Path -LiteralPath $IpaPath)) {
-        throw "IPA file not found: $IpaPath"
-    }
-    $ipaFull = (Resolve-Path -LiteralPath $IpaPath).Path
-    $ipaLen = (Get-Item -LiteralPath $ipaFull).Length
-    if ($ipaLen -le 0) {
-        throw "IPA file is empty: $ipaFull"
-    }
-
-    $chunkBytes = $ChunkMB * 1024 * 1024
-    Write-Host ("Uploading IPA: {0} ({1:N2} MiB) -> {2}" -f $ipaFull, ($ipaLen / 1MB), $remoteIpa)
-
-    if ($ipaLen -le $chunkBytes) {
-        Push-ToInbox -LocalFile $ipaFull
-        $pullRes = Invoke-Annsh -Cmd "pull $remoteIpa" -TimeoutSec 60
-        $pullRes.Lines | ForEach-Object { Write-Host "  $_" }
-    } else {
-        $null = Invoke-Annsh -Cmd "rm $remoteIpa" -TimeoutSec 15 -IgnoreExitCode
-        $fs = [System.IO.File]::OpenRead($ipaFull)
-        try {
-            $buf = New-Object byte[] $chunkBytes
-            [int64]$offset = 0
-            $totalChunks = [int][Math]::Ceiling($ipaLen / [double]$chunkBytes)
-            $chunkIdx = 0
-            while ($offset -lt $ipaLen) {
-                $toRead = [int][Math]::Min($chunkBytes, $ipaLen - $offset)
-                $readSoFar = 0
-                while ($readSoFar -lt $toRead) {
-                    $n = $fs.Read($buf, $readSoFar, $toRead - $readSoFar)
-                    if ($n -le 0) { break }
-                    $readSoFar += $n
-                }
-                if ($readSoFar -le 0) { break }
-
-                $outStream = [System.IO.File]::Create($chunkFile)
-                try {
-                    $outStream.Write($buf, 0, $readSoFar)
-                } finally {
-                    $outStream.Dispose()
-                }
-
-                $chunkIdx++
-                Write-Host ("  [{0}/{1}] pushing offset={2} ({3:N2} MiB)..." -f $chunkIdx, $totalChunks, $offset, ($readSoFar / 1MB))
-                Push-ToInbox -LocalFile $chunkFile
-                $pullRes = Invoke-Annsh -Cmd "pull $remoteIpa $offset" -TimeoutSec 60
-                $offset += $readSoFar
-            }
-        } finally {
-            $fs.Dispose()
-        }
-    }
-
-    Write-Host "Installing IPA via /annibale/bin/trollstorehelper ..."
-    $instRes = Invoke-Annsh -Cmd "/annibale/bin/trollstorehelper install $remoteIpa" -TimeoutSec 120
-    $instRes.Lines | ForEach-Object { Write-Host $_ }
-    Write-Host "Cleaning up remote temporary IPA ..."
-    $null = Invoke-Annsh -Cmd "rm $remoteIpa" -TimeoutSec 15 -IgnoreExitCode
-    Write-Host "SUCCESS: IPA installed cleanly."
+    [System.IO.File]::WriteAllBytes($emptyTmp, (New-Object byte[] 0))
+    $null = Invoke-Hot @("push", $emptyTmp, $remoteIpa, "--mode", "0644")
 } finally {
-    Remove-Item -LiteralPath $logFile -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $chunkFile -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $emptyTmp -Force -ErrorAction SilentlyContinue
 }
+
+if ($instFailed) {
+    throw "IPA 安装失败，请查看上方 trollstorehelper 输出。"
+}
+Write-Host "[完成] IPA 安装成功: $ipaFull"
+exit 0
