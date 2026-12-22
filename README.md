@@ -48,7 +48,7 @@
 | 传感器与 GPS | ✅ 正常 | 环境光自动亮度、BMI26x 加速度计（`accel26-service`）、GNSS/GPS（`redwood_gnssd`） |
 | 电池与充电 | ✅ 正常 | BQ28Z610 遥测、充电 UI、温控限频 |
 | USB Dual-CDC 与 `hotd` | ✅ 正常 | 远程命令执行、文件推拉、`sysctl` 查询、截图与网络测速 |
-| App Store / FairPlay / IPA | ✅ 正常 | 完整开源编译 `redwood_anisetted`（`127.0.0.1:6969` + **`8099 SAP/Mescal`**）+ `redwood_fpdec` + `libannibale-store26.dylib`，`pkr_store_ctl doctor` **0 警告全绿** |
+| App Store / FairPlay / IPA | ⚠️ 需个人凭证 | 内置端侧 `redwood_anisetted`（`6969+8099 SAP/Mescal`）与 `libannibale-store26.dylib`，支持打开浏览与非 ADP 账号登录；**App Store 直接下载的加密 App（`cryptid=1`）须用仓库内置的 `tools/fairplay/` 工具包提取并导入本人账号 16 字节 FairPlay 凭证后才能直接打开，日常装软件推荐直接用 `install-ipa.ps1` / TrollStore 安装砸壳 IPA** |
 | 拨打电话 / 基带服务 | ✅ 正常 | 已纳入并规范化 `com.apple.avconferenced.plist`，与 `CommCenter` / `callservicesd` / `AnnibaleAudio` 协同 |
 | 竖屏↔横屏过渡动画 | ⚠️ 部分正常 | 打开横屏游戏时过渡动画存在卡顿/不自然 |
 | Face ID / NFC / 双卡 / Apple Intelligence | ❌ 未支持 | 尚未实现 |
@@ -66,6 +66,7 @@
 | `toolchain/host/` | 开源主机工具包装脚本（无需外部 `hakios` 目录） |
 | `wifi/lx/` | LinuxKPI Wi-Fi 7 兼容胶水源码（41 个文件） |
 | `scripts/` | WSL 编译/打包/GPT/IPSW/UEFI 脚本与 Windows 一键启动后端及调试工具 |
+| `tools/fairplay/` | **FairPlay 一键提取与导入工具包**（Mac 端 `.command` + Windows 端拖入 `.bat`；仅用于提取你本人账号凭证以解锁 App Store 直接下载的加密 App，详见 [tools/fairplay/README.md](tools/fairplay/README.md)） |
 | `vendor/` | **已内置的全部第三方开源上游依赖包**（含 `SHA256SUMS.txt` 校验，免从他人 GitHub 下载，来源与协议见 [NOTICE.md](NOTICE.md)） |
 
 ## 快速开始（集成图形向导 `.exe` + 独立还原脚本）
@@ -85,6 +86,7 @@
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\windows\install-ipa.ps1 "C:\你的目录\App.ipa"
   ```
+- **（可选）解锁 App Store 直接下载应用的自动解密**：参照 [tools/fairplay/README.md](tools/fairplay/README.md) 在 Mac 端提取本人账号的 16 字节 `.cred` 后，拖入 `tools\fairplay\Windows端-一键安装\拖入Mac提取文件夹-一键安装.bat` 即可。
 
 ## 致谢与许可
 
