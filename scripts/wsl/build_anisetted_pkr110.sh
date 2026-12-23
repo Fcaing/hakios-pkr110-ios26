@@ -86,8 +86,45 @@ EOF
 fi
 
 BASE_CF=(-target arm64e-apple-ios16.5 -isysroot "$THEOS_SDK" -O2 -w)
+if ! printf '' | "$CC" -target arm64e-apple-ios16.5 -dM -E -x c - 2>/dev/null | grep -q __PTRAUTH_INTRINSICS__; then
+    BASE_CF+=(
+        -fptrauth-calls -fptrauth-returns -fptrauth-intrinsics
+        -fptrauth-auth-traps -fptrauth-init-fini
+        -fptrauth-vtable-pointer-address-discrimination
+        -fptrauth-vtable-pointer-type-discrimination
+    )
+fi
 
-if [ ! -f "$LIB_AA" ] || [ ! -f "$LIB_MB" ] || [ ! -f "$LIB_X509" ]; then
+stamp_arm64e_objs() {
+    python3 - "$@" <<'PY'
+import struct, sys
+for p in sys.argv[1:]:
+    with open(p, "r+b") as f:
+        hdr = f.read(12)
+        if len(hdr) == 12:
+            magic, cpu, sub = struct.unpack("<III", hdr)
+            if magic == 0xfeedfacf and cpu == 0x0100000c and sub == 0x00000002:
+                f.seek(8)
+                f.write(struct.pack("<I", 0x80000002))
+PY
+}
+
+is_valid_arm64e_macho() {
+    python3 - "$1" <<'PY' >/dev/null 2>&1
+import struct, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        hdr = f.read(12)
+    if len(hdr) < 12:
+        sys.exit(1)
+    magic, cpu, sub = struct.unpack("<III", hdr)
+    sys.exit(0 if (magic == 0xfeedfacf and cpu == 0x0100000c and sub == 0x80000002) else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+
+if [ "$FORCE_FRESH" = "1" ] || [ ! -s "$LIB_AA" ] || [ ! -s "$LIB_MB" ] || [ ! -s "$LIB_X509" ]; then
     if [ -f "$REPO/vendor/ani-deps/ani-deps-src.tar.xz" ] && { [ ! -d "$AA_DIR/include" ] || [ ! -d "$MB_DIR/include" ]; }; then
         echo "  [anisetted] 从仓库内置 vendor/ 解压开源依赖 (apple-auth + mbedtls) -> $ANI_ROOT"
         tar -xJf "$REPO/vendor/ani-deps/ani-deps-src.tar.xz" -C "$ANI_ROOT"
@@ -97,9 +134,19 @@ if [ ! -f "$LIB_AA" ] || [ ! -f "$LIB_MB" ] || [ ! -f "$LIB_X509" ]; then
         git clone --filter=blob:none "$AA_URL" "$AA_DIR"
         git -C "$AA_DIR" checkout "$AA_REV"
     fi
-    if [ -d "$AA_DIR/.git" ] && [ -f "$PATCH_FILE" ] && git -C "$AA_DIR" apply --check "$PATCH_FILE" >/dev/null 2>&1; then
-        git -C "$AA_DIR" apply "$PATCH_FILE"
-        echo "  [anisetted] 已应用 apple-auth-pkr110.patch"
+    if [ -f "$PATCH_FILE" ]; then
+        if [ -d "$AA_DIR/.git" ]; then
+            if git -C "$AA_DIR" apply --check "$PATCH_FILE" >/dev/null 2>&1; then
+                git -C "$AA_DIR" apply "$PATCH_FILE"
+                echo "  [anisetted] 已应用 apple-auth-pkr110.patch"
+            fi
+        elif command -v patch >/dev/null 2>&1; then
+            if ! patch -d "$AA_DIR" -p1 --dry-run -R < "$PATCH_FILE" >/dev/null 2>&1 && \
+               patch -d "$AA_DIR" -p1 --dry-run < "$PATCH_FILE" >/dev/null 2>&1; then
+                patch -d "$AA_DIR" -p1 < "$PATCH_FILE"
+                echo "  [anisetted] 已应用 apple-auth-pkr110.patch"
+            fi
+        fi
     fi
     if [ ! -d "$MB_DIR/include" ]; then
         git clone --filter=blob:none "$MB_URL" "$MB_DIR"
@@ -109,9 +156,11 @@ if [ ! -f "$LIB_AA" ] || [ ! -f "$LIB_MB" ] || [ ! -f "$LIB_X509" ]; then
     OBJ_MB="$ANI_ROOT/obj_mb_pac"
     OBJ_X509="$ANI_ROOT/obj_x509_pac"
     OBJ_AA="$ANI_ROOT/obj_aa_pac"
+    rm -rf "$OBJ_MB" "$OBJ_X509" "$OBJ_AA"
     mkdir -p "$OBJ_MB" "$OBJ_X509" "$OBJ_AA"
 
-    echo "  [anisetted] 正在交叉编译 mbedtls (arm64e)..."
+    echo "[PROGRESS] 51 | 用户态编译: mbedtls (arm64e)..."
+    echo "  [anisetted] 正在交叉编译 mbedtls (arm64e, JOBS=$JOBS)..."
     mb_srcs=()
     for s in "$MB_DIR"/library/*.c; do
         bn="$(basename "$s")"
@@ -120,10 +169,15 @@ if [ ! -f "$LIB_AA" ] || [ ! -f "$LIB_MB" ] || [ ! -f "$LIB_X509" ]; then
         esac
         mb_srcs+=("$s")
     done
-    printf '%s\n' "${mb_srcs[@]}" | xargs -P "$JOBS" -I{} bash -c '
-        src="$1"; bn="$(basename "$src" .c)"; out="'"$OBJ_MB"'/${bn}.o"
-        "'"$CC"'" '"${BASE_CF[*]}"' -I"'"$MB_DIR"'/include" -I"'"$MB_DIR"'/library" -c "$src" -o "$out"
-    ' _
+    printf '%s\0' "${mb_srcs[@]}" | xargs -0 -P "$JOBS" -n 1 bash -c '
+        set -euo pipefail
+        cc="$1"; obj_dir="$2"; mb_dir="$3"; shift 3
+        src="${!#}"
+        flags=("${@:1:$#-1}")
+        bn="$(basename "$src" .c)"
+        "$cc" "${flags[@]}" -I"$mb_dir/include" -I"$mb_dir/library" -c "$src" -o "$obj_dir/${bn}.o"
+    ' _ "$CC" "$OBJ_MB" "$MB_DIR" "${BASE_CF[@]}"
+    stamp_arm64e_objs "$OBJ_MB"/*.o
     rm -f "$LIB_MB"
     "$AR_BIN" rcs "$LIB_MB" "$OBJ_MB"/*.o
 
@@ -132,43 +186,85 @@ if [ ! -f "$LIB_AA" ] || [ ! -f "$LIB_MB" ] || [ ! -f "$LIB_X509" ]; then
         "$MB_DIR/library/x509_crl.c" "$MB_DIR/library/x509_crt.c" "$MB_DIR/library/x509_csr.c"
         "$MB_DIR/library/x509write.c" "$MB_DIR/library/x509write_crt.c" "$MB_DIR/library/x509write_csr.c"
     )
-    printf '%s\n' "${x509_srcs[@]}" | xargs -P "$JOBS" -I{} bash -c '
-        src="$1"; bn="$(basename "$src" .c)"; out="'"$OBJ_X509"'/${bn}.o"
-        "'"$CC"'" '"${BASE_CF[*]}"' -I"'"$MB_DIR"'/include" -I"'"$MB_DIR"'/library" -c "$src" -o "$out"
-    ' _
+    printf '%s\0' "${x509_srcs[@]}" | xargs -0 -P "$JOBS" -n 1 bash -c '
+        set -euo pipefail
+        cc="$1"; obj_dir="$2"; mb_dir="$3"; shift 3
+        src="${!#}"
+        flags=("${@:1:$#-1}")
+        bn="$(basename "$src" .c)"
+        "$cc" "${flags[@]}" -I"$mb_dir/include" -I"$mb_dir/library" -c "$src" -o "$obj_dir/${bn}.o"
+    ' _ "$CC" "$OBJ_X509" "$MB_DIR" "${BASE_CF[@]}"
+    stamp_arm64e_objs "$OBJ_X509"/*.o
     rm -f "$LIB_X509"
     "$AR_BIN" rcs "$LIB_X509" "$OBJ_X509"/*.o
 
-    echo "  [anisetted] 正在交叉编译 apple-auth (arm64e)..."
+    echo "[PROGRESS] 52 | 用户态编译: apple-auth (arm64e)..."
+    echo "  [anisetted] 正在交叉编译 apple-auth (arm64e, JOBS=$JOBS)..."
     aa_srcs=(
         "$AA_DIR"/src/adi/*.cpp
+        "$AA_DIR"/src/adi/file_key/mutation.cpp
+        "$AA_DIR"/src/adi/provisioning/mixer.cpp
+        "$AA_DIR"/src/adi/provisioning/seed.cpp
         "$AA_DIR"/src/api/c_api.cpp
         "$AA_DIR"/src/crypto/*.cpp
         "$AA_DIR"/src/sap/*.cpp
         "$AA_DIR"/src/store/core.cpp
     )
-    for s in "${aa_srcs[@]}"; do
-        rel="${s#$AA_DIR/}"
-        oname="$(echo "${rel%.cpp}" | tr '/' '_').o"
-        "$CXX" "${CXX_MODE[@]}" "${BASE_CF[@]}" -std=c++20 -DAPPLE_AUTH_STATIC \
-            -I"$AA_DIR/include" -I"$LIB_DIR/aa_inc" -I"$AA_DIR/src" -I"$MB_DIR/include" \
-            -c "$s" -o "$OBJ_AA/$oname"
-    done
+    printf '%s\0' "${aa_srcs[@]}" | xargs -0 -P "$JOBS" -n 1 bash -c '
+        set -euo pipefail
+        cxx="$1"; obj_dir="$2"; aa_dir="$3"; lib_dir="$4"; mb_dir="$5"; shift 5
+        src="${!#}"
+        flags=("${@:1:$#-1}")
+        rel="${src#$aa_dir/}"
+        oname="$(echo "${rel%.cpp}" | tr "/" "_").o"
+        "$cxx" "${flags[@]}" -std=c++20 -DAPPLE_AUTH_STATIC \
+            -I"$aa_dir/include" -I"$lib_dir/aa_inc" -I"$aa_dir/src" -I"$mb_dir/include" \
+            -c "$src" -o "$obj_dir/$oname"
+    ' _ "$CXX" "$OBJ_AA" "$AA_DIR" "$LIB_DIR" "$MB_DIR" "${CXX_MODE[@]}" "${BASE_CF[@]}"
+    stamp_arm64e_objs "$OBJ_AA"/*.o
     rm -f "$LIB_AA"
     "$AR_BIN" rcs "$LIB_AA" "$OBJ_AA"/*.o
 fi
 
-TMP_LD_DIR="$OUT_DIR/.ldwrap_ani"
-mkdir -p "$TMP_LD_DIR"
-ln -sf "$LD_BIN" "$TMP_LD_DIR/ld"
-trap 'rm -rf "$TMP_LD_DIR"' EXIT
+if [ -z "${LD_LIB_PATH:-}" ]; then
+    LD_LIB_DIR="$(cd "$(dirname "$LD_BIN")/.." && pwd)/lib"
+    CCTOOLS_LIB_DIR="$(cd "$(dirname "$CCTOOLS")" 2>/dev/null && pwd || true)/lib"
+    LD_LIB_PATH=""
+    for _ldp in "$LD_LIB_DIR" "$CCTOOLS_LIB_DIR" "/opt/arm64e-tools/lib"; do
+        if [ -d "$_ldp" ]; then
+            case ":$LD_LIB_PATH:" in
+                *":$_ldp:"*) ;;
+                *) LD_LIB_PATH="${LD_LIB_PATH:+$LD_LIB_PATH:}$_ldp" ;;
+            esac
+        fi
+    done
+fi
 
 OBJ_MAIN="$OUT_DIR/obj/redwood_anisetted.o"
 BIN_OUT="$OUT_DIR/redwood_anisetted"
 
+if [ "$FORCE_FRESH" != "1" ] && [ -f "$BIN_OUT" ] && is_valid_arm64e_macho "$BIN_OUT" && \
+   [ ! "$SRC_MM" -nt "$BIN_OUT" ] && [ ! "$LIB_AA" -nt "$BIN_OUT" ] && [ ! "$LIB_MB" -nt "$BIN_OUT" ] && [ ! "$LIB_X509" -nt "$BIN_OUT" ]; then
+    sz="$(stat -c %s "$BIN_OUT")"
+    echo "  [复用] redwood_anisetted (bin, 6969+8099 SAP) (${sz} B)"
+    exit 0
+fi
+
+TMP_LD_DIR="$OUT_DIR/.ldwrap_ani"
+mkdir -p "$TMP_LD_DIR"
+cat > "$TMP_LD_DIR/ld" <<EOF
+#!/usr/bin/env bash
+export LD_LIBRARY_PATH="${LD_LIB_PATH}:\${LD_LIBRARY_PATH:-}"
+exec "${LD_BIN}" "\$@"
+EOF
+chmod +x "$TMP_LD_DIR/ld"
+trap 'rm -rf "$TMP_LD_DIR"' EXIT
+
+echo "[PROGRESS] 53 | 用户态编译: 链接 redwood_anisetted..."
 "$CXX" "${CXX_MODE[@]}" "${BASE_CF[@]}" -ObjC++ -std=c++20 -fobjc-arc -DAPPLE_AUTH_STATIC \
     -I"$REPO/userland/stage34" -I"$AA_DIR/include" -I"$LIB_DIR/aa_inc" -I"$MB_DIR/include" \
     -c "$SRC_MM" -o "$OBJ_MAIN"
+stamp_arm64e_objs "$OBJ_MAIN"
 
 "$CXX" "${CXX_MODE[@]}" -target arm64e-apple-ios16.5 -isysroot "$THEOS_SDK" \
     -fuse-ld=ld -B"$TMP_LD_DIR" -Wl,-platform_version,ios,16.5,16.5 \
@@ -176,7 +272,7 @@ BIN_OUT="$OUT_DIR/redwood_anisetted"
     -framework Foundation -framework Security -framework CoreFoundation -lobjc -lc++ \
     -o "$BIN_OUT"
 
-LD_LIBRARY_PATH="$CCTOOLS/../lib:/opt/arm64e-tools/lib:${LD_LIBRARY_PATH:-}" \
+LD_LIBRARY_PATH="${LD_LIB_PATH}:${LD_LIBRARY_PATH:-}" \
     "$LDID_BIN" -Cadhoc -S "$BIN_OUT"
 
 sz="$(stat -c %s "$BIN_OUT")"

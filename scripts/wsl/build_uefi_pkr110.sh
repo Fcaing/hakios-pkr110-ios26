@@ -92,6 +92,7 @@ if [ "$FORCE_MU" != "1" ]; then
     if [ -f "$REPO/inputs/uefi_fd.bin" ] && [ "$(stat -c %s "$REPO/inputs/uefi_fd.bin")" = "$((0x300000))" ]; then
         cp -f "$REPO/inputs/uefi_fd.bin" "$OUT_DIR/uefi_fd.bin"
         echo "  [复用缓存] 已就绪 3 MiB UEFI FD: $REPO/inputs/uefi_fd.bin -> $OUT_DIR/uefi_fd.bin"
+        echo "[PROGRESS] 29 | UEFI: BootShim 与 uefi_fd.bin 就绪（复用缓存）"
         exit 0
     fi
     for cached_fd in "$OUT_DIR/uefi_fd.bin" "$WORK/cache/uefi_fd.bin"; do
@@ -102,6 +103,7 @@ if [ "$FORCE_MU" != "1" ]; then
                 cp -f "$ver_file" "$OUT_DIR/uefi_fd.ver"
             fi
             echo "  [复用缓存] 已就绪 3 MiB UEFI FD ($UEFI_CACHE_VER): $cached_fd -> $OUT_DIR/uefi_fd.bin"
+            echo "[PROGRESS] 29 | UEFI: BootShim 与 uefi_fd.bin 就绪（复用缓存）"
             exit 0
         fi
     done
@@ -197,10 +199,12 @@ lines_seen = 0
 last_key = ""
 
 INTEREST = (
-    "Collecting", "Downloading", "Installing", "Successfully", "Requirement already",
-    "PROGRESS", "SECTION", "ERROR", "WARNING", "Building", "Compiling", "Generating",
-    "Linking", "Updating", "CRITICAL", "[", "===",
+    "[PROGRESS]", "[pip]", "Collecting", "Downloading", "Installing", "Successfully",
+    "Requirement already", "PROGRESS", "SECTION", "ERROR", "WARNING", "CRITICAL",
+    "Building", "Compiling", "Generating", "Linking", "Updating", "Done", "===",
+    "SILICIUM_UEFI",
 )
+NOISE = ("INFO - if [", "INFO - test -e", "INFO - rm -f", "INFO - mkdir -p")
 
 def emit_prog(pct, msg):
     print(f"[PROGRESS] {int(round(max(0, min(100, pct))))} | {msg}", flush=True)
@@ -233,7 +237,7 @@ with open(log_path, "wb") as logf:
                 if not s:
                     continue
                 lines_seen += 1
-                if any(tok in s for tok in INTEREST):
+                if any(tok in s for tok in INTEREST) and not any(ns in s for ns in NOISE):
                     short = s if len(s) <= 140 else (s[:137] + "...")
                     print(f"  {short}", flush=True)
                     last_key = s if len(s) <= 48 else (s[:45] + "...")
@@ -249,7 +253,7 @@ with open(log_path, "wb") as logf:
         logf.write((rest + "\n").encode("utf-8"))
         logf.flush()
         s = rest.strip()
-        if any(tok in s for tok in INTEREST):
+        if any(tok in s for tok in INTEREST) and not any(ns in s for ns in NOISE):
             print(f"  {s[:140]}", flush=True)
     rc = proc.wait()
 
@@ -342,3 +346,4 @@ printf '%s' "$UEFI_CACHE_VER" > "$WORK/cache/uefi_fd.ver"
 cp -f "$FD_OUT" "$OUT_DIR/uefi_fd.bin"
 printf '%s' "$UEFI_CACHE_VER" > "$OUT_DIR/uefi_fd.ver"
 echo "  已生成 $OUT_DIR/uefi_fd.bin（${FD_SZ} B，版本 $UEFI_CACHE_VER，已缓存至 $WORK/cache/uefi_fd.bin）"
+echo "[PROGRESS] 29 | UEFI: BootShim 与 uefi_fd.bin 就绪"

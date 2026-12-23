@@ -1083,6 +1083,14 @@ namespace Pkr110Launcher
             if (arm64LibcRc == 0) onLog("[正常] WSL AArch64 交叉编译头文件: libc6-dev-arm64-cross");
             else { missing.Add("WSL 工具: libc6-dev-arm64-cross（AArch64 交叉编译库）"); onLog("[缺失] WSL AArch64 交叉编译头文件: libc6-dev-arm64-cross"); }
 
+            string plistArgs = string.IsNullOrEmpty(wslState.DefaultDistro)
+                ? "-u root -- sh -c \"ldconfig -p 2>/dev/null | grep -q libplist-2.0.so.4 || test -e /usr/lib/x86_64-linux-gnu/libplist-2.0.so.4\""
+                : ("-d " + wslState.DefaultDistro + " -u root -- sh -c \"ldconfig -p 2>/dev/null | grep -q libplist-2.0.so.4 || test -e /usr/lib/x86_64-linux-gnu/libplist-2.0.so.4\"");
+            int plistRc = -1;
+            try { plistRc = RunProcess(wslBin, plistArgs, ctx.RepoRoot, null, false); } catch { }
+            if (plistRc == 0) onLog("[正常] WSL ldid 签名运行库: libplist-2.0-4");
+            else { missing.Add("WSL 工具: libplist-2.0-4（ldid 签名库）"); onLog("[缺失] WSL ldid 签名运行库: libplist-2.0-4"); }
+
             string aeaPrefix = string.IsNullOrEmpty(wslState.DefaultDistro)
                 ? "-u root -- python3 -c \"import cryptography, ctypes, ctypes.util; assert hasattr(ctypes.CDLL(ctypes.util.find_library('lzfse') or 'liblzfse.so.1'), 'lzfse_decode_buffer')\""
                 : ("-d " + wslState.DefaultDistro + " -u root -- python3 -c \"import cryptography, ctypes, ctypes.util; assert hasattr(ctypes.CDLL(ctypes.util.find_library('lzfse') or 'liblzfse.so.1'), 'lzfse_decode_buffer')\"");

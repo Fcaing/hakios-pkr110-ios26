@@ -34,6 +34,33 @@ if [ ! -x "$LD64" ] && [ -n "$CCTOOLS" ]; then
 fi
 [ -x "$LD64" ] || { echo "ERROR: mk_ath12k: ld64 not found ($LD64)" >&2; exit 1; }
 [ -x "$NM_BIN" ] || { echo "ERROR: mk_ath12k: nm not found ($NM_BIN)" >&2; exit 1; }
+LD64_LIB="$(cd "$(dirname "$LD64")/.." && pwd)/lib"
+CCTOOLS_LIB_DIR=""
+[ -n "$CCTOOLS" ] && CCTOOLS_LIB_DIR="$(cd "$(dirname "$CCTOOLS")" 2>/dev/null && pwd || true)/lib"
+export LD_LIBRARY_PATH="${LD64_LIB}${CCTOOLS_LIB_DIR:+:$CCTOOLS_LIB_DIR}:/opt/arm64e-tools/lib:${LD_LIBRARY_PATH:-}"
+
+download_with_mirrors() {
+    local dest="$1" expected_sha="$2" label="$3"
+    shift 3
+    for url in "$@"; do
+        echo "[PROGRESS] 72 | ath12k: 正在下载 ${label} (${url##*//})..."
+        echo "mk_ath12k: downloading ${label} from ${url} ..."
+        rm -f "$dest"
+        if curl -L --fail --connect-timeout 15 --retry 2 --progress-bar -o "$dest" "$url"; then
+            if echo "$expected_sha  $dest" | sha256sum -c --quiet; then
+                echo "mk_ath12k: downloaded & verified ${label}"
+                return 0
+            fi
+            echo "mk_ath12k: SHA-256 mismatch from ${url}, trying next mirror..." >&2
+            rm -f "$dest"
+        else
+            echo "mk_ath12k: failed to download from ${url}, trying next mirror..." >&2
+            rm -f "$dest"
+        fi
+    done
+    echo "ERROR: mk_ath12k: all mirrors failed for ${label}" >&2
+    exit 1
+}
 
 VERSION=7.0.14
 SHA256=de9999b784d2293f00d39c62d8f92a08ab8a54bc4e80ffd250a0c09cb07a0f98
@@ -59,8 +86,10 @@ if [ "$(cat src/.release 2>/dev/null || true)" != "$VERSION $SHA256 peach" ]; th
         ln -sf "$CACHE_DIR/linux-$VERSION.tar.xz" "$tar_path"
     fi
     if [ ! -f "$tar_path" ]; then
-        echo "mk_ath12k: downloading linux-$VERSION.tar.xz..."
-        curl -L --fail --retry 3 -o "$tar_path" "https://cdn.kernel.org/pub/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz"
+        download_with_mirrors "$tar_path" "$SHA256" "linux-$VERSION.tar.xz" \
+            "https://mirrors.tuna.tsinghua.edu.cn/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz" \
+            "https://mirrors.ustc.edu.cn/kernel.org/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz" \
+            "https://cdn.kernel.org/pub/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz"
     fi
     echo "$SHA256  $tar_path" | sha256sum -c --quiet
     rm -rf src unpacked
@@ -96,8 +125,10 @@ if [ "$(cat freebsd/.release 2>/dev/null || true)" != "$FREEBSD $FREEBSD_SHA256 
         ln -sf "$CACHE_DIR/freebsd-$FREEBSD-src.txz" "$fb_tar"
     fi
     if [ ! -f "$fb_tar" ]; then
-        echo "mk_ath12k: downloading freebsd-$FREEBSD-src.txz..."
-        curl -L --fail --retry 3 -o "$fb_tar" "https://download.freebsd.org/releases/amd64/$FREEBSD-RELEASE/src.txz"
+        download_with_mirrors "$fb_tar" "$FREEBSD_SHA256" "freebsd-$FREEBSD-src.txz" \
+            "https://mirrors.tuna.tsinghua.edu.cn/freebsd/releases/amd64/$FREEBSD-RELEASE/src.txz" \
+            "https://mirrors.ustc.edu.cn/freebsd/releases/amd64/$FREEBSD-RELEASE/src.txz" \
+            "https://download.freebsd.org/releases/amd64/$FREEBSD-RELEASE/src.txz"
     fi
     echo "$FREEBSD_SHA256  $fb_tar" | sha256sum -c --quiet
     rm -rf freebsd gen obj
@@ -161,6 +192,7 @@ run_compile() {
     fi
 }
 
+echo "[PROGRESS] 74 | ath12k: 正在并行编译 Wi-Fi 7 驱动目标文件 (JOBS=$JOBS)..."
 OBJECTS=""
 for f in $DRIVER; do
     o="obj/ath12k_$(echo "$f" | tr / _).o"
@@ -173,6 +205,7 @@ for f in "$W"/src/*.c "$W"/ath12k/*.c; do
     run_compile "$f" "$o" $DFLAGS -I"$W/src"
 done
 wait
+echo "[PROGRESS] 76 | ath12k: 正在链接 ath12k.o..."
 
 bad=
 for f in obj/*.err; do

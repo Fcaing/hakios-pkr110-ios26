@@ -5,7 +5,7 @@
 # 注意: iOS 26.6.2 所有系统进程（SpringBoard/backboardd/PosterBoard/sharingd/CommCenter 等）
 # 均为 arm64e 架构，注入 dylib 必须使用 -target arm64e-apple-ios16.5 编译，否则 dyld 会拒绝加载！
 #
-# 环境变量: REPO, OUT_DIR, XNU_CLANG_DIR, CCTOOLS, THEOS_SDK, TC_HOST
+# 环境变量: REPO, OUT_DIR, XNU_CLANG_DIR, CCTOOLS, THEOS_SDK, TC_HOST, JOBS, FORCE_FRESH, NO_APT
 set -euo pipefail
 
 REPO="${REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -14,8 +14,23 @@ WORK="${WORK:-$HOME/pkr110-oneclick}"
 THEOS_SDK="${THEOS_SDK:-/root/theos/sdks/iPhoneOS16.5.sdk}"
 CCTOOLS="${CCTOOLS:-/opt/arm64e-tools/bin}"
 TC_HOST="${TC_HOST:-$REPO/toolchain/host}"
+JOBS="${JOBS:-$(nproc 2>/dev/null || echo 6)}"
+FORCE_FRESH="${FORCE_FRESH:-0}"
+NO_APT="${NO_APT:-0}"
 
-if [ -x /opt/unixnu-linux/llvm/bin/clang-24.real ]; then
+if [ -n "${CC:-}" ] && [ -x "$CC" ]; then
+    CXX="${CXX:-$CC}"
+    CXX_MODE=()
+    case "$CXX" in
+        *clang-24.real) CXX_MODE=(--driver-mode=g++) ;;
+        *clang|*clang-[0-9]*)
+            case "$CXX" in
+                *++) ;;
+                *) CXX_MODE=(--driver-mode=g++) ;;
+            esac
+            ;;
+    esac
+elif [ -x /opt/unixnu-linux/llvm/bin/clang-24.real ]; then
     CC="/opt/unixnu-linux/llvm/bin/clang-24.real"
     CXX="/opt/unixnu-linux/llvm/bin/clang-24.real"
     CXX_MODE=(--driver-mode=g++)
@@ -91,9 +106,37 @@ fi
 mkdir -p "$OUT_DIR" "$OUT_DIR/obj"
 TMP_LD_DIR="$OUT_DIR/.ldwrap"
 mkdir -p "$TMP_LD_DIR"
-ln -sf "$LD_BIN" "$TMP_LD_DIR/ld"
+
+# Deduplicated LD_LIB_PATH for cctools ld64 (libBlocksRuntime.so, libtapi.so.17, libdispatch.so)
+LD_LIB_DIR="$(cd "$(dirname "$LD_BIN")/.." && pwd)/lib"
+CCTOOLS_LIB_DIR="$(cd "$(dirname "$CCTOOLS")" 2>/dev/null && pwd || true)/lib"
+LD_LIB_PATH=""
+for _ldp in "$LD_LIB_DIR" "$CCTOOLS_LIB_DIR" "/opt/arm64e-tools/lib"; do
+    if [ -d "$_ldp" ]; then
+        case ":$LD_LIB_PATH:" in
+            *":$_ldp:"*) ;;
+            *) LD_LIB_PATH="${LD_LIB_PATH:+$LD_LIB_PATH:}$_ldp" ;;
+        esac
+    fi
+done
+cat > "$TMP_LD_DIR/ld" <<EOF
+#!/usr/bin/env bash
+export LD_LIBRARY_PATH="${LD_LIB_PATH}:\${LD_LIBRARY_PATH:-}"
+exec "${LD_BIN}" "\$@"
+EOF
+chmod +x "$TMP_LD_DIR/ld"
 
 BASE_CFLAGS=(-target arm64e-apple-ios16.5 -isysroot "$THEOS_SDK" -O2 -Wall -Wno-deprecated-declarations -Wno-unused-function -Wno-unused-variable -Wno-format)
+PTRAUTH_FLAGS=()
+if ! printf '' | "$CC" -target arm64e-apple-ios16.5 -dM -E -x c - 2>/dev/null | grep -q __PTRAUTH_INTRINSICS__; then
+    PTRAUTH_FLAGS=(
+        -fptrauth-calls -fptrauth-returns -fptrauth-intrinsics
+        -fptrauth-auth-traps -fptrauth-init-fini
+        -fptrauth-vtable-pointer-address-discrimination
+        -fptrauth-vtable-pointer-type-discrimination
+    )
+    BASE_CFLAGS+=("${PTRAUTH_FLAGS[@]}")
+fi
 BASE_LDFLAGS=(-target arm64e-apple-ios16.5 -isysroot "$THEOS_SDK" -fuse-ld=ld -B"$TMP_LD_DIR" -Wl,-platform_version,ios,16.5,16.5)
 
 LDID_BIN=""
@@ -105,50 +148,116 @@ if [ -z "$LDID_BIN" ] && command -v ldid >/dev/null 2>&1; then
 fi
 [ -n "$LDID_BIN" ] || { echo "ERROR: 未找到 ldid 签名工具（已检查 $CCTOOLS/ldid、/opt/arm64e-tools/bin/ldid、PATH）" >&2; exit 1; }
 
-echo "=== 正在编译 pkr110 ARM64E (PAC) iOS 26.6.2 用户态组件 ==="
-echo "  编译器  : $CC / $CXX"
-echo "  链接器  : $LD_BIN"
+if [ "$NO_APT" != "1" ] && command -v apt-get >/dev/null 2>&1 && \
+   LD_LIBRARY_PATH="${LD_LIB_PATH}:${LD_LIBRARY_PATH:-}" ldd "$LDID_BIN" 2>&1 | grep -q "libplist-2.0.so.4 => not found"; then
+    echo "  [修复] 检测到 ldid 缺少 libplist-2.0.so.4，正在自动安装 libplist-2.0-4..."
+    SUDO=""
+    [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update -qq || true
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libplist-2.0-4
+fi
+
+stamp_arm64e_objs() {
+    python3 - "$@" <<'PY'
+import struct, sys
+for p in sys.argv[1:]:
+    with open(p, "r+b") as f:
+        hdr = f.read(12)
+        if len(hdr) == 12:
+            magic, cpu, sub = struct.unpack("<III", hdr)
+            if magic == 0xfeedfacf and cpu == 0x0100000c and sub == 0x00000002:
+                f.seek(8)
+                f.write(struct.pack("<I", 0x80000002))
+PY
+}
+
+is_valid_arm64e_macho() {
+    python3 - "$1" <<'PY' >/dev/null 2>&1
+import struct, sys
+try:
+    with open(sys.argv[1], "rb") as f:
+        hdr = f.read(12)
+    if len(hdr) < 12:
+        sys.exit(1)
+    magic, cpu, sub = struct.unpack("<III", hdr)
+    sys.exit(0 if (magic == 0xfeedfacf and cpu == 0x0100000c and sub == 0x80000002) else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+
+echo "=== 正在编译 pkr110 ARM64E (PAC) iOS 26.6.2 用户态组件 (JOBS=$JOBS, FORCE_FRESH=$FORCE_FRESH) ==="
+echo "  编译器  : $CC / $CXX${PTRAUTH_FLAGS:+ (已自动启用 -fptrauth-* 与 USR00 ABI 标记)}"
+echo "  链接器  : $LD_BIN (LD_LIBRARY_PATH=$LD_LIB_PATH)"
 echo "  签名工具: $LDID_BIN"
 echo "  SDK     : $THEOS_SDK"
 echo "  目标架构: arm64e-apple-ios16.5"
 echo "  输出目录: $OUT_DIR"
 
+export REPO OUT_DIR THEOS_SDK LDID_BIN LD_LIB_PATH CC CXX FORCE_FRESH TMP_LD_DIR
+export -f stamp_arm64e_objs is_valid_arm64e_macho
+
 ok_count=0
 fail_count=0
+done_count=0
+total_targets=$(( ${#TARGETS[@]} + 1 ))
+pids=()
+names=()
+statuses=()
 
-for spec in "${TARGETS[@]}"; do
+rm -f "$OUT_DIR/obj/"*.status "$OUT_DIR/obj/"*.out
+
+build_one() {
+    local spec="$1"
     IFS='|' read -r name srcs extra_cf extra_lf kind ent_rel <<< "$spec"
     read -r -a src_arr <<< "$srcs"
     read -r -a ecf <<< "${extra_cf:-}"
     read -r -a elf <<< "${extra_lf:-}"
 
-    missing=0
+    local status_file="$OUT_DIR/obj/${name}.status"
+    local out_file="$OUT_DIR/obj/${name}.out"
+    local err_log="$OUT_DIR/obj/${name}.err"
+    local bin_path="$OUT_DIR/${name}"
+
+    local missing=0
     for s in "${src_arr[@]}"; do
         if [ ! -f "$REPO/$s" ]; then
-            echo "  [跳过] $name（缺失 $s）"
-            missing=1
-            break
+            echo "  [跳过] $name（缺失 $s）" > "$out_file"
+            echo "SKIP" > "$status_file"
+            return 0
         fi
     done
-    [ "$missing" = "0" ] || continue
 
-    err_log="$OUT_DIR/obj/${name}.err"
+    if [ "$FORCE_FRESH" != "1" ] && [ -f "$bin_path" ] && is_valid_arm64e_macho "$bin_path"; then
+        local up_to_date=1
+        for s in "${src_arr[@]}"; do
+            if [ "$REPO/$s" -nt "$bin_path" ]; then up_to_date=0; break; fi
+        done
+        if [ "$up_to_date" = "1" ] && [ -n "${ent_rel:-}" ] && [ -f "$REPO/$ent_rel" ] && [ "$REPO/$ent_rel" -nt "$bin_path" ]; then
+            up_to_date=0
+        fi
+        if [ "$up_to_date" = "1" ]; then
+            local sz
+            sz="$(stat -c %s "$bin_path")"
+            echo "  [复用] $name ($kind) (${sz} B)" > "$out_file"
+            echo "OK" > "$status_file"
+            return 0
+        fi
+    fi
+
     : > "$err_log"
-    bin_path="$OUT_DIR/${name}"
-    echo -n "  [编译] $name ($kind) ... "
-
-    objs=()
-    compile_ok=1
-    linker=("$CC")
+    local objs=()
+    local compile_ok=1
+    local linker=("$CC")
     if [[ " ${extra_lf:-} " == *" -lc++ "* ]]; then
         linker=("$CXX" "${CXX_MODE[@]}")
     fi
     for s in "${src_arr[@]}"; do
-        src_path="$REPO/$s"
-        obj_name="${name}_$(echo "$s" | tr '/.' '__').o"
-        obj_path="$OUT_DIR/obj/${obj_name}"
-        compiler=("$CC")
-        extra_lang=()
+        local src_path="$REPO/$s"
+        local obj_name="${name}_$(echo "$s" | tr '/.' '__').o"
+        local obj_path="$OUT_DIR/obj/${obj_name}"
+        local compiler=("$CC")
+        local extra_lang=()
         case "$s" in
             *.cpp|*.cc|*.cxx)
                 compiler=("$CXX" "${CXX_MODE[@]}")
@@ -165,26 +274,72 @@ for spec in "${TARGETS[@]}"; do
         objs+=("$obj_path")
     done
 
-    ldid_args=(-Cadhoc -S)
+    if [ "$compile_ok" = "1" ]; then
+        stamp_arm64e_objs "${objs[@]}"
+    fi
+
+    local ldid_args=(-Cadhoc -S)
     if [ -n "${ent_rel:-}" ] && [ -f "$REPO/$ent_rel" ]; then
         ldid_args=(-Cadhoc "-S$REPO/$ent_rel")
     fi
     if [ "$compile_ok" = "1" ] && "${linker[@]}" "${BASE_LDFLAGS[@]}" "${objs[@]}" "${elf[@]}" -o "$bin_path" 2>>"$err_log" && \
-       LD_LIBRARY_PATH="$CCTOOLS/../lib:/opt/arm64e-tools/lib:${LD_LIBRARY_PATH:-}" "$LDID_BIN" "${ldid_args[@]}" "$bin_path" >>"$err_log" 2>&1; then
+       LD_LIBRARY_PATH="${LD_LIB_PATH}:${LD_LIBRARY_PATH:-}" "$LDID_BIN" "${ldid_args[@]}" "$bin_path" >>"$err_log" 2>&1; then
         rm -f "$err_log"
+        local sz
         sz="$(stat -c %s "$bin_path")"
-        echo "成功 (${sz} B)"
-        ok_count=$((ok_count + 1))
+        echo "  [编译] $name ($kind) ... 成功 (${sz} B)" > "$out_file"
+        echo "OK" > "$status_file"
     else
-        echo "失败（详见 $err_log）"
-        tail -n 12 "$err_log" | sed 's/^/       /'
-        fail_count=$((fail_count + 1))
+        {
+            echo "  [编译] $name ($kind) ... 失败（详见 $err_log）"
+            tail -n 12 "$err_log" | sed 's/^/       /'
+        } > "$out_file"
+        echo "FAIL" > "$status_file"
     fi
+}
+
+wait_one() {
+    local idx="$1"
+    wait "${pids[$idx]}" || true
+    local nm="${names[$idx]}"
+    local st
+    st="$(cat "$OUT_DIR/obj/${nm}.status" 2>/dev/null || echo FAIL)"
+    cat "$OUT_DIR/obj/${nm}.out" 2>/dev/null || true
+    rm -f "$OUT_DIR/obj/${nm}.status" "$OUT_DIR/obj/${nm}.out"
+    done_count=$((done_count + 1))
+    local pct=$(( 30 + done_count * 20 / total_targets ))
+    echo "[PROGRESS] ${pct} | 用户态编译 (${done_count}/${total_targets}): ${nm}"
+    case "$st" in
+        OK) ok_count=$((ok_count + 1)) ;;
+        SKIP) ;;
+        *) fail_count=$((fail_count + 1)) ;;
+    esac
+}
+
+echo "[PROGRESS] 30 | 用户态编译: 正在并行编译 ${#TARGETS[@]} 个 arm64e 组件 (JOBS=$JOBS)..."
+next_wait=0
+active=0
+for spec in "${TARGETS[@]}"; do
+    IFS='|' read -r name _ _ _ _ _ <<< "$spec"
+    build_one "$spec" &
+    pids+=("$!")
+    names+=("$name")
+    active=$((active + 1))
+    if [ "$active" -ge "$JOBS" ]; then
+        wait_one "$next_wait"
+        next_wait=$((next_wait + 1))
+        active=$((active - 1))
+    fi
+done
+while [ "$next_wait" -lt "${#pids[@]}" ]; do
+    wait_one "$next_wait"
+    next_wait=$((next_wait + 1))
 done
 
 if [ -f "$REPO/scripts/wsl/build_anisetted_pkr110.sh" ] && [ -f "$REPO/userland/stage34/redwood_anisetted.mm" ]; then
     if REPO="$REPO" WORK="$WORK" OUT_DIR="$OUT_DIR" THEOS_SDK="$THEOS_SDK" \
        CCTOOLS="$CCTOOLS" LDID_BIN="$LDID_BIN" CC="$CC" CXX="$CXX" \
+       FORCE_FRESH="$FORCE_FRESH" JOBS="$JOBS" LD_LIB_PATH="$LD_LIB_PATH" \
        bash "$REPO/scripts/wsl/build_anisetted_pkr110.sh"; then
         ok_count=$((ok_count + 1))
     else
@@ -193,6 +348,7 @@ if [ -f "$REPO/scripts/wsl/build_anisetted_pkr110.sh" ] && [ -f "$REPO/userland/
     fi
 fi
 
+echo "[PROGRESS] 54 | 用户态编译完成 (成功 ${ok_count}，失败 ${fail_count})"
 echo "=== 用户态编译汇总: 成功 ${ok_count} 个，失败 ${fail_count} 个 ==="
 rm -rf "$TMP_LD_DIR"
 [ "$ok_count" -gt 0 ] || exit 1

@@ -1082,28 +1082,8 @@ namespace Pkr110Launcher
                         return true;
                     }
                 }
-                int stageBase = 5, stageEnd = 29;
-                string stageName = "BootShim / UEFI";
-                Action<string> buildOut = delegate(string line) {
-                    if (line != null && (line.IndexOf("[编译]", StringComparison.Ordinal) >= 0 || line.IndexOf("=== pkr110 构建:", StringComparison.Ordinal) >= 0 || line.IndexOf("[ramdisk]", StringComparison.Ordinal) >= 0))
-                    {
-                        if (stageBase < stageEnd) stageBase++;
-                        SetProgress(stageBase, "正在编译 " + stageName + " ...");
-                    }
-                    HandleProcessOutput(line);
-                };
-                stageBase = 5; stageEnd = 29; stageName = "BootShim / UEFI";
-                SetProgress(5, "阶段 1/4: 正在编译 BootShim 与 UEFI ...");
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target uefi", buildOut, false) != 0) return false;
-                stageBase = 30; stageEnd = 54; stageName = "iOS 26 用户态组件";
-                SetProgress(30, "阶段 2/4: 正在编译 30 个 arm64e 用户态组件 ...");
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target userland", buildOut, false) != 0) return false;
-                stageBase = 55; stageEnd = 69; stageName = "启动 Ramdisk";
-                SetProgress(55, "阶段 3/4: 正在组装 32 MiB 启动 ramdisk ...");
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target ramdisk", buildOut, false) != 0) return false;
-                stageBase = 70; stageEnd = 96; stageName = "XNU 内核与 96 MiB 镜像";
-                SetProgress(70, "阶段 4/4: 正在编译 xnuloader / XNU 内核并打包 96 MiB 镜像 ...");
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target all", buildOut, false) != 0) return false;
+                SetProgress(2, "正在启动单次全流程构建（UEFI + 用户态 + Ramdisk + 内核 + 96 MiB 镜像）...");
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target full", HandleProcessOutput, false) != 0) return false;
                 if (!File.Exists(bootImg) || new FileInfo(bootImg).Length != 100663296L) { AppendLog("[错误] 未生成有效的 96 MiB 启动镜像: " + bootImg); return false; }
                 SetProgress(100, "96 MiB 启动镜像编译完成");
                 AppendLog("[OK] 已生成并校验 96 MiB 启动镜像: " + bootImg);

@@ -33,7 +33,10 @@
 #ifndef __has_feature
 #define __has_feature(x) 0
 #endif
-#if __has_feature(ptrauth_calls)
+#ifndef __has_extension
+#define __has_extension(x) 0
+#endif
+#if __has_feature(ptrauth_calls) && __has_extension(ptrauth_qualifier)
 #include <ptrauth.h>
 #define IRIS_PAC_DA(disc) __ptrauth(ptrauth_key_asda, 1, disc)
 #define IRIS_PAC_IA(disc) __ptrauth(ptrauth_key_asia, 1, disc)

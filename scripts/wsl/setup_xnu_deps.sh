@@ -23,19 +23,45 @@ MACOS26_SHA256="e3dfe99521e8587b1eb820c5d8e21fa3721e629c8fe61e9ea4a89315ae249190
 log() { echo "依赖准备: $*"; }
 die() { echo "ERROR: 依赖准备: $*" >&2; exit 1; }
 
+apt_deps_ok() {
+    { command -v clang-19 >/dev/null 2>&1 || command -v clang >/dev/null 2>&1; } && \
+    { command -v lld-19 >/dev/null 2>&1 || command -v lld >/dev/null 2>&1; } && \
+    command -v python3 >/dev/null 2>&1 && \
+    command -v make >/dev/null 2>&1 && \
+    command -v bison >/dev/null 2>&1 && \
+    command -v flex >/dev/null 2>&1 && \
+    command -v gawk >/dev/null 2>&1 && \
+    command -v tcsh >/dev/null 2>&1 && \
+    command -v unifdef >/dev/null 2>&1 && \
+    command -v nasm >/dev/null 2>&1 && \
+    command -v iasl >/dev/null 2>&1 && \
+    command -v mono >/dev/null 2>&1 && \
+    command -v 7z >/dev/null 2>&1 && \
+    command -v unzip >/dev/null 2>&1 && \
+    command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && \
+    test -f /usr/aarch64-linux-gnu/include/bits/wordsize.h && \
+    { ldconfig -p 2>/dev/null | grep -q 'libplist-2.0.so.4' || test -e /usr/lib/x86_64-linux-gnu/libplist-2.0.so.4; } && \
+    { ldconfig -p 2>/dev/null | grep -q 'liblzfse.so.1' || test -e /usr/lib/x86_64-linux-gnu/liblzfse.so.1; } && \
+    python3 -c 'import cryptography, ensurepip' >/dev/null 2>&1
+}
+
 if [ "$NO_APT" != "1" ] && command -v apt-get >/dev/null 2>&1; then
-    log "正在检查并安装 Ubuntu 编译依赖包..."
-    SUDO=""
-    [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
-    $SUDO apt-get update -qq
-    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        clang-19 lld-19 llvm-19 python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
-        perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
-        7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-        || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        clang lld llvm python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
-        perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
-        7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+    if [ "$FORCE_FRESH" != "1" ] && apt_deps_ok; then
+        log "Ubuntu 编译依赖包已齐全，跳过 apt-get（如需重装请加 -ForceFresh）"
+    else
+        log "正在检查并安装 Ubuntu 编译依赖包..."
+        SUDO=""
+        [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
+        $SUDO apt-get update -qq
+        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang-19 lld-19 llvm-19 python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
+            perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
+            7zip unzip liblzfse1 libplist-2.0-4 python3-cryptography gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            clang lld llvm python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
+            perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
+            7zip unzip liblzfse1 libplist-2.0-4 python3-cryptography gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+    fi
 fi
 
 mkdir -p "$SRC_DEPS/stage1/host/bin"

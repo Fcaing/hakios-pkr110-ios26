@@ -23,12 +23,12 @@ pick_dir() {
             if [ -e "$c" ]; then echo "$c"; return; fi
         done
     fi
-    echo "$1"
+    echo "${!#}"
 }
 
 export XNUDEPS="${XNUDEPS:-$(pick_dir "${XNUDEPS:-}" /root/k90-port/xnu26-deps "$WORK/xnu26-deps")}"
 export SRC_DEPS="${SRC_DEPS:-$(pick_dir "${SRC_DEPS:-}" /root/xnu-12377-hakios-deps "$WORK/xnu-12377-deps")}"
-export CCTOOLS="${CCTOOLS:-$(pick_dir "${CCTOOLS:-}" /opt/arm64e-tools/bin "$WORK/cctools-theos/arm64e-tools/bin" "$HOME/theos/toolchain/linux/iphone/bin" "$WORK/cctools-theos/linux/iphone/bin")}"
+export CCTOOLS="${CCTOOLS:-$(pick_dir "${CCTOOLS:-}" /opt/arm64e-tools/bin "$HOME/theos/toolchain/linux/iphone/bin" "$WORK/cctools-theos/linux/iphone/bin" "$WORK/cctools-theos/arm64e-tools/bin")}"
 export K90_KERNEL="${K90_KERNEL:-$(pick_dir "${K90_KERNEL:-}" /root/k90-port/hackios-xnu-kernel /root/refs/hackios-redmi-k90-annibale/hackios-xnu-kernel "$WORK/hackios-xnu-kernel")}"
 export THEOS_SDK="${THEOS_SDK:-$(pick_dir "${THEOS_SDK:-}" /root/theos/sdks/iPhoneOS16.5.sdk "$HOME/theos/sdks/iPhoneOS16.5.sdk" "$WORK/theos/sdks/iPhoneOS16.5.sdk")}"
 export ATH12K_OBJ="${ATH12K_OBJ:-$(pick_dir "${ATH12K_OBJ:-}" "$K90_KERNEL/xnu-deps/build/ath12k/out/ath12k.o" "$WORK/ath12k-build/out/ath12k.o")}"
@@ -70,12 +70,17 @@ step_check() {
     echo "  SRC_DEPS      = $SRC_DEPS ($( [ -d "$SRC_DEPS/libdispatch" ] && echo 已就绪 || echo 将自动拉取 ))"
     echo "  CCTOOLS       = $CCTOOLS ($( have_cctools && echo 已就绪 || echo 将自动下载 ))"
     echo "  THEOS_SDK     = $THEOS_SDK ($( [ -d "$THEOS_SDK/usr/include" ] && echo 已就绪 || echo 将自动拉取 ))"
-    echo "  K90_KERNEL    = $K90_KERNEL ($( [ -d "$K90_KERNEL/prebuilt" ] && echo 已就绪 || echo 将自动克隆 ))"
+    if [ -f "$REPO/vendor/bootimg-tools/mkbootimg.py" ] && [ -f "$REPO/vendor/bootimg-tools/avbtool.py" ]; then
+        echo "  K90_KERNEL    = 内置 vendor/bootimg-tools (已就绪，无需克隆)"
+    else
+        echo "  K90_KERNEL    = $K90_KERNEL ($( [ -d "$K90_KERNEL/prebuilt" ] && echo 已就绪 || echo 将自动克隆 ))"
+    fi
     echo "  ATH12K_OBJ    = $ATH12K_OBJ ($( [ -f "$ATH12K_OBJ" ] && echo 已就绪 || echo 将自动编译 ))"
     echo "  USBCDC_LIB    = $USBCDC_LIB ($( [ -f "$USBCDC_LIB" ] && echo 已就绪 || echo 将自动编译 ))"
 }
 
 step_deps() {
+    echo "[PROGRESS] 69 | 依赖准备: 正在校验/安装构建依赖与工具链..."
     say "准备开源构建依赖（scripts/wsl/setup_xnu_deps.sh）"
     export REPO WORK SRC_DEPS THEOS_SDK CCTOOLS FORCE_FRESH NO_APT JOBS
     bash "$REPO/scripts/wsl/setup_xnu_deps.sh"
@@ -93,6 +98,7 @@ step_deps() {
 }
 
 step_xnuloader() {
+    echo "[PROGRESS] 70 | xnuloader: 正在编译 loader.efi 与 loader-phone.efi..."
     say "正在编译 xnuloader（loader.efi 与 loader-phone.efi）"
     local shim_bin="$WORK/xl-bin"
     mkdir -p "$shim_bin"
@@ -117,9 +123,11 @@ step_xnuloader() {
 
 step_ath12k() {
     if [ "$FORCE_FRESH" != "1" ] && [ -f "$ATH12K_OBJ" ]; then
+        echo "[PROGRESS] 77 | ath12k: 复用已有 QCC2072 Wi-Fi 7 驱动"
         say "检测到已有 ath12k.o: $ATH12K_OBJ"
         return 0
     fi
+    echo "[PROGRESS] 71 | ath12k: 正在准备 QCC2072 Wi-Fi 7 驱动..."
     say "正在编译 QCC2072 ath12k.o（Linux 7.0.14 + 12 个 .peach 补丁 + FreeBSD 15.1 LinuxKPI）"
     export REPO WORK XNUDEPS CCTOOLS XNU_CLANG_DIR JOBS ATH12K_OBJ
     bash "$REPO/scripts/wsl/mk_ath12k_pkr110.sh"
@@ -150,6 +158,7 @@ step_prepare_xnu() {
 }
 
 step_usbcdc() {
+    echo "[PROGRESS] 93 | usbcdc: 正在编译 Dual-CDC USB 静态库 libPkr110UsbCdc.a..."
     say "正在编译 Dual-CDC USB 静态库 libPkr110UsbCdc.a"
     export XNU_SRC XNUDEPS CCTOOLS XNU_CLANG_DIR
     export USBCDC_DIR="$REPO/usbcdc"
@@ -180,12 +189,15 @@ step_kernel() {
     fi
 
     say "正在编译 XNU 12377.121.6 内核（mach.development.bcm2837）"
+    echo "[PROGRESS] 78 | 内核: 正在编译 XNU 12377.121.6 (mach.development.bcm2837)..."
     bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build
     cp -f "$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837" "$OUT_DIR/mach.development.bcm2837"
     ls -lh "$OUT_DIR/mach.development.bcm2837"
+    echo "[PROGRESS] 92 | 内核: XNU 编译完成"
 }
 
 step_bootimg() {
+    echo "[PROGRESS] 95 | 打包镜像: 正在生成 96 MiB AVB 启动镜像..."
     say "正在检查 inputs/ 以打包 96 MiB AVB 启动镜像"
     local fdt="${FDT_PATH:-$INPUTS_DIR/pkr110.fdt}"
     local bootshim="${BOOTSHIM_PATH:-}"
@@ -303,6 +315,7 @@ step_bootimg() {
 }
 
 step_ramdisk() {
+    echo "[PROGRESS] 55 | Ramdisk: 正在组装 32 MiB 启动 ramdisk-pkr110.apfs..."
     say "正在自动组装 32 MiB 启动 ramdisk-pkr110.apfs 与获取 flashboot.apfs"
     local ipsw_dir="${IPSW_UNPACKED_DIR:-$WORK/ipsw-unpacked}"
     local pull_dir="${PHONE_PULL_DIR:-$INPUTS_DIR/phone-pull}"
@@ -311,15 +324,18 @@ step_ramdisk() {
     [ -d "$ul_dir" ] && args+=(--userland-dir "$ul_dir")
     [ "$FORCE_FRESH" = "1" ] && args+=(--force-fresh)
     python3 -u "$REPO/scripts/wsl/build_ramdisk_pkr110.py" "${args[@]}"
+    echo "[PROGRESS] 68 | Ramdisk: 32 MiB 启动 ramdisk 与 flashboot.apfs 就绪"
 }
 
 step_userland() {
+    echo "[PROGRESS] 30 | 用户态: 正在编译 30 个 arm64e iOS 26.6.2 用户态组件..."
     say "正在编译核心 ARM64 iOS 用户态工具与 libmetal_compat.dylib"
-    export REPO WORK XNU_CLANG_DIR CCTOOLS THEOS_SDK TC_HOST
+    export REPO WORK XNU_CLANG_DIR CCTOOLS THEOS_SDK TC_HOST JOBS FORCE_FRESH NO_APT
     OUT_DIR="$OUT_DIR/userland" bash "$REPO/scripts/wsl/build_userland_pkr110.sh"
 }
 
 step_uefi() {
+    echo "[PROGRESS] 5 | UEFI: 正在编译 BootShim.bin 与 Mu-Silicium uefi_fd.bin..."
     say "正在编译 BootShim.bin（存在手机 DXE 驱动时同时编译 uefi_fd.bin）"
     export REPO WORK OUT_DIR XNU_CLANG_DIR
     bash "$REPO/scripts/wsl/build_uefi_pkr110.sh" --out-dir "$OUT_DIR"
@@ -343,6 +359,7 @@ step_ipsw() {
 }
 
 write_sums_and_export() {
+    echo "[PROGRESS] 99 | 导出产物: 正在生成 SHA256SUMS.txt 并复制到 Windows out\\..."
     say "正在生成 SHA256SUMS.txt"
     (
         cd "$OUT_DIR"
@@ -370,6 +387,7 @@ write_sums_and_export() {
             done
         fi
     fi
+    echo "[PROGRESS] 100 | 构建与产物导出完成"
 }
 
 case "$TARGET" in
@@ -387,6 +405,28 @@ case "$TARGET" in
     all)
         step_check
         step_deps
+        step_xnuloader
+        step_ath12k
+        step_kernel
+        if [ -f "$XNU_SRC/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ]; then
+            prev_sha=""
+            [ -f "$USBCDC_LIB" ] && prev_sha="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
+            step_usbcdc
+            new_sha="$(sha256sum "$USBCDC_LIB" | awk '{print $1}')"
+            if [ "$prev_sha" != "$new_sha" ]; then
+                say "libPkr110UsbCdc.a 已更新，正在重新链接内核"
+                step_kernel
+            fi
+        fi
+        step_bootimg
+        write_sums_and_export
+        ;;
+    full)
+        step_check
+        step_deps
+        step_uefi
+        step_userland
+        step_ramdisk
         step_xnuloader
         step_ath12k
         step_kernel

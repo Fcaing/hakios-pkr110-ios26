@@ -112,7 +112,7 @@ iris_sys_ioctl(int fd, unsigned long cmd, void *arg)
 }
 #endif /* !IRIS_VT_HOST_TEST */
 
-#if defined(__has_feature) && __has_feature(ptrauth_calls)
+#if defined(__has_feature) && __has_feature(ptrauth_calls) && defined(__has_extension) && __has_extension(ptrauth_qualifier)
 #include <ptrauth.h>
 #define IRIS_PAC_DA(disc) __ptrauth(ptrauth_key_asda, 1, disc)
 #define IRIS_PAC_IA(disc) __ptrauth(ptrauth_key_asia, 1, disc)

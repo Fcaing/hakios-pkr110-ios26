@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet("all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "userland", "ramdisk", "uefi", "ipsw", "bootimg")]
+    [ValidateSet("full", "all", "check", "deps", "xnuloader", "ath12k", "usbcdc", "kernel", "userland", "ramdisk", "uefi", "ipsw", "bootimg")]
     [string]$Target = "all",
     [string]$Distro = "",
     [string]$WorkDir = "/root/pkr110-oneclick",
@@ -101,6 +101,7 @@ if ($Help) {
     Write-Host "一加 Ace 5 Pro (pkr110) iOS 26 Windows 一键构建工具（基于 WSL2）"
     Write-Host ""
     Write-Host "常用用法："
+    Write-Host "  .\build.cmd -Target full             # 完整一键构建（UEFI + 用户态 + Ramdisk + 内核 + usbcdc + 96 MiB 镜像，单次同步）"
     Write-Host "  .\build.cmd                          # 全量构建 xnuloader + 内核 + usbcdc（inputs\ 齐全时自动打包 bootimg）"
     Write-Host "  .\build.cmd -Target check            # 检查 WSL2 工具链、依赖缓存与 inputs\ 文件状态"
     Write-Host "  .\build.cmd -Target deps             # 安装 Ubuntu 编译依赖并拉取固定版本上游仓库"
@@ -186,6 +187,7 @@ $JobsVal = if ($Jobs -gt 0) { "$Jobs" } else { "" }
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
+Write-Host "[PROGRESS] 2 | 正在同步源码到 WSL2 高速 ext4 目录..."
 Write-Host "=== 正在同步源码到 WSL 高速 ext4 目录（$WorkDir/repo）并规范换行符 ==="
 $IpswExclRsync = if ($Target -ne "ipsw") { " --exclude '*.ipsw'" } else { "" }
 $IpswCleanCp   = if ($Target -ne "ipsw") { "find '$WorkDir/repo' -maxdepth 3 -name '*.ipsw' -delete 2>/dev/null || true" } else { "" }
@@ -202,7 +204,7 @@ else
     find '$WorkDir/repo' -maxdepth 4 \( -name '*.part' -o -name '*.pkrpart.meta' \) -delete 2>/dev/null || true
     $IpswCleanCp
 fi
-find '$WorkDir/repo' -type f \( -name '*.sh' -o -name '*.py' -o -name '*.patch' -o -name '*.conf' -o -name '*.conf.example' \) -exec sed -i 's/\x0d$//' {} +
+find '$WorkDir/repo' -not -path '$WorkDir/repo/vendor/*' -type f \( -name '*.sh' -o -name '*.py' -o -name '*.patch' -o -name '*.conf' -o -name '*.conf.example' \) -exec sed -i 's/\x0d$//' {} +
 chmod +x '$WorkDir/repo/scripts/wsl/'*.sh '$WorkDir/repo/xnuloader/build.sh' 2>/dev/null || true
 "@
 $rc = Invoke-Wsl $syncCmd
