@@ -433,6 +433,11 @@ namespace Pkr110Launcher
 
         public static string DecodeSmartBytes(byte[] raw, int count)
         {
+            return DecodeSmartBytes(raw, count, false);
+        }
+
+        public static string DecodeSmartBytes(byte[] raw, int count, bool forceUtf16Le)
+        {
             if (raw == null || count <= 0) return "";
             int offset = 0;
             if (count >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
@@ -443,12 +448,30 @@ namespace Pkr110Launcher
             {
                 return Encoding.BigEndianUnicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
             }
+            if (forceUtf16Le)
+            {
+                int uOff = 0;
+                int uLen = count;
+                if (uLen > 0 && raw[0] == 0) { uOff = 1; uLen--; }
+                if (uLen > 0 && (uLen % 2) == 1)
+                {
+                    byte[] padded = new byte[uLen + 1];
+                    Buffer.BlockCopy(raw, uOff, padded, 0, uLen);
+                    return Encoding.Unicode.GetString(padded).Replace("\0", "").TrimEnd('\r');
+                }
+                return Encoding.Unicode.GetString(raw, uOff, uLen).Replace("\0", "").TrimEnd('\r');
+            }
             if (count >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF)
             {
                 offset = 3;
             }
             int len = count - offset;
             if (len <= 0) return "";
+
+            if (len >= 2 && (len % 2) == 0 && raw[offset + len - 2] == 0x0D && raw[offset + len - 1] == 0x00)
+            {
+                return Encoding.Unicode.GetString(raw, offset, len).Replace("\0", "").TrimEnd('\r');
+            }
 
             int zeroCount = 0;
             int oddZero = 0;
@@ -491,12 +514,23 @@ namespace Pkr110Launcher
             }
         }
 
+        private static bool LooksLikeUtf16LeLine(byte[] raw, int count)
+        {
+            if (raw == null || count < 2) return false;
+            if (raw[0] == 0xFF && raw[1] == 0xFE) return true;
+            if ((count % 2) == 0 && raw[count - 2] == 0x0D && raw[count - 1] == 0x00) return true;
+            int oz = 0, ez = 0;
+            for (int i = 0; i < count; i++) { if (raw[i] == 0) { if ((i % 2) == 1) oz++; else ez++; } }
+            return (oz * 5 >= count || ez * 5 >= count);
+        }
+
         private static void PumpStreamSmart(Stream stream, Action<string> onLine)
         {
             if (stream == null) return;
             byte[] buf = new byte[4096];
             MemoryStream line = new MemoryStream(256);
             bool skipLeadingZeroAfterLf = false;
+            bool streamIsUtf16Le = false;
             try
             {
                 int n;
@@ -508,14 +542,19 @@ namespace Pkr110Launcher
                         if (skipLeadingZeroAfterLf)
                         {
                             skipLeadingZeroAfterLf = false;
-                            if (b == 0x00) continue;
+                            if (b == 0x00)
+                            {
+                                streamIsUtf16Le = true;
+                                continue;
+                            }
                         }
                         if (b == 0x0A)
                         {
                             if (onLine != null)
                             {
                                 byte[] arr = line.ToArray();
-                                onLine(DecodeSmartBytes(arr, arr.Length));
+                                if (!streamIsUtf16Le && LooksLikeUtf16LeLine(arr, arr.Length)) streamIsUtf16Le = true;
+                                onLine(DecodeSmartBytes(arr, arr.Length, streamIsUtf16Le));
                             }
                             line.SetLength(0);
                             skipLeadingZeroAfterLf = true;
@@ -529,7 +568,7 @@ namespace Pkr110Launcher
                 if (line.Length > 0 && onLine != null)
                 {
                     byte[] arr = line.ToArray();
-                    onLine(DecodeSmartBytes(arr, arr.Length));
+                    onLine(DecodeSmartBytes(arr, arr.Length, streamIsUtf16Le));
                 }
             }
             catch { }
@@ -1841,11 +1880,13 @@ namespace Pkr110Launcher
             Buffer.BlockCopy(u8, 0, u8withBom, u8bom.Length, u8.Length);
             byte[] u16 = Encoding.Unicode.GetBytes("wsl: 检测到 localhost 代理配置");
             byte[] gbk = Encoding.GetEncoding(936).GetBytes("默认分发: Ubuntu-24.04");
+            byte[] u16PureZh = Encoding.Unicode.GetBytes("操作成功完成。\r");
             if (DecodeSmartBytes(u8, u8.Length) != "中文UTF8测试") { Console.WriteLine("DECODE FAIL: utf8"); return 8; }
             if (DecodeSmartBytes(u8withBom, u8withBom.Length) != "中文UTF8测试") { Console.WriteLine("DECODE FAIL: utf8bom"); return 8; }
             if (DecodeSmartBytes(u16, u16.Length) != "wsl: 检测到 localhost 代理配置") { Console.WriteLine("DECODE FAIL: utf16le"); return 8; }
             if (DecodeSmartBytes(gbk, gbk.Length) != "默认分发: Ubuntu-24.04") { Console.WriteLine("DECODE FAIL: gbk"); return 8; }
-            Console.WriteLine("DECODE SMART SELF-TEST OK (4/4)");
+            if (DecodeSmartBytes(u16PureZh, u16PureZh.Length) != "操作成功完成。") { Console.WriteLine("DECODE FAIL: utf16le-pure-zh"); return 8; }
+            Console.WriteLine("DECODE SMART SELF-TEST OK (5/5)");
 
             if (ParseWslListOutput("").NeedsInstall != true)
             {

@@ -24,13 +24,20 @@ using System.IO;
 using System.Text;
 using System.Threading;
 public static class Pkr110SmartIo {
-    public static string Decode(byte[] raw, int count) {
+    public static string Decode(byte[] raw, int count) { return Decode(raw, count, false); }
+    public static string Decode(byte[] raw, int count, bool forceU16) {
         if (raw == null || count <= 0) return "";
         int off = 0;
         if (count >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return Encoding.Unicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
         if (count >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
+        if (forceU16) {
+            int uo = 0, ul = count; if (ul > 0 && raw[0] == 0) { uo = 1; ul--; }
+            if (ul > 0 && (ul & 1) == 1) { byte[] pad = new byte[ul + 1]; Buffer.BlockCopy(raw, uo, pad, 0, ul); return Encoding.Unicode.GetString(pad).Replace("\0", "").TrimEnd('\r'); }
+            return Encoding.Unicode.GetString(raw, uo, ul).Replace("\0", "").TrimEnd('\r');
+        }
         if (count >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) off = 3;
         int len = count - off; if (len <= 0) return "";
+        if (len >= 2 && (len & 1) == 0 && raw[off + len - 2] == 0x0D && raw[off + len - 1] == 0x00) return Encoding.Unicode.GetString(raw, off, len).Replace("\0", "").TrimEnd('\r');
         int z = 0, oz = 0, ez = 0;
         for (int i = 0; i < len; i++) { if (raw[off + i] == 0) { z++; if ((i & 1) == 1) oz++; else ez++; } }
         if (z > 0 && (oz * 5 >= len || ez * 5 >= len)) {
@@ -42,17 +49,24 @@ public static class Pkr110SmartIo {
         try { return new UTF8Encoding(false, true).GetString(raw, off, len).TrimEnd('\r'); }
         catch { return Encoding.Default.GetString(raw, off, len).TrimEnd('\r'); }
     }
+    private static bool IsU16Line(byte[] raw, int count) {
+        if (raw == null || count < 2) return false;
+        if (raw[0] == 0xFF && raw[1] == 0xFE) return true;
+        if ((count & 1) == 0 && raw[count - 2] == 0x0D && raw[count - 1] == 0x00) return true;
+        int oz = 0, ez = 0; for (int i = 0; i < count; i++) { if (raw[i] == 0) { if ((i & 1) == 1) oz++; else ez++; } }
+        return (oz * 5 >= count || ez * 5 >= count);
+    }
     private static void Pump(Stream s, Action<string> emit) {
-        byte[] buf = new byte[4096]; MemoryStream ms = new MemoryStream(256); bool skip0 = false; int n;
+        byte[] buf = new byte[4096]; MemoryStream ms = new MemoryStream(256); bool skip0 = false, u16 = false; int n;
         while ((n = s.Read(buf, 0, buf.Length)) > 0) {
             for (int i = 0; i < n; i++) {
                 byte b = buf[i];
-                if (skip0) { skip0 = false; if (b == 0) continue; }
-                if (b == 0x0A) { emit(Decode(ms.ToArray(), (int)ms.Length)); ms.SetLength(0); skip0 = true; }
+                if (skip0) { skip0 = false; if (b == 0) { u16 = true; continue; } }
+                if (b == 0x0A) { byte[] arr = ms.ToArray(); if (!u16 && IsU16Line(arr, arr.Length)) u16 = true; emit(Decode(arr, arr.Length, u16)); ms.SetLength(0); skip0 = true; }
                 else ms.WriteByte(b);
             }
         }
-        if (ms.Length > 0) emit(Decode(ms.ToArray(), (int)ms.Length));
+        if (ms.Length > 0) { byte[] arr = ms.ToArray(); emit(Decode(arr, arr.Length, u16)); }
     }
     public static int Run(string exe, string args, bool stream, out string output) {
         var psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
