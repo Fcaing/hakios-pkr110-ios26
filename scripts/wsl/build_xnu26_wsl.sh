@@ -199,6 +199,10 @@ PY
 mk_rc="${PIPESTATUS[0]}"
 set -e
 if [ "$mk_rc" -ne 0 ]; then
+    if [ "${XNU_PASS1_ALLOW_LINK_FAIL:-0}" = "1" ]; then
+        echo "  [冷构建 1/2] 内核目标文件编译阶段结束，将生成 libPkr110UsbCdc.a 后完成最终链接。"
+        exit "$mk_rc"
+    fi
     echo "ERROR: XNU 内核编译失败（退出码 $mk_rc），日志末尾 ($XNUDEPS/build.log):" >&2
     tail -n 35 "$XNUDEPS/build.log" >&2 || true
     exit "$mk_rc"

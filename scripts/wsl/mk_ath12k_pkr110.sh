@@ -46,7 +46,34 @@ download_with_mirrors() {
         echo "[PROGRESS] 72 | ath12k: 正在下载 ${label} (${url##*//})..."
         echo "mk_ath12k: downloading ${label} from ${url} ..."
         rm -f "$dest"
-        if curl -L --fail --connect-timeout 15 --retry 2 --progress-bar -o "$dest" "$url"; then
+        if python3 -u - "$url" "$dest" "$label" <<'PY'
+import hashlib, os, sys, time, urllib.request
+url, dest, label = sys.argv[1], sys.argv[2], sys.argv[3]
+req = urllib.request.Request(url, headers={"User-Agent": "curl/8.5"})
+t0 = time.monotonic()
+last_emit = t0
+last_pct = -5
+dl = 0
+with urllib.request.urlopen(req, timeout=20) as resp, open(dest, "wb") as f:
+    tot = int(resp.headers.get("Content-Length") or 0)
+    while True:
+        chunk = resp.read(262144)
+        if not chunk:
+            break
+        f.write(chunk)
+        dl += len(chunk)
+        now = time.monotonic()
+        pct = int(dl * 100 / tot) if tot > 0 else 0
+        if (tot > 0 and pct - last_pct >= 5) or (now - last_emit >= 3.0):
+            spd = dl / max(now - t0, 0.001) / 1048576.0
+            if tot > 0:
+                print(f"[PROGRESS] 72 | ath12k: 下载 {label} {pct}% ({dl/1048576:.1f}/{tot/1048576:.1f} MB, {spd:.1f} MB/s)", flush=True)
+            else:
+                print(f"[PROGRESS] 72 | ath12k: 下载 {label} {dl/1048576:.1f} MB ({spd:.1f} MB/s)", flush=True)
+            last_emit = now
+            last_pct = pct
+PY
+        then
             if echo "$expected_sha  $dest" | sha256sum -c --quiet; then
                 echo "mk_ath12k: downloaded & verified ${label}"
                 return 0
@@ -78,26 +105,33 @@ K="$REPO/kernel/bsd/sys"
 
 mkdir -p "$B"
 cd "$B"
+VENDOR_ATH12K="$REPO/vendor/ath12k-deps/ath12k-src-deps.tar.xz"
 
-# Fetch or reuse Linux 7.0.14 tarball
+# Fetch or reuse Linux 7.0.14 ath12k source
 if [ "$(cat src/.release 2>/dev/null || true)" != "$VERSION $SHA256 peach" ]; then
-    tar_path="$B/linux-$VERSION.tar.xz"
-    if [ ! -f "$tar_path" ] && [ -n "$CACHE_DIR" ] && [ -f "$CACHE_DIR/linux-$VERSION.tar.xz" ]; then
-        ln -sf "$CACHE_DIR/linux-$VERSION.tar.xz" "$tar_path"
-    fi
-    if [ ! -f "$tar_path" ]; then
-        download_with_mirrors "$tar_path" "$SHA256" "linux-$VERSION.tar.xz" \
-            "https://mirrors.tuna.tsinghua.edu.cn/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz" \
-            "https://mirrors.ustc.edu.cn/kernel.org/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz" \
-            "https://cdn.kernel.org/pub/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz"
-    fi
-    echo "$SHA256  $tar_path" | sha256sum -c --quiet
     rm -rf src unpacked
-    mkdir unpacked
-    tar xJf "$tar_path" -C unpacked --strip-components=1 "linux-$VERSION/$ATH/ath12k"
-    mkdir src
-    mv "unpacked/$ATH/ath12k" src/ath12k
-    rm -rf unpacked
+    if [ -f "$VENDOR_ATH12K" ]; then
+        echo "[PROGRESS] 72 | ath12k: 从仓库内置 vendor/ 解压 Linux $VERSION 驱动源码..."
+        echo "mk_ath12k: 从仓库内置 vendor/ 解压 Linux $VERSION ath12k 源码（无需下载 150 MB 源码包）..."
+        tar -xJf "$VENDOR_ATH12K" -C "$B" src/ath12k
+    else
+        tar_path="$B/linux-$VERSION.tar.xz"
+        if [ ! -f "$tar_path" ] && [ -n "$CACHE_DIR" ] && [ -f "$CACHE_DIR/linux-$VERSION.tar.xz" ]; then
+            ln -sf "$CACHE_DIR/linux-$VERSION.tar.xz" "$tar_path"
+        fi
+        if [ ! -f "$tar_path" ]; then
+            download_with_mirrors "$tar_path" "$SHA256" "linux-$VERSION.tar.xz" \
+                "https://mirrors.tuna.tsinghua.edu.cn/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz" \
+                "https://mirrors.ustc.edu.cn/kernel.org/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz" \
+                "https://cdn.kernel.org/pub/linux/kernel/v${VERSION%%.*}.x/linux-$VERSION.tar.xz"
+        fi
+        echo "$SHA256  $tar_path" | sha256sum -c --quiet
+        mkdir unpacked
+        tar xJf "$tar_path" -C unpacked --strip-components=1 "linux-$VERSION/$ATH/ath12k"
+        mkdir src
+        mv "unpacked/$ATH/ath12k" src/ath12k
+        rm -rf unpacked
+    fi
 
     # Apply the 12 QCC2072 .peach replacement files
     for p in "$PEACH_DIR"/*.peach; do
@@ -120,20 +154,27 @@ FSYS="compat/linuxkpi sys arm64/include net net80211 netinet netinet6 vm kern to
 	contrib/ck/include contrib/dev/acpica/include contrib/libnv"
 PATCHES=$(cat "$W"/patches/*.patch 2>/dev/null | sha256sum | cut -d' ' -f1)
 if [ "$(cat freebsd/.release 2>/dev/null || true)" != "$FREEBSD $FREEBSD_SHA256 $PATCHES" ]; then
-    fb_tar="$B/freebsd-$FREEBSD-src.txz"
-    if [ ! -f "$fb_tar" ] && [ -n "$CACHE_DIR" ] && [ -f "$CACHE_DIR/freebsd-$FREEBSD-src.txz" ]; then
-        ln -sf "$CACHE_DIR/freebsd-$FREEBSD-src.txz" "$fb_tar"
-    fi
-    if [ ! -f "$fb_tar" ]; then
-        download_with_mirrors "$fb_tar" "$FREEBSD_SHA256" "freebsd-$FREEBSD-src.txz" \
-            "https://mirrors.tuna.tsinghua.edu.cn/freebsd/releases/amd64/$FREEBSD-RELEASE/src.txz" \
-            "https://mirrors.ustc.edu.cn/freebsd/releases/amd64/$FREEBSD-RELEASE/src.txz" \
-            "https://download.freebsd.org/releases/amd64/$FREEBSD-RELEASE/src.txz"
-    fi
-    echo "$FREEBSD_SHA256  $fb_tar" | sha256sum -c --quiet
     rm -rf freebsd gen obj
-    mkdir freebsd
-    tar xJf "$fb_tar" -C freebsd --strip-components=2 usr/src/COPYRIGHT $(for d in $FSYS; do echo "usr/src/sys/$d"; done)
+    if [ -f "$VENDOR_ATH12K" ]; then
+        echo "[PROGRESS] 73 | ath12k: 从仓库内置 vendor/ 解压 FreeBSD $FREEBSD LinuxKPI 头文件..."
+        echo "mk_ath12k: 从仓库内置 vendor/ 解压 FreeBSD $FREEBSD LinuxKPI 头文件（无需下载 242 MB 源码包）..."
+        tar -xJf "$VENDOR_ATH12K" -C "$B" freebsd
+    else
+        fb_tar="$B/freebsd-$FREEBSD-src.txz"
+        if [ ! -f "$fb_tar" ] && [ -n "$CACHE_DIR" ] && [ -f "$CACHE_DIR/freebsd-$FREEBSD-src.txz" ]; then
+            ln -sf "$CACHE_DIR/freebsd-$FREEBSD-src.txz" "$fb_tar"
+        fi
+        if [ ! -f "$fb_tar" ]; then
+            download_with_mirrors "$fb_tar" "$FREEBSD_SHA256" "freebsd-$FREEBSD-src.txz" \
+                "https://mirrors.aliyun.com/freebsd/releases/amd64/$FREEBSD-RELEASE/src.txz" \
+                "https://mirrors.ustc.edu.cn/freebsd/releases/amd64/amd64/$FREEBSD-RELEASE/src.txz" \
+                "https://mirrors.nju.edu.cn/freebsd/releases/amd64/$FREEBSD-RELEASE/src.txz" \
+                "https://download.freebsd.org/releases/amd64/$FREEBSD-RELEASE/src.txz"
+        fi
+        echo "$FREEBSD_SHA256  $fb_tar" | sha256sum -c --quiet
+        mkdir freebsd
+        tar xJf "$fb_tar" -C freebsd --strip-components=2 usr/src/COPYRIGHT $(for d in $FSYS; do echo "usr/src/sys/$d"; done)
+    fi
     for p in "$W"/patches/*.patch; do
         [ -f "$p" ] && patch -s --no-backup-if-mismatch -d freebsd -p1 < "$p"
     done

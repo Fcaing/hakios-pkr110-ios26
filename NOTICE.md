@@ -19,13 +19,13 @@
 | `vendor/xnu-deps/arm64e-tools-linux-x86_64.tar.xz` | [theos/toolchains](https://github.com/theos/toolchains) | Linux x86_64 `arm64e-tools` | APSL-2.0 / 见上游说明 | ARM64E Mach-O 链接器 (`ld`)、`ldid` 与二进制工具 |
 | `vendor/xnu-deps/xnu-12377.121.6-base.tar.xz` | [apple-oss-distributions/xnu](https://github.com/apple-oss-distributions/xnu) | `xnu-12377.121.6`（已应用 `xnu26-pkr110-core.patch`） | APSL-2.0 | XNU 12377.121.6 基础内核源码树 |
 | `vendor/uefi/mu-silicium-pkr110.tar.xz` | [Project-Silicium/Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) | 精简构建树（含必需子模块） | BSD-2-Clause-Patent / MIT | 编译一加 Ace 5 Pro `pkr110Pkg` UEFI (`uefi_fd.bin`) |
+| `vendor/ath12k-deps/ath12k-src-deps.tar.xz` | [Linux `ath12k`](https://cdn.kernel.org/pub/linux/kernel/v7.x/) + [FreeBSD `sys/`](https://download.freebsd.org/releases/amd64/15.1-RELEASE/) | Linux `7.0.14` + FreeBSD `15.1` LinuxKPI 精简头文件 | GPL-2.0 / BSD-2-Clause | 离线编译 QCC2072 Wi-Fi 7 驱动 `ath12k.o`（免下载 392 MiB 源码包） |
 | `vendor/app-metal-shaders/aweme-bili-metallibs.tar.xz` | 本项目 GPU2 AIR 2.x 预补丁着色器（配合 `userland/metal_compat.m`） | 36 个 `.metallib`（`0.45 MiB`） | 仅用于兼容层研究 | 修复抖音（`Aweme`）与 B 站（`bili-universal`）视频播放渲染（避免仅显示封面与声音） |
 | `tools/fairplay/Mac端-一键提取/bin/*` | [DrWhax/unfairplay](https://github.com/DrWhax/unfairplay) + [GIT-LINCC/nx789j-hakios-ios26](https://github.com/GIT-LINCC/nx789j-hakios-ios26) | `ff1743a2983a`（含 `probe_arm64e`） | 见上游仓库协议 | 用户本机提取本人账号 16 字节 FairPlay 自动解密凭证 |
 
 > 说明：由于许可证与体积原因，以下内容仍由用户自备或由安装向导从官方渠道获取，**本仓库绝不包含**：
 > - **Apple iOS 26.6.2 (23G90) IPSW**（由用户提供或经向导从官方 Apple CDN 下载并本地解密）。
 > - **手机原厂专有固件与设备树**（`pkr110.fdt`、Wi-Fi/蓝牙/GPU/相机 `.mbn`/`.bin`/`.elf`、UEFI DXE 驱动，由 `pull-phone.cmd` 从你本人手机只读提取）。
-> - **Linux 7.0.14 / FreeBSD 15.1 源码**（用于编译 `ath12k.o` 时从 `cdn.kernel.org` / `download.freebsd.org` 官方源下载）。
 
 ## 致谢名单
 

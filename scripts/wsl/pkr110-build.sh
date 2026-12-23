@@ -80,7 +80,8 @@ step_check() {
 }
 
 step_deps() {
-    echo "[PROGRESS] 69 | 依赖准备: 正在校验/安装构建依赖与工具链..."
+    local prog="${1:-69}"
+    echo "[PROGRESS] ${prog} | 依赖准备: 正在校验/安装构建依赖与工具链..."
     say "准备开源构建依赖（scripts/wsl/setup_xnu_deps.sh）"
     export REPO WORK SRC_DEPS THEOS_SDK CCTOOLS FORCE_FRESH NO_APT JOBS
     bash "$REPO/scripts/wsl/setup_xnu_deps.sh"
@@ -182,7 +183,7 @@ step_kernel() {
     if [ ! -f "$USBCDC_LIB" ]; then
         say "冷构建：先编译内核目标文件以生成 startup.o.json，随后构建 libPkr110UsbCdc.a"
         mkdir -p "$(dirname "$USBCDC_LIB")"
-        ANNIBALE_OBJECTS="$ATH12K_OBJ" bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build || true
+        ANNIBALE_OBJECTS="$ATH12K_OBJ" XNU_PASS1_ALLOW_LINK_FAIL=1 bash "$REPO/scripts/wsl/build_xnu26_wsl.sh" build || true
         if [ -f "$c_rec" ]; then
             step_usbcdc
         fi
@@ -423,7 +424,7 @@ case "$TARGET" in
         ;;
     full)
         step_check
-        step_deps
+        step_deps 4
         step_uefi
         step_userland
         step_ramdisk
