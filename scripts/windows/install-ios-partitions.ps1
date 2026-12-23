@@ -412,15 +412,35 @@ try {
             $take = [Math]::Min($chunkSize, $sz - $off)
             $padTake = [int64]([Math]::Ceiling($take / 4096.0) * 4096L)
             $slicePy = "import os,sys; s,d,o,t=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4]); fi=open(s,'rb'); fi.seek(o); b=fi.read(t); fi.close(); rem=len(b)%4096; b=(b+b'\0'*(4096-rem)) if rem else b; fo=open(d,'wb'); fo.write(b); fo.close()"
-            & wsl.exe -u root -- python3 -c $slicePy $wSrc $chunkWsl $off $take 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $chunkWin)) { throw "切片读取 $name 偏移 $off 失败！" }
-
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
-            & $Adb @SelArgs push $chunkWin $remoteChunk 2>&1 | Out-Null
-            $pushRc = $LASTEXITCODE
+            & wsl.exe -u root -- python3 -c $slicePy $wSrc $chunkWsl $off $take 2>$null | Out-Null
+            $sliceRc = $LASTEXITCODE
             $ErrorActionPreference = $prevEap
-            if ($pushRc -ne 0) { throw "adb push 分块失败（$name 偏移 $off，退出码 $pushRc）。" }
+            if ($sliceRc -ne 0 -or -not (Test-Path $chunkWin)) { throw "切片读取 $name 偏移 $off 失败（退出码 $sliceRc）！" }
+
+            $pushOk = $false
+            $pushOut = ""
+            $pushRc = -1
+            for ($pa = 1; $pa -le 3; $pa++) {
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                $pushOut = (& $Adb @SelArgs push $chunkWin $remoteChunk 2>&1 | Out-String).Trim()
+                $pushRc = $LASTEXITCODE
+                $ErrorActionPreference = $prevEap
+                if ($pushRc -eq 0) { $pushOk = $true; break }
+                if ($pa -lt 3) {
+                    Write-Host ("  [重试 {0}/3] adb push 分块失败（{1} 偏移 {2}，退出码 {3}: {4}），等待 ADB 恢复..." -f $pa, $name, $off, $pushRc, $pushOut) -ForegroundColor Yellow
+                    $wEnd = (Get-Date).AddSeconds(30)
+                    while ((Get-Date) -lt $wEnd) {
+                        $wst = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+                        if ($wst -in @("device", "recovery")) { break }
+                        Start-Sleep -Seconds 2
+                    }
+                    Start-Sleep -Seconds 2
+                }
+            }
+            if (-not $pushOk) { throw "adb push 分块失败（$name 偏移 $off，退出码 $pushRc）: $pushOut" }
 
             $seekLba = $curLba + [int64]($off / 4096L)
             $ddCmd = "dd if=$remoteChunk of=/dev/block/sda bs=4096 seek=$seekLba conv=notrunc,fsync && rm -f $remoteChunk"

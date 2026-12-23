@@ -761,13 +761,18 @@ if ($Mode -eq "reboot-ios") {
         if ($r.ExitCode -ne 0) { throw "fastboot boot 失败（退出码 $($r.ExitCode)）。" }
         Save-BootMode "ramboot"
     }
-    Write-Host "=== 正在等待 28 秒让 XNU 完成 USB Dual-CDC 枚举... ==="
-    Start-Sleep -Seconds 28
-    $hp2 = Invoke-HotQuiet @("ping")
+    Write-Host "=== 正在等待 XNU 完成 USB Dual-CDC 枚举（最多 50 秒）... ==="
+    Start-Sleep -Seconds 20
+    $hp2 = @{ Code = -1; Text = "" }
+    for ($wi = 0; $wi -lt 6; $wi++) {
+        $hp2 = Invoke-HotQuiet @("ping")
+        if ($hp2.Code -eq 0 -and $hp2.Text -match "status=0") { break }
+        if ($wi -lt 5) { Start-Sleep -Seconds 5 }
+    }
     if ($hp2.Code -eq 0 -and $hp2.Text -match "status=0") {
         Write-Host ("[完成] iOS 26 已启动上线: " + $hp2.Text) -ForegroundColor Green
     } else {
-        Write-Host "[提示] 启动指令已发送（COM5 hotd 暂未响应，请稍候手机进入桌面）。" -ForegroundColor Yellow
+        Write-Host "[提示] 启动指令已发送（hotd 暂未响应，请稍候手机进入桌面）。" -ForegroundColor Yellow
     }
     exit 0
 }
@@ -993,9 +998,14 @@ switch ($Mode) {
         Write-Host "=== 正在内存无损启动 iOS 26（boot_a 与 boot_b 均保持不变） ===" -ForegroundColor Green
         $r = Invoke-Native $Fastboot ($SelArgs + @("boot", $Image)) -Stream
         if ($r.ExitCode -ne 0) { throw "fastboot boot 失败（退出码 $($r.ExitCode)）。" }
-        Write-Host "=== 正在等待 28 秒让 XNU 完成 USB Dual-CDC 枚举... ==="
-        Start-Sleep -Seconds 28
-        $hp2 = Invoke-HotQuiet @("ping")
+        Write-Host "=== 正在等待 XNU 完成 USB Dual-CDC 枚举（最多 50 秒）... ==="
+        Start-Sleep -Seconds 20
+        $hp2 = @{ Code = -1; Text = "" }
+        for ($wi = 0; $wi -lt 6; $wi++) {
+            $hp2 = Invoke-HotQuiet @("ping")
+            if ($hp2.Code -eq 0 -and $hp2.Text -match "status=0") { break }
+            if ($wi -lt 5) { Start-Sleep -Seconds 5 }
+        }
         if ($hp2.Code -eq 0 -and $hp2.Text -match "status=0") {
             Write-Host ("[完成] iOS 26 已启动上线: " + $hp2.Text) -ForegroundColor Green
         } else {

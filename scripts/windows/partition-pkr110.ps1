@@ -1089,13 +1089,26 @@ mount -t f2fs -o rw,inlinecrypt "$dm" /data
 set -e
 sync
 mount --make-rprivate /data 2>/dev/null || true
-for m in $(grep '^__DM__ ' /proc/mounts | cut -d' ' -f2 | sort -r); do
-  mount --make-private "$m" 2>/dev/null || true
-  umount "$m" || (sleep 2 && umount "$m")
+for attempt in $(seq 1 30); do
+  left=0
+  for m in $(grep '^__DM__ ' /proc/mounts | cut -d' ' -f2 | sort -r); do
+    mount --make-private "$m" 2>/dev/null || true
+    if ! umount "$m" 2>/dev/null; then
+      left=1
+    fi
+  done
+  if [ "$left" = "0" ] && ! grep -q '^__DM__ ' /proc/mounts; then
+    break
+  fi
+  if [ "$attempt" = "1" ]; then
+    echo "  [等待] TWRP 后台正在扫描 /data 占用挂载点，自动等待释放（最多 90 秒，严禁强制卸载）..."
+  fi
+  sleep 3
 done
-sleep 1
 if grep -q '^__DM__ ' /proc/mounts; then
-  umount /data || exit 1
+  for m in $(grep '^__DM__ ' /proc/mounts | cut -d' ' -f2 | sort -r); do
+    umount "$m" || exit 1
+  done
 fi
 test -z "$(grep '^__DM__ ' /proc/mounts)"
 '@ -replace '__DM__', $dmDev
@@ -1350,9 +1363,37 @@ rm -f /tmp/pkr110_disable_mtp.sh
         if ($LASTEXITCODE -ne 0) { throw "F2FS 缩容失败！原 GPT 未改动，请检查 TWRP dmesg，勿盲目重试。" }
 
         Write-Host "=== 步骤 2/3：干净卸载 $($probe.mapped) 所有挂载点（含子挂载）并离线校验双份超级块 ===" -ForegroundColor Cyan
-        $umountSh = "sync && (mount --make-rprivate /data 2>/dev/null || true) && for m in `$(grep '^$($probe.mapped) ' /proc/mounts | cut -d' ' -f2 | sort -r); do (mount --make-private `$m 2>/dev/null || true); echo umount `$m; umount `$m || exit 1; done"
-        Invoke-RootShell $umountSh | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "卸载 /data 失败（严禁强制卸载）！请关闭 MTP 与占用进程后检查；原 GPT 未改动。" }
+        $umountPartSh = @'
+set -e
+sync
+mount --make-rprivate /data 2>/dev/null || true
+for attempt in $(seq 1 30); do
+  left=0
+  for m in $(grep '^__DM__ ' /proc/mounts | cut -d' ' -f2 | sort -r); do
+    mount --make-private "$m" 2>/dev/null || true
+    if ! umount "$m" 2>/dev/null; then
+      left=1
+    fi
+  done
+  if [ "$left" = "0" ] && ! grep -q '^__DM__ ' /proc/mounts; then
+    break
+  fi
+  if [ "$attempt" = "1" ]; then
+    echo "  [等待] TWRP 后台正在扫描 /data 占用挂载点，自动等待释放（最多 90 秒，严禁强制卸载）..."
+  fi
+  sleep 3
+done
+if grep -q '^__DM__ ' /proc/mounts; then
+  for m in $(grep '^__DM__ ' /proc/mounts | cut -d' ' -f2 | sort -r); do
+    echo "umount $m"
+    umount "$m" || exit 1
+  done
+fi
+test -z "$(grep '^__DM__ ' /proc/mounts)"
+'@ -replace '__DM__', $probe.mapped
+        $umPartRes = Invoke-RootQuiet $umountPartSh
+        if ($umPartRes.Text) { Write-Host $umPartRes.Text }
+        if ($umPartRes.Code -ne 0) { throw "卸载 /data 失败（严禁强制卸载）！请关闭 MTP 与占用进程后检查；原 GPT 未改动。" }
         Invoke-RootShell "/tmp/f2fs-shrink offline $rawUd $partBytes $expBlocks $limitBlocks $($probe.mapped)" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "离线校验未通过！已拒绝写入新 GPT，请勿重启并排查 dmesg。" }
 
