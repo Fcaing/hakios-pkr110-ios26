@@ -23,6 +23,16 @@
 typedef struct { double x, y, w, h; } rect;
 
 static void
+diag_log(const char *line)
+{
+	int fd = open("/tmp/camapp_diag.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+	if (fd >= 0) {
+		(void)write(fd, line, strlen(line));
+		close(fd);
+	}
+}
+
+static void
 say(const char *format, ...)
 {
 	char line[512];
@@ -37,6 +47,7 @@ say(const char *format, ...)
 		write(fd, line, strlen(line));
 		close(fd);
 	}
+	diag_log(line);
 }
 
 static Class preview_class;
@@ -209,60 +220,145 @@ hook_layout(void)
 	}
 }
 
+typedef signed char (*nu_proc_fn)(id, SEL, id, id, id, id *);
+typedef signed char (*nu_engine_fn)(id, SEL, id, id, id, id, id);
+typedef signed char (*nu_memres_fn)(id, SEL, id, id, id);
+
+typedef id (*nu_memres_init_fn)(id, SEL, id, id);
+
 static int g_nu_abort_hooked = 0;
-static int g_nu_style_hooked = 0;
-static __thread int g_in_style_thumb = 0;
+static int g_nu_unique_hooked = 0;
+static int g_nu_classes_scanned = 0;
+static int g_nu_engine_hooked = 0;
+static int g_nu_memres_hooked = 0;
+static int g_nu_memres_init_hooked = 0;
+static __thread int g_in_style_guard = 0;
 static __thread sigjmp_buf g_style_jmp;
-static signed char (*orig_style_thumb_process)(id, SEL, id, id, id, id *);
+static nu_engine_fn orig_nu_engine_use = NULL;
+static nu_memres_fn orig_nu_memres_use = NULL;
+static nu_memres_init_fn orig_nu_memres_init = NULL;
+
+#define MAX_STYLE_PROCS 16
+static int g_style_proc_count = 0;
+static Class g_style_proc_cls[MAX_STYLE_PROCS];
+static nu_proc_fn g_style_proc_orig[MAX_STYLE_PROCS];
+
+static signed char
+run_style_proc_slot(int slot, id self, SEL _cmd, id inputs, id arguments, id output, id *error)
+{
+	nu_proc_fn orig = g_style_proc_orig[slot];
+	if (orig == NULL) {
+		if (error != NULL) *error = nil;
+		return 0;
+	}
+	if (g_in_style_guard > 0) {
+		return orig(self, _cmd, inputs, arguments, output, error);
+	}
+	g_in_style_guard = 1;
+	if (sigsetjmp(g_style_jmp, 0) != 0) {
+		g_in_style_guard = 0;
+		if (error != NULL) *error = nil;
+		say("hakios: Camera: recovered from assertion in %s\n", object_getClassName(self));
+		return 0;
+	}
+	signed char ok = orig(self, _cmd, inputs, arguments, output, error);
+	g_in_style_guard = 0;
+	return ok;
+}
+
+#define DEF_STYLE_TRAMP(n) \
+static signed char style_proc_trampoline_##n(id s, SEL c, id i, id a, id o, id *e) { \
+	return run_style_proc_slot(n, s, c, i, a, o, e); \
+}
+DEF_STYLE_TRAMP(0)  DEF_STYLE_TRAMP(1)  DEF_STYLE_TRAMP(2)  DEF_STYLE_TRAMP(3)
+DEF_STYLE_TRAMP(4)  DEF_STYLE_TRAMP(5)  DEF_STYLE_TRAMP(6)  DEF_STYLE_TRAMP(7)
+DEF_STYLE_TRAMP(8)  DEF_STYLE_TRAMP(9)  DEF_STYLE_TRAMP(10) DEF_STYLE_TRAMP(11)
+DEF_STYLE_TRAMP(12) DEF_STYLE_TRAMP(13) DEF_STYLE_TRAMP(14) DEF_STYLE_TRAMP(15)
+
+static const IMP g_style_proc_imps[MAX_STYLE_PROCS] = {
+	(IMP)style_proc_trampoline_0,  (IMP)style_proc_trampoline_1,
+	(IMP)style_proc_trampoline_2,  (IMP)style_proc_trampoline_3,
+	(IMP)style_proc_trampoline_4,  (IMP)style_proc_trampoline_5,
+	(IMP)style_proc_trampoline_6,  (IMP)style_proc_trampoline_7,
+	(IMP)style_proc_trampoline_8,  (IMP)style_proc_trampoline_9,
+	(IMP)style_proc_trampoline_10, (IMP)style_proc_trampoline_11,
+	(IMP)style_proc_trampoline_12, (IMP)style_proc_trampoline_13,
+	(IMP)style_proc_trampoline_14, (IMP)style_proc_trampoline_15,
+};
+
+static signed char
+hook_nu_engine_use(id self, SEL _cmd, id usage, id queue, id cfg, id tuning, id block)
+{
+	if (orig_nu_engine_use == NULL) return 0;
+	if (g_in_style_guard > 0) return orig_nu_engine_use(self, _cmd, usage, queue, cfg, tuning, block);
+	g_in_style_guard = 1;
+	if (sigsetjmp(g_style_jmp, 0) != 0) {
+		g_in_style_guard = 0;
+		say("hakios: Camera: recovered from assertion in _NUStyleEngine\n");
+		return 0;
+	}
+	signed char ok = orig_nu_engine_use(self, _cmd, usage, queue, cfg, tuning, block);
+	g_in_style_guard = 0;
+	return ok;
+}
+
+static id
+hook_nu_memres_init(id self, SEL _cmd, id dev, id desc)
+{
+	if (orig_nu_memres_init == NULL || dev == nil || desc == nil) {
+		static int init_nil_logged;
+		if (init_nil_logged < 8) {
+			init_nil_logged++;
+			say("hakios: Camera: skipped _NUStyleEngineMemoryResource init (dev=%p desc=%p)\n", (void *)dev, (void *)desc);
+		}
+		return nil;
+	}
+	return orig_nu_memres_init(self, _cmd, dev, desc);
+}
+
+static signed char
+hook_nu_memres_use(id self, SEL _cmd, id dev, id desc, id block)
+{
+	if (orig_nu_memres_use == NULL || dev == nil || desc == nil) {
+		static int nil_logged;
+		if (nil_logged < 8) {
+			nil_logged++;
+			say("hakios: Camera: skipped _NUStyleEngineMemoryResource (dev=%p desc=%p)\n", (void *)dev, (void *)desc);
+		}
+		return 0;
+	}
+	if (g_in_style_guard > 0) return orig_nu_memres_use(self, _cmd, dev, desc, block);
+	g_in_style_guard = 1;
+	if (sigsetjmp(g_style_jmp, 0) != 0) {
+		g_in_style_guard = 0;
+		say("hakios: Camera: recovered from assertion in _NUStyleEngineMemoryResource\n");
+		return 0;
+	}
+	signed char ok = orig_nu_memres_use(self, _cmd, dev, desc, block);
+	g_in_style_guard = 0;
+	return ok;
+}
 
 static void
 hook_nu_notify_assertion(id self, SEL _cmd, id info)
 {
 	static int logged;
-	(void)self;
-	(void)_cmd;
-	if (logged < 8) {
+	(void)self; (void)_cmd;
+	if (logged < 16) {
 		const char *msg = "(null)";
 		if (info != nil) {
 			id desc = ((id (*)(id, SEL))objc_msgSend)(info, sel_registerName("description"));
 			if (desc != nil) {
 				const char *s = ((const char *(*)(id, SEL))objc_msgSend)(desc, sel_registerName("UTF8String"));
-				if (s != NULL) {
-					msg = s;
-				}
+				if (s != NULL) msg = s;
 			}
 		}
 		logged++;
 		say("hakios: Camera: suppressed NUAssertionPolicyAbort: %s\n", msg);
 	}
-	if (g_in_style_thumb > 0) {
+	if (g_in_style_guard > 0) {
 		siglongjmp(g_style_jmp, 1);
 	}
-}
-
-static signed char
-hook_style_thumb_process(id self, SEL _cmd, id inputs, id arguments, id output, id *error)
-{
-	if (orig_style_thumb_process == NULL) {
-		if (error != NULL) {
-			*error = nil;
-		}
-		return 0;
-	}
-	if (g_in_style_thumb > 0) {
-		return orig_style_thumb_process(self, _cmd, inputs, arguments, output, error);
-	}
-	g_in_style_thumb = 1;
-	if (sigsetjmp(g_style_jmp, 0) != 0) {
-		g_in_style_thumb = 0;
-		if (error != NULL) {
-			*error = nil;
-		}
-		return 0;
-	}
-	signed char ok = orig_style_thumb_process(self, _cmd, inputs, arguments, output, error);
-	g_in_style_thumb = 0;
-	return ok;
 }
 
 static void
@@ -277,14 +373,66 @@ try_hook_neutrino(void)
 			say("hakios: Camera: hooked -[NUAssertionPolicyAbort notifyAssertion:]\n");
 		}
 	}
-	if (!g_nu_style_hooked) {
-		Class c = objc_getClass("_NUStyleTransferThumbnailProcessor");
-		SEL sel = sel_registerName("processWithInputs:arguments:output:error:");
+	if (!g_nu_unique_hooked) {
+		Class c = objc_getClass("NUAssertionPolicyUnique");
+		Method m = c != Nil ? class_getInstanceMethod(c, sel_registerName("notifyAssertion:")) : NULL;
+		if (m != NULL) {
+			(void)method_setImplementation(m, (IMP)hook_nu_notify_assertion);
+			g_nu_unique_hooked = 1;
+			say("hakios: Camera: hooked -[NUAssertionPolicyUnique notifyAssertion:]\n");
+		}
+	}
+	if (!g_nu_engine_hooked) {
+		Class c = objc_getClass("_NUStyleEngine");
+		SEL sel = sel_registerName("usingSharedStyleEngineForUsage:withMetalCommandQueue:configuration:tuningParams:perform:");
 		Method m = c != Nil ? class_getClassMethod(c, sel) : NULL;
 		if (m != NULL) {
-			orig_style_thumb_process = (signed char (*)(id, SEL, id, id, id, id *))method_setImplementation(m, (IMP)hook_style_thumb_process);
-			g_nu_style_hooked = 1;
-			say("hakios: Camera: hooked +[_NUStyleTransferThumbnailProcessor processWithInputs:arguments:output:error:]\n");
+			orig_nu_engine_use = (nu_engine_fn)method_setImplementation(m, (IMP)hook_nu_engine_use);
+			g_nu_engine_hooked = 1;
+			say("hakios: Camera: hooked +[_NUStyleEngine usingSharedStyleEngineForUsage:...]\n");
+		}
+	}
+	if (!g_nu_memres_hooked) {
+		Class c = objc_getClass("_NUStyleEngineMemoryResource");
+		SEL sel = sel_registerName("usingSharedMemoryResourceForDevice:withDescriptor:perform:");
+		Method m = c != Nil ? class_getClassMethod(c, sel) : NULL;
+		if (m != NULL) {
+			orig_nu_memres_use = (nu_memres_fn)method_setImplementation(m, (IMP)hook_nu_memres_use);
+			g_nu_memres_hooked = 1;
+			say("hakios: Camera: hooked +[_NUStyleEngineMemoryResource usingSharedMemoryResourceForDevice:...]\n");
+		}
+	}
+	if (!g_nu_memres_init_hooked) {
+		Class c = objc_getClass("_NUStyleEngineMemoryResource");
+		SEL sel = sel_registerName("initWithDevice:descriptor:");
+		Method m = c != Nil ? class_getInstanceMethod(c, sel) : NULL;
+		if (m != NULL) {
+			orig_nu_memres_init = (nu_memres_init_fn)method_setImplementation(m, (IMP)hook_nu_memres_init);
+			g_nu_memres_init_hooked = 1;
+			say("hakios: Camera: hooked -[_NUStyleEngineMemoryResource initWithDevice:descriptor:]\n");
+		}
+	}
+	if (!g_nu_classes_scanned && g_nu_abort_hooked) {
+		g_nu_classes_scanned = 1;
+		int count = 0;
+		Class *classes = objc_copyClassList(&count);
+		SEL sel = sel_registerName("processWithInputs:arguments:output:error:");
+		if (classes != NULL) {
+			for (int i = 0; i < count && g_style_proc_count < MAX_STYLE_PROCS; i++) {
+				Class cls = classes[i];
+				const char *cname = class_getName(cls);
+				if (cname == NULL || strstr(cname, "StyleTransfer") == NULL) continue;
+				Method m = class_getClassMethod(cls, sel);
+				if (m == NULL) continue;
+				Class sup = class_getSuperclass(cls);
+				Method sm = sup != Nil ? class_getClassMethod(sup, sel) : NULL;
+				if (sm != NULL && method_getImplementation(sm) == method_getImplementation(m)) continue;
+				int slot = g_style_proc_count++;
+				g_style_proc_cls[slot] = cls;
+				g_style_proc_orig[slot] = (nu_proc_fn)method_setImplementation(m, g_style_proc_imps[slot]);
+				say("hakios: Camera: hooked +[%s processWithInputs:...] slot=%d\n", cname, slot);
+			}
+			free(classes);
 		}
 	}
 }
@@ -292,9 +440,8 @@ try_hook_neutrino(void)
 static void
 on_image_added(const struct mach_header *mh, intptr_t slide)
 {
-	(void)mh;
-	(void)slide;
-	if (!g_nu_abort_hooked || !g_nu_style_hooked) {
+	(void)mh; (void)slide;
+	if (!g_nu_abort_hooked || !g_nu_unique_hooked || !g_nu_engine_hooked || !g_nu_memres_hooked || !g_nu_memres_init_hooked || !g_nu_classes_scanned) {
 		try_hook_neutrino();
 	}
 }
@@ -311,7 +458,7 @@ camera_app_init(void)
 		return;
 	}
 	try_hook_neutrino();
-	if (!g_nu_abort_hooked || !g_nu_style_hooked) {
+	if (!g_nu_abort_hooked || !g_nu_unique_hooked || !g_nu_engine_hooked || !g_nu_memres_hooked || !g_nu_memres_init_hooked || !g_nu_classes_scanned) {
 		_dyld_register_func_for_add_image(on_image_added);
 	}
 	preview_class = objc_getClass("AVCaptureVideoPreviewLayer");
