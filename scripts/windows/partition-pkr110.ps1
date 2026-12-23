@@ -537,6 +537,7 @@ if ($DryRun) {
 }
 
 $script:IsRootShell = $false
+$script:IsTwrpMode  = $false
 
 function Invoke-RootShell([string]$Cmd) {
     if ($script:IsRootShell) {
@@ -550,6 +551,7 @@ function Ensure-RootAdb([switch]$RequireTwpr) {
     if ($state -notin @("device", "recovery")) {
         throw "未检测到在线 ADB 设备（状态='$state'）。请检查数据线连接、USB 调试或 TWRP 模式。"
     }
+    $script:IsTwrpMode = ($state -eq "recovery")
     $directUid = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "id -u"))
     if ($directUid -eq "0") {
         $script:IsRootShell = $true
@@ -575,14 +577,71 @@ function Ensure-RootAdb([switch]$RequireTwpr) {
     }
 }
 
+function Invoke-AdbPullWithTimeout([string]$RemotePath, [string]$OutPath, [int]$TimeoutSec = 60) {
+    $argParts = @()
+    foreach ($a in @($SelArgs + @("pull", $RemotePath, $OutPath))) {
+        $argParts += (Quote-Arg "$a")
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Adb
+    $psi.Arguments = ($argParts -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    try {
+        [void]$p.Start()
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            try { $p.Kill() } catch {}
+            return @{ ExitCode = -1; TimedOut = $true; Output = "adb pull timed out after ${TimeoutSec}s" }
+        }
+        $combined = ($outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult()).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($combined)) { Write-Host $combined }
+        return @{ ExitCode = [int]$p.ExitCode; TimedOut = $false; Output = $combined }
+    } finally {
+        $p.Dispose()
+    }
+}
+
 function Save-FileFromAdb([string]$RemoteCmd, [string]$OutPath) {
-    $tmpRemote = if ($script:IsRootShell) { "/tmp/pkr110_gpt_tmp.bin" } else { "/data/local/tmp/pkr110_gpt_tmp.bin" }
-    Invoke-RootShell "$RemoteCmd > $tmpRemote && chmod 644 $tmpRemote" | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "手机端只读导出失败: $RemoteCmd" }
-    & $Adb @SelArgs pull $tmpRemote $OutPath | Out-Host
-    $pullRc = $LASTEXITCODE
-    Invoke-RootShell "rm -f $tmpRemote" | Out-Null
-    if ($pullRc -ne 0) { throw "adb pull 拉取失败: $OutPath" }
+    $tmpRemote = if ($script:IsTwrpMode) { "/tmp/pkr110_gpt_tmp.bin" } else { "/data/local/tmp/pkr110_gpt_tmp.bin" }
+    try {
+        Invoke-RootShell "$RemoteCmd > $tmpRemote && chmod 644 $tmpRemote" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "手机端只读导出失败: $RemoteCmd" }
+        $remoteSzStr = (Invoke-RootShell "stat -c %s $tmpRemote" | Out-String).Trim()
+        $remoteSz = if ($remoteSzStr -match '^\d+$') { [int64]$remoteSzStr } else { -1L }
+
+        $pullOk = $false
+        $lastErr = ""
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $res = Invoke-AdbPullWithTimeout $tmpRemote $OutPath 60
+            if (-not $res.TimedOut -and $res.ExitCode -eq 0 -and (Test-Path -LiteralPath $OutPath)) {
+                $localSz = (Get-Item -LiteralPath $OutPath).Length
+                if ($remoteSz -lt 0 -or $localSz -eq $remoteSz) {
+                    $pullOk = $true
+                    break
+                }
+                $lastErr = "本地文件大小 ($localSz) 与手机端 ($remoteSz) 不一致"
+            } elseif ($res.TimedOut) {
+                $lastErr = "adb pull 超时（60 秒无响应）"
+            } else {
+                $lastErr = "adb pull 退出码 $($res.ExitCode): $($res.Output)"
+            }
+            if ($attempt -lt 3) {
+                Write-Host "  [重试 $attempt/3] $lastErr，正在重试拉取..." -ForegroundColor Yellow
+                Start-Sleep -Seconds 2
+            }
+        }
+        if (-not $pullOk) {
+            throw "adb pull 拉取失败 ($OutPath): $lastErr"
+        }
+    } finally {
+        Invoke-RootShell "rm -f $tmpRemote" | Out-Null
+    }
 }
 
 function Backup-PhoneGpt([string]$TargetDir) {
@@ -604,11 +663,13 @@ function Backup-PhoneGpt([string]$TargetDir) {
         $aSlot | Set-Content -Path $slotFile -Encoding ASCII
         Write-Host "已记录原厂安卓槽位: Slot $aSlot -> backups\android-slot.txt"
     }
+    Write-Host "[PROGRESS] 40 | 正在只读备份主/备 GPT..."
     Write-Host "=== 正在只读备份 /dev/block/sda GPT（总计 $totalBlocks4k 个 4 KiB 块） ==="
     Save-FileFromAdb "dd if=/dev/block/sda bs=4096 count=6" (Join-Path $TargetDir "gpt-primary.live")
     Save-FileFromAdb "dd if=/dev/block/sda bs=4096 skip=$backSkip count=5" (Join-Path $TargetDir "gpt-backup.live")
     "$totalBlocks4k" | Set-Content -Path (Join-Path $TargetDir "sda-blocks-4k.txt") -Encoding ASCII
 
+    Write-Host "[PROGRESS] 55 | 正在只读备份关键校准分区 (persist / modemst1 / modemst2 / fsg / fsc)..."
     Write-Host "=== 正在只读备份关键校准分区 ==="
     foreach ($p in @("persist", "modemst1", "modemst2", "fsg", "fsc")) {
         $check = (Invoke-RootShell "test -e /dev/block/by-name/$p && echo OK || echo NO" | Out-String).Trim()
@@ -618,6 +679,7 @@ function Backup-PhoneGpt([string]$TargetDir) {
         }
     }
 
+    Write-Host "[PROGRESS] 72 | 正在生成 SHA256SUMS.txt 并校验 GPT 备份..."
     Write-Host "=== 正在生成 SHA256SUMS.txt 校验清单 ==="
     $lines = Get-ChildItem -Path $TargetDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
         $h = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLower()
@@ -637,6 +699,7 @@ function Backup-PhoneGpt([string]$TargetDir) {
         $bkRoot = Join-Path $RepoRoot "backups"
         $recDst = Join-Path $bkRoot "recovery_$aSlot.stock.img"
         if (-not (Test-Path -LiteralPath $recDst)) {
+            Write-Host "[PROGRESS] 82 | 正在只读备份原厂 recovery_$aSlot..."
             $recChk = (Invoke-RootShell "test -e /dev/block/by-name/recovery_$aSlot && (grep -qaE 'twrp\.modules\.|o=twrp_' /dev/block/by-name/recovery_$aSlot && echo TWRP || echo CLEAN) || echo NONE" | Out-String).Trim()
             if ($recChk -eq "CLEAN") {
                 Write-Host "=== 正在只读备份原厂 recovery_$aSlot -> $recDst ===" -ForegroundColor Cyan
@@ -647,6 +710,7 @@ function Backup-PhoneGpt([string]$TargetDir) {
         }
         $bootDst = Join-Path $bkRoot "boot_$oSlot.stock.img"
         if (-not (Test-Path -LiteralPath $bootDst)) {
+            Write-Host "[PROGRESS] 92 | 正在只读备份对侧原厂 boot_$oSlot..."
             $bChkSh = "if [ ! -e /dev/block/by-name/boot_$oSlot ]; then echo NONE; else mg=`$(dd if=/dev/block/by-name/boot_$oSlot bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!'); gz=`$(dd if=/dev/block/by-name/boot_$oSlot bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'); if [ `"`$mg`" = `"ANDROID!`" ] && [ `"`$gz`" = `"1f8b`" ]; then echo IOS; else echo CLEAN; fi; fi"
             $bootChk = (Invoke-RootQuiet $bChkSh).Text
             if ($bootChk -eq "CLEAN") {
@@ -658,6 +722,7 @@ function Backup-PhoneGpt([string]$TargetDir) {
         }
     }
 
+    Write-Host "[PROGRESS] 100 | 原厂 GPT 与校准分区只读备份完成"
     Write-Host "[完成] 已校验的只读备份保存在: $TargetDir" -ForegroundColor Green
     Write-Host "[建议] 请立刻将此文件夹额外复制到 U 盘或网盘离线保存！" -ForegroundColor Yellow
 }

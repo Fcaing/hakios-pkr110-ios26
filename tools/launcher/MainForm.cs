@@ -856,7 +856,7 @@ namespace Pkr110Launcher
                 AppendLog("[OK] ADB Root 权限检测通过（模式: " + rootCheck.RootMode + "，uid=0）。");
                 SetProgress(35, "已获得 ADB Root 权限，正在识别槽位并只读备份 GPT...");
                 StepEngine.DetectPhoneInfo(ctx, AppendLog);
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\partition-pkr110.ps1", "-Mode backup -AutoDownloadPlatformTools", AppendLog, true) == 0;
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\partition-pkr110.ps1", "-Mode backup -AutoDownloadPlatformTools", HandleProcessOutput, false) == 0;
             }
             if (id == "dl_ipsw")
             {

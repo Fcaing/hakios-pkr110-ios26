@@ -1079,6 +1079,20 @@ namespace Pkr110Launcher
                 + "开启完成后，请重新点击右下角「我已知晓风险，同意执行此步」重试。";
         }
 
+        public static string CleanAdbOutput(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return "";
+            List<string> lines = new List<string>();
+            foreach (string ln in raw.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string t = ln.Trim();
+                if (t.StartsWith("* daemon", StringComparison.OrdinalIgnoreCase) || t.StartsWith("* ", StringComparison.Ordinal))
+                    continue;
+                lines.Add(t);
+            }
+            return string.Join("\n", lines.ToArray()).Trim();
+        }
+
         public static AdbRootCheckResult CheckAdbRoot(WizardContext ctx, Action<string> onLog)
         {
             AdbRootCheckResult res = new AdbRootCheckResult();
@@ -1093,11 +1107,11 @@ namespace Pkr110Launcher
             res.AdbFound = true;
             if (onLog != null) onLog("[ADB检测] 使用 ADB: " + adb);
 
-            string state = CaptureCommand(adb, "get-state");
+            string state = CleanAdbOutput(CaptureCommand(adb, "get-state"));
             res.DeviceState = state;
             if (state != "device" && state != "recovery")
             {
-                string devs = CaptureCommand(adb, "devices");
+                string devs = CleanAdbOutput(CaptureCommand(adb, "devices"));
                 if (devs.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     res.DeviceState = "unauthorized";
@@ -1113,7 +1127,7 @@ namespace Pkr110Launcher
             res.DeviceConnected = true;
             if (onLog != null) onLog("[ADB检测] 设备已连接，状态: " + state);
 
-            string directUid = CaptureCommand(adb, "shell id -u").Trim();
+            string directUid = CleanAdbOutput(CaptureCommand(adb, "shell id -u"));
             if (directUid == "0")
             {
                 res.HasRoot = true;
@@ -1123,7 +1137,7 @@ namespace Pkr110Launcher
                 return res;
             }
 
-            string suUid = CaptureCommand(adb, "shell \"su -c 'id -u'\"").Trim();
+            string suUid = CleanAdbOutput(CaptureCommand(adb, "shell \"su -c 'id -u'\""));
             if (suUid == "0")
             {
                 res.HasRoot = true;
@@ -1280,11 +1294,11 @@ namespace Pkr110Launcher
         {
             string adb = FindTool(ctx.RepoRoot, "adb.exe");
             if (adb == null) return;
-            string state = CaptureCommand(adb, "get-state");
+            string state = CleanAdbOutput(CaptureCommand(adb, "get-state"));
             if (state != "device" && state != "recovery") return;
-            string dev = CaptureCommand(adb, "shell getprop ro.product.device");
-            string ver = CaptureCommand(adb, "shell getprop ro.build.version.release");
-            string sfx = CaptureCommand(adb, "shell getprop ro.boot.slot_suffix").ToLower();
+            string dev = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.product.device"));
+            string ver = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.build.version.release"));
+            string sfx = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.boot.slot_suffix")).ToLower();
             if (!string.IsNullOrEmpty(dev)) ctx.DeviceCode = dev;
             if (!string.IsNullOrEmpty(ver)) ctx.AndroidVersion = ver;
             if (sfx == "_a" || sfx == "_b")
@@ -1887,6 +1901,13 @@ namespace Pkr110Launcher
             if (DecodeSmartBytes(gbk, gbk.Length) != "默认分发: Ubuntu-24.04") { Console.WriteLine("DECODE FAIL: gbk"); return 8; }
             if (DecodeSmartBytes(u16PureZh, u16PureZh.Length) != "操作成功完成。") { Console.WriteLine("DECODE FAIL: utf16le-pure-zh"); return 8; }
             Console.WriteLine("DECODE SMART SELF-TEST OK (5/5)");
+
+            string daemonSample = "* daemon not running; starting now at tcp:5037\n* daemon started successfully\ndevice";
+            if (CleanAdbOutput(daemonSample) != "device")
+            {
+                Console.WriteLine("ADB DAEMON FILTER FAIL"); return 9;
+            }
+            Console.WriteLine("ADB DAEMON FILTER SELF-TEST OK");
 
             if (ParseWslListOutput("").NeedsInstall != true)
             {
