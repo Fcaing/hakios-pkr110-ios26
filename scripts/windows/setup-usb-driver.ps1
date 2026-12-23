@@ -103,7 +103,7 @@ function Test-IsAdmin {
     return $p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Test-AndroidWinUsbDriver {
+function Test-AdbWinUsbDriver {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
@@ -116,81 +116,143 @@ function Test-AndroidWinUsbDriver {
     }
 }
 
+function Test-FastbootD00dDriver {
+    try {
+        $repoDir = Join-Path $env:SystemRoot "System32\DriverStore\FileRepository"
+        if (-not [System.IO.Directory]::Exists($repoDir)) { return $false }
+        foreach ($pat in @("android*", "qcadb*", "oneplus*", "oplus*", "adb*")) {
+            foreach ($d in [System.IO.Directory]::GetDirectories($repoDir, $pat)) {
+                foreach ($inf in [System.IO.Directory]::GetFiles($d, "*.inf")) {
+                    $txt = [System.IO.File]::ReadAllText($inf)
+                    if ($txt.IndexOf("VID_18D1&PID_D00D", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        return $true
+                    }
+                }
+            }
+        }
+    } catch {}
+    return $false
+}
+
+function Install-WhqlCab([string]$Name, [string]$Url, [string]$BaseDir) {
+    $cabPath = Join-Path $BaseDir ($Name + ".cab")
+    $outDir  = Join-Path $BaseDir $Name
+    if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+    Write-Host "=== 正在下载微软 WHQL 签名 Fastboot 驱动 ($Name) ===" -ForegroundColor Cyan
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $Url -OutFile $cabPath -UseBasicParsing -TimeoutSec 60
+        $expOut = & "$env:SystemRoot\System32\expand.exe" $cabPath "-F:*" $outDir 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[警告] 解压 CAB 失败 ($Name): $expOut" -ForegroundColor Yellow
+            return $false
+        }
+        $infs = Get-ChildItem -LiteralPath $outDir -Recurse -Filter "*.inf" -File -ErrorAction SilentlyContinue |
+            Where-Object { [System.IO.File]::ReadAllText($_.FullName).IndexOf("VID_18D1&PID_D00D", [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }
+        if (-not $infs) {
+            Write-Host "[警告] $Name 中未找到包含 VID_18D1&PID_D00D 的 INF。" -ForegroundColor Yellow
+            return $false
+        }
+        foreach ($inf in $infs) {
+            Write-Host "  正在安装: $($inf.FullName)" -ForegroundColor Cyan
+            $rAdd = Invoke-NativeSmart "pnputil.exe" @("/add-driver", $inf.FullName, "/install") -Stream
+            if ($rAdd.ExitCode -notin @(0, 259, 3010)) {
+                Write-Host "[警告] pnputil 安装 $($inf.Name) 返回退出码 $($rAdd.ExitCode)" -ForegroundColor Yellow
+                return $false
+            }
+        }
+        return $true
+    } catch {
+        Write-Host "[警告] 下载或安装 $Name 失败: $($_.Exception.Message)" -ForegroundColor Yellow
+        return $false
+    } finally {
+        Remove-Item -LiteralPath $cabPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $DrvDir   = Join-Path $RepoRoot "tools\usb_driver"
 $ZipUrl   = "https://dl.google.com/android/repository/usb_driver_r13-windows.zip"
 $ZipPath  = Join-Path $DrvDir "usb_driver_r13-windows.zip"
+$WhqlSources = @(
+    @{ Name = "google_whql_d00d"; Url = "https://catalog.s.download.windowsupdate.com/d/msdownload/update/driver/drvs/2016/11/20957257_58efff824f4c9455498f94b08e96b26d0a632963.cab" },
+    @{ Name = "telit_whql_d00d";  Url = "https://catalog.s.download.windowsupdate.com/d/msdownload/update/driver/drvs/2026/06/4cf87ddc-2e0c-4876-967b-7b62b115d037_083b8bc6a856a4bf91de109bdf1c4a540fb8940d.cab" }
+)
 
-Write-Host "=== hakios-pkr110-ios26 Google USB / Fastboot 驱动工具 ===" -ForegroundColor Cyan
-$hasDrv = Test-AndroidWinUsbDriver
-Write-Host ("当前驱动状态 (android_winusb.inf): {0}" -f $(if ($hasDrv) { "已安装" } else { "未安装" }))
+Write-Host "=== hakios-pkr110-ios26 Google / WHQL Fastboot 驱动工具 ===" -ForegroundColor Cyan
+$hasD00d = Test-FastbootD00dDriver
+$hasAdb  = Test-AdbWinUsbDriver
+Write-Host ("Fastboot 驱动 (VID_18D1&PID_D00D): {0}" -f $(if ($hasD00d) { "已安装" } else { "未安装" }))
+Write-Host ("ADB 驱动 (android_winusb.inf)     : {0}" -f $(if ($hasAdb) { "已安装" } else { "未安装" }))
 
 if ($CheckOnly -or $DryRun) {
     if ($DryRun) {
         Write-Host "=== 干跑预览模式（不会下载或安装驱动） ===" -ForegroundColor Yellow
-        if (-not $hasDrv) {
-            Write-Host "  # 将下载: $ZipUrl"
-            Write-Host "  # 将解压至: $DrvDir"
-            Write-Host "  # 将执行: pnputil.exe /add-driver <android_winusb.inf> /install"
-            Write-Host "  # 将执行: pnputil.exe /scan-devices"
+        if (-not $hasD00d) {
+            Write-Host "  # 将下载并安装 Microsoft Update Catalog WHQL 签名 Fastboot 驱动 (VID_18D1&PID_D00D)"
+            Write-Host "  # 主源: $($WhqlSources[0].Url)"
+            Write-Host "  # 备源: $($WhqlSources[1].Url)"
+            Write-Host "  # 将执行: pnputil.exe /add-driver <inf> /install && pnputil.exe /scan-devices"
+        }
+        if (-not $hasAdb) {
+            Write-Host "  # 同时将补充安装 Google ADB 驱动: $ZipUrl"
         }
     }
-    if ($hasDrv) {
-        Write-Host "[DRIVER_OK] 已检测到 Google Android WinUSB / Fastboot 驱动。" -ForegroundColor Green
+    if ($hasD00d) {
+        Write-Host "[DRIVER_OK] 已检测到支持 VID_18D1&PID_D00D 的 Fastboot 驱动。" -ForegroundColor Green
     } else {
-        Write-Host "[DRIVER_MISSING] 未检测到 android_winusb.inf，Fastboot 模式下可能出现黄色感叹号。" -ForegroundColor Yellow
+        Write-Host "[DRIVER_MISSING] 未检测到支持 VID_18D1&PID_D00D 的 Fastboot 驱动，一加 Ace 5 Pro 进入 Fastboot 后将无法被 fastboot.exe 识别！" -ForegroundColor Yellow
     }
     exit 0
 }
 
-if ($hasDrv) {
-    Write-Host "[DRIVER_OK] 已检测到 Google Android WinUSB / Fastboot 驱动，无需重复安装。" -ForegroundColor Green
+if ($hasD00d) {
+    Write-Host "[DRIVER_OK] 已检测到支持 VID_18D1&PID_D00D 的 Fastboot 驱动，无需重复安装。" -ForegroundColor Green
     exit 0
 }
 
 if (-not (Test-IsAdmin)) {
-    Write-Host "[错误] 安装 Google USB / Fastboot 驱动需要管理员权限！" -ForegroundColor Red
+    Write-Host "[错误] 安装 WHQL Fastboot 驱动需要管理员权限！" -ForegroundColor Red
     Write-Host "[排查] 请在弹出的 UAC 提权窗口中点击「是」，或右键以管理员身份运行本脚本。" -ForegroundColor Yellow
     exit 5
 }
 
 New-Item -ItemType Directory -Force -Path $DrvDir | Out-Null
-Write-Host "=== 正在下载 Google USB Driver (usb_driver_r13-windows.zip) ===" -ForegroundColor Cyan
-try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $ZipUrl -OutFile $ZipPath -UseBasicParsing
-} catch {
-    Write-Host "[错误] 下载 Google USB Driver 失败: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
+$installedD00d = $false
+foreach ($src in $WhqlSources) {
+    if (Install-WhqlCab -Name $src.Name -Url $src.Url -BaseDir $DrvDir) {
+        if (Test-FastbootD00dDriver) {
+            $installedD00d = $true
+            break
+        }
+    }
 }
 
-Write-Host "=== 正在解压并安装 android_winusb.inf ===" -ForegroundColor Cyan
-try {
-    Expand-Archive -LiteralPath $ZipPath -DestinationPath $DrvDir -Force
-} catch {
-    Write-Host "[错误] 解压驱动包失败: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
-} finally {
-    Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+if (-not $hasAdb) {
+    Write-Host "=== 补充下载 Google USB Driver (用于 ADB VID_18D1&PID_4EE7) ===" -ForegroundColor Cyan
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $ZipUrl -OutFile $ZipPath -UseBasicParsing -TimeoutSec 60
+        Expand-Archive -LiteralPath $ZipPath -DestinationPath $DrvDir -Force
+        $inf = Get-ChildItem -LiteralPath $DrvDir -Recurse -Filter "android_winusb.inf" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -notmatch 'whql_d00d' } | Select-Object -First 1
+        if ($inf) {
+            [void](Invoke-NativeSmart "pnputil.exe" @("/add-driver", $inf.FullName, "/install") -Stream)
+        }
+    } catch {
+        Write-Host "[提示] 补充安装 Google ADB 驱动跳过: $($_.Exception.Message)" -ForegroundColor Yellow
+    } finally {
+        Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+    }
 }
 
-$inf = Get-ChildItem -LiteralPath $DrvDir -Recurse -Filter "android_winusb.inf" -File -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $inf) {
-    Write-Host "[错误] 解压后未找到 android_winusb.inf！" -ForegroundColor Red
-    exit 1
-}
-
-$rAdd = Invoke-NativeSmart "pnputil.exe" @("/add-driver", $inf.FullName, "/install") -Stream
-$pnpRc = $rAdd.ExitCode
-if ($pnpRc -notin @(0, 259, 3010)) {
-    Write-Host "[错误] pnputil 安装驱动返回退出码 $pnpRc！" -ForegroundColor Red
-    exit $pnpRc
-}
+Write-Host "=== 正在重新扫描硬件改动以绑定已连接的 Fastboot 设备 ===" -ForegroundColor Cyan
 [void](Invoke-NativeSmart "pnputil.exe" @("/scan-devices") -Stream)
 
-if (Test-AndroidWinUsbDriver) {
-    Write-Host "[DRIVER_OK] Google Android WinUSB / Fastboot 驱动安装成功！" -ForegroundColor Green
+if ($installedD00d -or (Test-FastbootD00dDriver)) {
+    Write-Host "[DRIVER_OK] WHQL Fastboot 驱动 (VID_18D1&PID_D00D) 安装成功！" -ForegroundColor Green
     exit 0
 }
-Write-Host "[警告] 已调用 pnputil 安装，但暂未枚举到 android_winusb.inf，请在设备管理器中核实。" -ForegroundColor Yellow
-exit 0
+Write-Host "[错误] 未能安装支持 VID_18D1&PID_D00D 的 Fastboot 驱动，请检查网络或在设备管理器手动安装 OnePlus/OPLUS USB 驱动。" -ForegroundColor Red
+exit 1

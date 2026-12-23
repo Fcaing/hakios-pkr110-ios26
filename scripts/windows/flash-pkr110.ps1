@@ -135,6 +135,42 @@ function Get-AndroidImgHeader([string]$Path) {
     }
 }
 
+function Test-FastbootD00dDriverInstalled {
+    try {
+        $repoDir = Join-Path $env:SystemRoot "System32\DriverStore\FileRepository"
+        if (-not [System.IO.Directory]::Exists($repoDir)) { return $false }
+        foreach ($pat in @("android*", "qcadb*", "oneplus*", "oplus*", "adb*")) {
+            foreach ($d in [System.IO.Directory]::GetDirectories($repoDir, $pat)) {
+                foreach ($inf in [System.IO.Directory]::GetFiles($d, "*.inf")) {
+                    $txt = [System.IO.File]::ReadAllText($inf)
+                    if ($txt.IndexOf("VID_18D1&PID_D00D", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                        return $true
+                    }
+                }
+            }
+        }
+    } catch {}
+    return $false
+}
+
+function Find-UnboundFastbootPnpDevice {
+    try {
+        $r = Invoke-Native "pnputil.exe" @("/enum-devices", "/problem")
+        if ($r.Output -match '(?i)VID_18D1&PID_D00D|VID_2A70&PID_D00D|VID_18D1|\bAndroid\b') {
+            return $true
+        }
+    } catch {}
+    try {
+        $errDevs = Get-PnpDevice -Status Error -ErrorAction SilentlyContinue
+        foreach ($ed in $errDevs) {
+            if ($ed.InstanceId -match '(?i)VID_18D1|VID_2A70' -or $ed.FriendlyName -match '(?i)Android|Bootloader|Fastboot') {
+                return $true
+            }
+        }
+    } catch {}
+    return $false
+}
+
 function Wait-FastbootDevice([int]$TimeoutSec = 30) {
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while ((Get-Date) -lt $deadline) {
@@ -851,7 +887,9 @@ if ($Mode -eq "flash-twrp" -and -not $ForceReflash -and $Adb) {
 
 $devs = Wait-FastbootDevice 2
 if ([string]::IsNullOrWhiteSpace($devs) -and $FromAdb -and $Adb) {
-    $adbState = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    $adbRaw = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    $adbState = ($adbRaw -split "`r?`n" | Where-Object { $_ -notmatch '^\*' } | Select-Object -Last 1)
+    if ($adbState) { $adbState = $adbState.Trim() }
     if ($adbState -in @("device", "recovery")) {
         if ($Mode -eq "flash-twrp" -and -not $BootOnly) {
             Backup-StockRecovery $DetectedAndroidSlot
@@ -859,17 +897,45 @@ if ([string]::IsNullOrWhiteSpace($devs) -and $FromAdb -and $Adb) {
         if ($Mode -in @("flash-opposite", "flash-b")) {
             Backup-StockOppositeBoot $OppositeSlot
         }
-        Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（轮询等待最多 30 秒）==="
+        Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（轮询等待最多 40 秒）==="
         [void](Invoke-Native $Adb ($SelArgs + @("reboot", "bootloader")) -Stream)
-        $devs = Wait-FastbootDevice 30
+        $devs = Wait-FastbootDevice 40
     } else {
         Write-Host "[提示] 当前 ADB 状态为 '$adbState'，尝试继续等待 Fastboot..." -ForegroundColor Yellow
         $devs = Wait-FastbootDevice 15
     }
 }
+if ([string]::IsNullOrWhiteSpace($devs.Trim())) {
+    $pnpProblem = Find-UnboundFastbootPnpDevice
+    $hasD00d = Test-FastbootD00dDriverInstalled
+    if ($pnpProblem -or (-not $hasD00d)) {
+        Write-Host "[诊断] 手机可能已进入 Fastboot (USB\VID_18D1&PID_D00D)，但 Windows 缺少对应的 WHQL Fastboot 驱动！" -ForegroundColor Yellow
+        Write-Host "       正在自动调用 setup-usb-driver.ps1 安装微软 WHQL 驱动并重新扫描设备..." -ForegroundColor Cyan
+        $drvScript = Join-Path $PSScriptRoot "setup-usb-driver.ps1"
+        if (Test-Path -LiteralPath $drvScript) {
+            $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+            $isAdmin = (New-Object Security.Principal.WindowsPrincipal($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+            if ($isAdmin) {
+                & $drvScript
+            } else {
+                try {
+                    $p = Start-Process -FilePath "powershell.exe" -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -File `"$drvScript`"") -Verb RunAs -Wait -PassThru
+                    Write-Host ("[诊断] setup-usb-driver.ps1 已结束（退出码 {0}）。" -f $p.ExitCode) -ForegroundColor Cyan
+                } catch {
+                    Write-Host "[警告] 未能完成 UAC 提权安装 Fastboot 驱动: $($_.Exception.Message)" -ForegroundColor Yellow
+                }
+            }
+        }
+        try { [void](Invoke-Native "pnputil.exe" @("/scan-devices")) } catch {}
+        $devs = Wait-FastbootDevice 20
+    }
+}
 Write-Host "当前 fastboot 设备:`n$devs"
 if ([string]::IsNullOrWhiteSpace($devs.Trim())) {
-    throw "未检测到任何 Fastboot 设备！请按住 音量减 + 电源键 进入 Fastboot，或检查 Windows USB 驱动。"
+    if (Find-UnboundFastbootPnpDevice) {
+        throw "检测到 Fastboot/Android USB 设备存在驱动异常（设备管理器黄色感叹号，通常是缺少 VID_18D1&PID_D00D 驱动）！请同意 UAC 弹窗安装 WHQL Fastboot 驱动，或在设备管理器右键「Android」更新驱动。"
+    }
+    throw "未检测到任何 Fastboot 设备！请按住 音量减 + 电源键 确认处于 Fastboot 界面，或更换 USB 数据线/电脑后置 USB 口重试。"
 }
 
 switch ($Mode) {

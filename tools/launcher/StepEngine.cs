@@ -147,7 +147,7 @@ namespace Pkr110Launcher
             list.Add(new WizardStep {
                 Index = 1, Id = "env", Title = "1. 检查环境与下载缺失依赖",
                 RiskLabel = "低风险（联网安装）", RiskColorHex = "#0284c7",
-                WhatItDoes = "自动检测 WSL2 (Ubuntu-24.04, VERSION 2)、adb/fastboot (platform-tools)、Windows 免安装 Python 3（用于 iOS 26 状态检测/切回安卓/装 IPA）、Google Fastboot USB 驱动 (android_winusb.inf)、WSL 内 clang-19 / 7z(≥23) / gcc-aarch64-linux-gnu / unzip / python3-cryptography / liblzfse1 以及剩余磁盘空间（建议 ≥40 GB）。若缺失会在征得你同意后自动下载与提权安装。",
+                WhatItDoes = "自动检测 WSL2 (Ubuntu-24.04, VERSION 2)、adb/fastboot (platform-tools)、Windows 免安装 Python 3（用于 iOS 26 状态检测/切回安卓/装 IPA）、WHQL Fastboot USB 驱动 (VID_18D1&PID_D00D)、WSL 内 clang-19 / 7z(≥23) / gcc-aarch64-linux-gnu / unzip / python3-cryptography / liblzfse1 以及剩余磁盘空间（建议 ≥40 GB）。若缺失会在征得你同意后自动下载与提权安装。",
                 Risks = "仅修改电脑开发环境，不接触手机任何分区。自动安装 WSL2 与 Fastboot USB 驱动会触发 UAC 管理员提权，首次启用虚拟化组件后可能需要重启电脑一次；下载依赖需保持网络畅通。"
             });
             list.Add(new WizardStep {
@@ -863,11 +863,32 @@ namespace Pkr110Launcher
         {
             try
             {
-                string sysPnp = Path.Combine(Environment.SystemDirectory, "pnputil.exe");
-                string pnpBin = File.Exists(sysPnp) ? sysPnp : "pnputil.exe";
-                string raw = RunQuickCapture(pnpBin, "/enum-drivers", 12000);
-                bool ok = (raw.IndexOf("android_winusb.inf", StringComparison.OrdinalIgnoreCase) >= 0);
-                return ok;
+                string repoDir = Path.Combine(Environment.SystemDirectory, @"DriverStore\FileRepository");
+                if (!Directory.Exists(repoDir)) return false;
+                string[] patterns = new string[] { "android*", "qcadb*", "oneplus*", "oplus*", "adb*" };
+                foreach (string pat in patterns)
+                {
+                    string[] dirs;
+                    try { dirs = Directory.GetDirectories(repoDir, pat); }
+                    catch { continue; }
+                    foreach (string d in dirs)
+                    {
+                        string[] infs;
+                        try { infs = Directory.GetFiles(d, "*.inf"); }
+                        catch { continue; }
+                        foreach (string inf in infs)
+                        {
+                            try
+                            {
+                                string txt = File.ReadAllText(inf);
+                                if (txt.IndexOf("VID_18D1&PID_D00D", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    return true;
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                return false;
             }
             catch (Exception ex)
             {
@@ -1019,12 +1040,12 @@ namespace Pkr110Launcher
 
             if (CheckFastbootDriver(onLog))
             {
-                onLog("[正常] Google Fastboot USB 驱动: android_winusb.inf");
+                onLog("[正常] Fastboot USB 驱动 (VID_18D1&PID_D00D)");
             }
             else
             {
-                missing.Add("Google Fastboot USB 驱动 (android_winusb.inf)");
-                onLog("[缺失] 未检测到 Google Fastboot USB 驱动 (android_winusb.inf)。");
+                missing.Add("Fastboot USB 驱动 (VID_18D1&PID_D00D)");
+                onLog("[缺失] 未检测到支持 VID_18D1&PID_D00D 的 Fastboot USB 驱动。");
             }
 
             try

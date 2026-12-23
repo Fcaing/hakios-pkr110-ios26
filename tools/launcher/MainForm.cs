@@ -791,7 +791,7 @@ namespace Pkr110Launcher
                     return false;
                 }
                 bool needWslAction = (wslState.NeedsInstall || wslState.NeedsUpgradeToV2 || wslState.NeedsEnableOrReboot);
-                bool needDrv = missing.Contains("Google Fastboot USB 驱动 (android_winusb.inf)");
+                bool needDrv = missing.Contains("Fastboot USB 驱动 (VID_18D1&PID_D00D)");
                 bool needPy = missing.Contains("Windows Python 3 (hot.py 通信)");
                 bool needWslDeps = needWslAction;
                 foreach (string m in missing) { if (m.StartsWith("WSL 工具:", StringComparison.Ordinal)) needWslDeps = true; }
