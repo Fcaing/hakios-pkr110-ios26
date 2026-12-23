@@ -1075,6 +1075,14 @@ namespace Pkr110Launcher
                 else { missing.Add("WSL 工具: " + t); onLog("[缺失] WSL 工具: " + t); }
             }
 
+            string arm64LibcArgs = string.IsNullOrEmpty(wslState.DefaultDistro)
+                ? "-u root -- sh -c \"test -f /usr/aarch64-linux-gnu/include/bits/wordsize.h && test -f /usr/aarch64-linux-gnu/lib/libc.a\""
+                : ("-d " + wslState.DefaultDistro + " -u root -- sh -c \"test -f /usr/aarch64-linux-gnu/include/bits/wordsize.h && test -f /usr/aarch64-linux-gnu/lib/libc.a\"");
+            int arm64LibcRc = -1;
+            try { arm64LibcRc = RunProcess(wslBin, arm64LibcArgs, ctx.RepoRoot, null, false); } catch { }
+            if (arm64LibcRc == 0) onLog("[正常] WSL AArch64 交叉编译头文件: libc6-dev-arm64-cross");
+            else { missing.Add("WSL 工具: libc6-dev-arm64-cross（AArch64 交叉编译库）"); onLog("[缺失] WSL AArch64 交叉编译头文件: libc6-dev-arm64-cross"); }
+
             string aeaPrefix = string.IsNullOrEmpty(wslState.DefaultDistro)
                 ? "-u root -- python3 -c \"import cryptography, ctypes, ctypes.util; assert hasattr(ctypes.CDLL(ctypes.util.find_library('lzfse') or 'liblzfse.so.1'), 'lzfse_decode_buffer')\""
                 : ("-d " + wslState.DefaultDistro + " -u root -- python3 -c \"import cryptography, ctypes, ctypes.util; assert hasattr(ctypes.CDLL(ctypes.util.find_library('lzfse') or 'liblzfse.so.1'), 'lzfse_decode_buffer')\"");

@@ -24,6 +24,19 @@ echo "=== 1. 运行主机端 F2FS 段对齐自检 ==="
 rm -f "$TEST_BIN"
 
 echo "=== 2. 编译静态 AArch64 ELF (TWRP Recovery 专用) ==="
+if [ ! -f /usr/aarch64-linux-gnu/include/bits/wordsize.h ] || [ ! -f /usr/aarch64-linux-gnu/lib/libc.a ]; then
+    echo "[自动修复] 检测到 WSL 缺少 AArch64 交叉编译头文件与静态库 (libc6-dev-arm64-cross)，正在自动安装..."
+    if ! command -v apt-get >/dev/null 2>&1; then
+        echo "ERROR: 缺少 /usr/aarch64-linux-gnu/include/bits/wordsize.h 或 libc.a，且当前环境无 apt-get，请手动安装 libc6-dev-arm64-cross。" >&2
+        exit 1
+    fi
+    SUDO=""
+    [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && SUDO="sudo"
+    $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6-dev-arm64-cross || {
+        echo "ERROR: 自动安装 libc6-dev-arm64-cross 失败，请检查 WSL 网络后手动执行: sudo apt-get install -y libc6-dev-arm64-cross" >&2
+        exit 1
+    }
+fi
 "$CROSS_CC" -static -O2 -Wall -Wextra -Werror "$SRC" -o "$OUT_BIN"
 
 python3 - "$OUT_BIN" <<'PY'

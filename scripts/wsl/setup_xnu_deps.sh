@@ -31,11 +31,11 @@ if [ "$NO_APT" != "1" ] && command -v apt-get >/dev/null 2>&1; then
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         clang-19 lld-19 llvm-19 python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
         perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
-        7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu \
+        7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
         || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         clang lld llvm python3 python3-venv python3-pip make autoconf automake bison flex gawk m4 tcsh unifdef \
         perl git curl rsync tar xz-utils zlib1g-dev uuid-dev nasm acpica-tools mono-runtime patch build-essential ca-certificates \
-        7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu
+        7zip unzip liblzfse1 python3-cryptography gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 fi
 
 mkdir -p "$SRC_DEPS/stage1/host/bin"
