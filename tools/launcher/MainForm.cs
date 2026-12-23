@@ -32,6 +32,7 @@ namespace Pkr110Launcher
         private int lastLoggedPct = -10;
         private DateTime lastProgressLogTime = DateTime.MinValue;
 
+        private ModernButton btnInstallIpa;
         private ModernButton btnRebootIos;
         private ModernButton btnSwitchAndroid;
         private ModernButton btnRefreshStatus;
@@ -69,7 +70,7 @@ namespace Pkr110Launcher
             RefreshStepList();
             SelectStep(0);
             AppendLog("欢迎使用一加 Ace 5 Pro (pkr110) iOS 26.6.2 双系统工具箱。");
-            AppendLog("[提示] 右上角支持「重启到 iOS 26」（自动检测是否已刷入及 RAM-boot / 对侧槽位启动方式）与「一键切回安卓」。");
+            AppendLog("[提示] 右上角支持「安装砸壳 IPA」（选择 .ipa/.tipa 一键装入 iOS 26）、「重启到 iOS 26」与「一键切回安卓」。");
             AppendLog("[提示] 当前记录的原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永久保护），对侧槽位: Slot " + ctx.OppositeSlot() + "。");
 
             if (isPreview)
@@ -81,7 +82,10 @@ namespace Pkr110Launcher
             }
             else
             {
-                Shown += delegate { RefreshDeviceStatusAsync(false); };
+                Shown += delegate {
+                    RefreshDeviceStatusAsync(false);
+                    DetectInitialStepStatesAsync();
+                };
             }
         }
 
@@ -96,10 +100,10 @@ namespace Pkr110Launcher
             header.BottomAccentHeight = 3;
 
             Label hTitle = new Label();
-            hTitle.Text = "一加 Ace 5 Pro (pkr110)  ·  iOS 26.6.2 双系统工具箱";
+            hTitle.Text = "一加 Ace 5 Pro (pkr110) · iOS 26.6.2 工具箱";
             hTitle.ForeColor = Color.White;
             hTitle.BackColor = Color.Transparent;
-            hTitle.Font = new Font("Microsoft YaHei UI", 12.8f, FontStyle.Bold);
+            hTitle.Font = new Font("Microsoft YaHei UI", 11.4f, FontStyle.Bold);
             hTitle.Location = new Point(20, 13);
             hTitle.AutoSize = true;
 
@@ -121,37 +125,45 @@ namespace Pkr110Launcher
             lblDeviceBadge.Font = new Font("Microsoft YaHei UI", 7.9f, FontStyle.Bold);
             lblDeviceBadge.Text = "正在检测手机连接状态...";
 
+            btnInstallIpa = new ModernButton {
+                Text = "安装砸壳 IPA", Size = new Size(106, 36),
+                FillColor = Color.FromArgb(124, 58, 237), HoverColor = Color.FromArgb(139, 92, 246),
+                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold)
+            };
+            btnInstallIpa.Click += delegate { RunInstallIpa(); };
+
             btnRebootIos = new ModernButton {
-                Text = "重启到 iOS 26", Size = new Size(126, 38),
+                Text = "重启到 iOS 26", Size = new Size(112, 36),
                 FillColor = UiTheme.PrimaryIndigo, HoverColor = Color.FromArgb(99, 102, 241),
-                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold)
+                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold)
             };
             btnRebootIos.Click += delegate { RunRebootToIos(); };
 
             btnSwitchAndroid = new ModernButton {
-                Text = "一键切回安卓", Size = new Size(118, 38),
+                Text = "一键切回安卓", Size = new Size(104, 36),
                 FillColor = UiTheme.Emerald, HoverColor = Color.FromArgb(16, 185, 129),
-                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold)
+                CornerRadius = 8, Font = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold)
             };
             btnSwitchAndroid.Click += delegate { RunQuickSwitchAndroid(); };
 
             btnRefreshStatus = new ModernButton {
-                Text = "检测状态", Size = new Size(88, 38),
+                Text = "检测状态", Size = new Size(76, 36),
                 FillColor = Color.FromArgb(51, 65, 85), HoverColor = Color.FromArgb(71, 85, 105),
                 BorderColor = Color.FromArgb(148, 163, 184), CornerRadius = 8,
-                Font = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Bold)
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold)
             };
             btnRefreshStatus.Click += delegate { RefreshDeviceStatusAsync(true); };
 
             Action layoutHeaderButtons = delegate {
-                int right = header.ClientSize.Width - 20;
+                int right = header.ClientSize.Width - 16;
                 int y = (header.ClientSize.Height - 3 - btnRebootIos.Height) / 2;
                 btnRefreshStatus.Location = new Point(right - btnRefreshStatus.Width, y);
-                btnSwitchAndroid.Location = new Point(btnRefreshStatus.Left - 8 - btnSwitchAndroid.Width, y);
-                btnRebootIos.Location = new Point(btnSwitchAndroid.Left - 8 - btnRebootIos.Width, y);
+                btnSwitchAndroid.Location = new Point(btnRefreshStatus.Left - 6 - btnSwitchAndroid.Width, y);
+                btnRebootIos.Location = new Point(btnSwitchAndroid.Left - 6 - btnRebootIos.Width, y);
+                btnInstallIpa.Location = new Point(btnRebootIos.Left - 6 - btnInstallIpa.Width, y);
             };
             header.Resize += delegate { layoutHeaderButtons(); };
-            header.Controls.AddRange(new Control[] { hTitle, lblSlotBanner, lblDeviceBadge, btnRebootIos, btnSwitchAndroid, btnRefreshStatus });
+            header.Controls.AddRange(new Control[] { hTitle, lblSlotBanner, lblDeviceBadge, btnInstallIpa, btnRebootIos, btnSwitchAndroid, btnRefreshStatus });
             Controls.Add(header);
             layoutHeaderButtons();
 
@@ -337,7 +349,7 @@ namespace Pkr110Launcher
         {
             parent.BackColor = UiTheme.CanvasBg;
 
-            Panel topWrap = new Panel { Dock = DockStyle.Top, Height = 286, BackColor = UiTheme.CanvasBg, Padding = new Padding(14, 12, 14, 8) };
+            Panel topWrap = new Panel { Dock = DockStyle.Top, Height = 302, BackColor = UiTheme.CanvasBg, Padding = new Padding(14, 12, 14, 8) };
             CardPanel topCard = new CardPanel { Dock = DockStyle.Fill, FillColor = Color.White, BorderColor = UiTheme.CardBorder, CornerRadius = 10 };
             topWrap.Controls.Add(topCard);
 
@@ -345,16 +357,16 @@ namespace Pkr110Launcher
             lblRisk = new RoundedBadge { Size = new Size(204, 26), CornerRadius = 12 };
 
             CardPanel whatBox = new CardPanel {
-                Location = new Point(18, 50), Size = new Size(600, 68),
+                Location = new Point(18, 50), Size = new Size(600, 84),
                 FillColor = Color.FromArgb(240, 249, 255), BorderColor = Color.FromArgb(186, 230, 253),
                 LeftAccentColor = UiTheme.PrimaryBlue, LeftAccentWidth = 4, CornerRadius = 8
             };
             Label lWhat = new Label { Text = "这一步会做什么", Location = new Point(14, 6), AutoSize = true, Font = new Font("Microsoft YaHei UI", 8.2f, FontStyle.Bold), ForeColor = Color.FromArgb(3, 105, 161), BackColor = Color.FromArgb(240, 249, 255) };
-            txtWhat = new TextBox { Location = new Point(14, 24), Size = new Size(572, 38), Multiline = true, ReadOnly = true, BackColor = Color.FromArgb(240, 249, 255), ForeColor = Color.FromArgb(15, 23, 42), BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.None };
+            txtWhat = new TextBox { Location = new Point(14, 24), Size = new Size(572, 54), Multiline = true, ReadOnly = true, BackColor = Color.FromArgb(240, 249, 255), ForeColor = Color.FromArgb(15, 23, 42), BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.None };
             whatBox.Controls.AddRange(new Control[] { lWhat, txtWhat });
 
             CardPanel riskBox = new CardPanel {
-                Location = new Point(18, 126), Size = new Size(600, 66),
+                Location = new Point(18, 142), Size = new Size(600, 66),
                 FillColor = Color.FromArgb(254, 242, 242), BorderColor = Color.FromArgb(254, 202, 202),
                 LeftAccentColor = UiTheme.DangerRed, LeftAccentWidth = 4, CornerRadius = 8
             };
@@ -363,7 +375,7 @@ namespace Pkr110Launcher
             riskBox.Controls.AddRange(new Control[] { lRisk, txtRisk });
 
             optPanel = new CardPanel {
-                Location = new Point(18, 200), Size = new Size(600, 52),
+                Location = new Point(18, 216), Size = new Size(600, 52),
                 FillColor = Color.FromArgb(248, 250, 252), BorderColor = UiTheme.CardBorder,
                 CornerRadius = 8
             };
@@ -372,8 +384,8 @@ namespace Pkr110Launcher
                 int w = Math.Max(320, topCard.ClientSize.Width - 36);
                 lblRisk.Location = new Point(18 + w - lblRisk.Width, 15);
                 lblTitle.Size = new Size(Math.Max(180, w - lblRisk.Width - 12), 28);
-                whatBox.Size = new Size(w, 68);
-                txtWhat.Size = new Size(Math.Max(180, w - 26), 38);
+                whatBox.Size = new Size(w, 84);
+                txtWhat.Size = new Size(Math.Max(180, w - 26), 54);
                 riskBox.Size = new Size(w, 66);
                 txtRisk.Size = new Size(Math.Max(180, w - 26), 36);
                 optPanel.Size = new Size(w, 52);
@@ -677,6 +689,7 @@ namespace Pkr110Launcher
             btnPrev.Enabled = !flag && currentIdx > 0;
             btnNext.Enabled = !flag && currentIdx < steps.Count - 1;
             stepList.Enabled = !flag;
+            btnInstallIpa.Enabled = !flag;
             btnRebootIos.Enabled = !flag;
             btnSwitchAndroid.Enabled = !flag;
             btnRefreshStatus.Enabled = !flag;
@@ -722,8 +735,10 @@ namespace Pkr110Launcher
             if (busy) return;
             WizardStep st = steps[currentIdx];
             string msg = "即将执行：" + st.Title + "\n\n【本步将做什么】\n" + st.WhatItDoes + "\n\n【风险与注意事项】\n" + st.Risks + "\n\n是否确认知晓上述风险并同意继续？";
-            MessageBoxIcon icon = (st.Id == "shrink" || st.Id == "flash_ios" || st.Id == "twrp" || (st.Id == "boot" && !ctx.UseRamBoot)) ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
-            if (MessageBox.Show(this, msg, "操作前风险确认", MessageBoxButtons.YesNo, icon, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            bool isHighRisk = (st.Id == "shrink" || st.Id == "flash_ios" || st.Id == "twrp" || (st.Id == "boot" && !ctx.UseRamBoot));
+            MessageBoxIcon icon = isHighRisk ? MessageBoxIcon.Warning : MessageBoxIcon.Information;
+            MessageBoxDefaultButton defBtn = isHighRisk ? MessageBoxDefaultButton.Button2 : MessageBoxDefaultButton.Button1;
+            if (MessageBox.Show(this, msg, "操作前风险确认", MessageBoxButtons.YesNo, icon, defBtn) != DialogResult.Yes)
             {
                 AppendLog("[已取消] 用户未同意执行: " + st.Title);
                 return;
@@ -742,9 +757,17 @@ namespace Pkr110Launcher
                     SetProgress(ok ? 100 : 0, ok ? ("已完成: " + st.Title) : ("执行失败，请查看下方日志: " + st.Title));
                     SetBusy(false);
                     RefreshStepList();
-                    SelectStep(currentIdx);
                     if (ok && currentIdx < steps.Count - 1)
-                        AppendLog("[完成] " + st.Title + " 执行成功，可点击「下一步」继续。");
+                    {
+                        SelectStep(currentIdx + 1);
+                        AppendLog("[完成] " + st.Title + " 执行成功，已自动跳转至下一步：" + steps[currentIdx].Title);
+                    }
+                    else
+                    {
+                        SelectStep(currentIdx);
+                    }
+                    if (ok && (st.Id == "backup" || st.Id == "twrp" || st.Id == "shrink" || st.Id == "flash_ios" || st.Id == "boot"))
+                        RefreshDeviceStatusAsync(false);
                 }));
             });
             th.IsBackground = true;
@@ -957,10 +980,35 @@ namespace Pkr110Launcher
                     PhonePullCacheInfo pc = StepEngine.CheckPhonePullCache(ctx, AppendLog);
                     if (pc.IsComplete) { AppendLog("[沿用缓存] 已检测到本地完整手机固件与设备树，直接复用！"); SetProgress(100, "已沿用本地固件缓存"); return true; }
                 }
+                if (StepEngine.FindTool(ctx.RepoRoot, "adb.exe") == null)
+                    StepEngine.EnsurePlatformTools(ctx, AppendLog, SetProgress);
+                AdbRootCheckResult rcPull = StepEngine.CheckAdbRoot(ctx, AppendLog);
+                if (!rcPull.DeviceConnected)
+                {
+                    Invoke(new Action(delegate { MessageBox.Show(this, "未检测到已授权的 ADB 设备（" + rcPull.Detail + "）。\n\n请检查数据线连接、开启「USB 调试」并授权电脑。", "未检测到已授权设备", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                    return false;
+                }
+                if (!rcPull.HasRoot)
+                {
+                    string guide = StepEngine.GetAdbRootGuideText();
+                    AppendLog(guide);
+                    Invoke(new Action(delegate { MessageBox.Show(this, guide, "未获得 ADB Root 权限 — 请先开启", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                    return false;
+                }
                 return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools" + (ctx.ForcePullPhone ? " -Force" : ""), HandleProcessOutput, false) == 0;
             }
             if (id == "twrp")
             {
+                if (string.IsNullOrEmpty(ctx.TwrpPath) || !File.Exists(ctx.TwrpPath))
+                {
+                    string cached = StepEngine.FindCachedTwrp(ctx.RepoRoot);
+                    if (!string.IsNullOrEmpty(cached)) ctx.TwrpPath = cached;
+                    else
+                    {
+                        string builtIn = StepEngine.EnsureBuiltInTwrp(ctx.RepoRoot, AppendLog, SetProgress);
+                        if (!string.IsNullOrEmpty(builtIn)) ctx.TwrpPath = builtIn;
+                    }
+                }
                 bool ready = false, needDec = false, mtpOn = false, timedOut = false;
                 Action<string> onLine = delegate(string line) {
                     if (line != null)
@@ -983,11 +1031,36 @@ namespace Pkr110Launcher
             return ExecuteStepPart3(st);
         }
 
+        private bool HasGptBackup()
+        {
+            try
+            {
+                string backupsDir = Path.Combine(ctx.RepoRoot, "backups");
+                if (!Directory.Exists(backupsDir)) return false;
+                foreach (string d in Directory.GetDirectories(backupsDir, "gpt-*"))
+                {
+                    if (File.Exists(Path.Combine(d, "gpt-primary.live"))) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
         private bool ExecuteStepPart3(WizardStep st)
         {
             string id = st.Id;
             if (id == "shrink")
+            {
+                if (!HasGptBackup())
+                {
+                    DialogResult warn = DialogResult.No;
+                    Invoke(new Action(delegate {
+                        warn = MessageBox.Show(this, "未检测到本地原厂 GPT 备份（backups\\gpt-*\\gpt-primary.live）。\n\n强烈建议先回到第 2 步完成只读备份再进行缩容操作！\n确定仍要继续吗？", "缺少原厂 GPT 备份警告", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                    }));
+                    if (warn != DialogResult.Yes) { AppendLog("[已取消] 请先执行第 2 步备份原厂 GPT。"); return false; }
+                }
                 return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\partition-pkr110.ps1", "-Mode partition -IosGib " + ctx.IosGib + " -AutoDownloadPlatformTools", AppendLog, true) == 0;
+            }
             if (id == "flash_ios")
             {
                 string iArg = string.IsNullOrEmpty(ctx.IpswPath) ? "" : ("-Ipsw \"" + ctx.IpswPath + "\" ");
@@ -995,17 +1068,56 @@ namespace Pkr110Launcher
             }
             if (id == "build")
             {
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target uefi", AppendLog, false) != 0) return false;
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target userland", AppendLog, false) != 0) return false;
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target ramdisk", AppendLog, false) != 0) return false;
-                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target all", AppendLog, false) != 0) return false;
                 string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
+                if (File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L)
+                {
+                    DialogResult reuse = DialogResult.Yes;
+                    Invoke(new Action(delegate {
+                        reuse = MessageBox.Show(this, "检测到本地已存在有效的 96 MiB 启动镜像：\n" + bootImg + "\n\n「是」= 直接复用（秒过本步）\n「否」= 重新编译覆盖", "已存在启动镜像", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+                    }));
+                    if (reuse == DialogResult.Yes)
+                    {
+                        AppendLog("[沿用缓存] 直接复用现有 96 MiB 启动镜像: " + bootImg);
+                        SetProgress(100, "已沿用本地 96 MiB 启动镜像");
+                        return true;
+                    }
+                }
+                int stageBase = 5, stageEnd = 29;
+                string stageName = "BootShim / UEFI";
+                Action<string> buildOut = delegate(string line) {
+                    if (line != null && (line.IndexOf("[编译]", StringComparison.Ordinal) >= 0 || line.IndexOf("=== pkr110 构建:", StringComparison.Ordinal) >= 0 || line.IndexOf("[ramdisk]", StringComparison.Ordinal) >= 0))
+                    {
+                        if (stageBase < stageEnd) stageBase++;
+                        SetProgress(stageBase, "正在编译 " + stageName + " ...");
+                    }
+                    HandleProcessOutput(line);
+                };
+                stageBase = 5; stageEnd = 29; stageName = "BootShim / UEFI";
+                SetProgress(5, "阶段 1/4: 正在编译 BootShim 与 UEFI ...");
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target uefi", buildOut, false) != 0) return false;
+                stageBase = 30; stageEnd = 54; stageName = "iOS 26 用户态组件";
+                SetProgress(30, "阶段 2/4: 正在编译 30 个 arm64e 用户态组件 ...");
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target userland", buildOut, false) != 0) return false;
+                stageBase = 55; stageEnd = 69; stageName = "启动 Ramdisk";
+                SetProgress(55, "阶段 3/4: 正在组装 32 MiB 启动 ramdisk ...");
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target ramdisk", buildOut, false) != 0) return false;
+                stageBase = 70; stageEnd = 96; stageName = "XNU 内核与 96 MiB 镜像";
+                SetProgress(70, "阶段 4/4: 正在编译 xnuloader / XNU 内核并打包 96 MiB 镜像 ...");
+                if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target all", buildOut, false) != 0) return false;
                 if (!File.Exists(bootImg) || new FileInfo(bootImg).Length != 100663296L) { AppendLog("[错误] 未生成有效的 96 MiB 启动镜像: " + bootImg); return false; }
+                SetProgress(100, "96 MiB 启动镜像编译完成");
                 AppendLog("[OK] 已生成并校验 96 MiB 启动镜像: " + bootImg);
                 return true;
             }
             if (id == "boot")
             {
+                string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
+                if (!File.Exists(bootImg) || new FileInfo(bootImg).Length != 100663296L)
+                {
+                    AppendLog("[错误] 未找到有效的 96 MiB 启动镜像: " + bootImg);
+                    Invoke(new Action(delegate { MessageBox.Show(this, "未找到有效的 96 MiB 启动镜像：\n" + bootImg + "\n\n请先执行第 10 步编译生成后再启动。", "缺少启动镜像", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                    return false;
+                }
                 if (ctx.UseRamBoot)
                     return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode ramboot -FromAdb -AutoDownloadPlatformTools -AndroidSlot " + ctx.AndroidSlot, AppendLog, false) == 0;
                 return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-opposite -FromAdb -AutoDownloadPlatformTools -AndroidSlot " + ctx.AndroidSlot, AppendLog, true) == 0;
@@ -1090,6 +1202,179 @@ namespace Pkr110Launcher
             });
             runTh.IsBackground = true;
             runTh.Start();
+        }
+
+        private void DetectInitialStepStatesAsync()
+        {
+            if (isPreview) return;
+            Thread th = new Thread(delegate() {
+                bool backupDone = false, ipswDone = false, unpackDone = false, twrpDone = false, pullDone = false, buildDone = false;
+                string foundIpsw = "", foundTwrp = "";
+                try
+                {
+                    backupDone = File.Exists(ctx.SlotRecordPath()) && HasGptBackup();
+                    string inputsDir = Path.Combine(ctx.RepoRoot, "inputs");
+                    if (Directory.Exists(inputsDir))
+                    {
+                        foreach (string f in Directory.GetFiles(inputsDir, "*.ipsw"))
+                        {
+                            if (new FileInfo(f).Length > 1073741824L) { ipswDone = true; foundIpsw = f; break; }
+                        }
+                    }
+                    unpackDone = File.Exists(Path.Combine(ctx.RepoRoot, @"out\ipsw-unpacked\UNPACK_LOCATION.txt"));
+                    string ct = StepEngine.FindCachedTwrp(ctx.RepoRoot);
+                    if (!string.IsNullOrEmpty(ct)) { twrpDone = true; foundTwrp = ct; }
+                    pullDone = StepEngine.CheckPhonePullCache(ctx, null).IsComplete;
+                    string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
+                    buildDone = File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L;
+                }
+                catch { }
+                if (IsDisposed) return;
+                BeginInvoke(new Action(delegate() {
+                    if (IsDisposed || busy) return;
+                    if (!string.IsNullOrEmpty(foundIpsw) && string.IsNullOrEmpty(ctx.IpswPath)) ctx.IpswPath = foundIpsw;
+                    if (!string.IsNullOrEmpty(foundTwrp) && string.IsNullOrEmpty(ctx.TwrpPath)) ctx.TwrpPath = foundTwrp;
+                    Dictionary<string, bool> map = new Dictionary<string, bool>();
+                    map["backup"] = backupDone; map["dl_ipsw"] = ipswDone; map["unpack"] = unpackDone;
+                    map["dl_twrp"] = twrpDone; map["pull"] = pullDone; map["build"] = buildDone;
+                    int marked = 0;
+                    foreach (WizardStep s in steps)
+                    {
+                        bool isDone;
+                        if (map.TryGetValue(s.Id, out isDone) && isDone && s.Status == StepStatus.Pending)
+                        {
+                            s.Status = StepStatus.Done;
+                            marked++;
+                        }
+                    }
+                    if (marked > 0)
+                    {
+                        RefreshStepList();
+                        int firstPending = -1;
+                        for (int i = 0; i < steps.Count; i++)
+                        {
+                            if (steps[i].Status == StepStatus.Pending) { firstPending = i; break; }
+                        }
+                        if (firstPending >= 0) SelectStep(firstPending);
+                        AppendLog(string.Format("[自动续传] 检测到本地已有 {0} 步缓存产物，已自动标记完成并定位到下一步。", marked));
+                    }
+                }));
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        private static bool IsZipLikeIpa(string path)
+        {
+            try
+            {
+                FileInfo fi = new FileInfo(path);
+                if (!fi.Exists || fi.Length < 4) return false;
+                byte[] hdr = new byte[2];
+                using (FileStream fs = File.OpenRead(path))
+                {
+                    if (fs.Read(hdr, 0, 2) < 2) return false;
+                }
+                return (hdr[0] == 0x50 && hdr[1] == 0x4B);
+            }
+            catch { return false; }
+        }
+
+        private void RunInstallIpa()
+        {
+            if (busy) return;
+            string[] files;
+            using (OpenFileDialog ofd = new OpenFileDialog())
+            {
+                ofd.Title = "选择要安装到 iOS 26 的已砸壳安装包 (.ipa / .tipa)";
+                ofd.Filter = "iOS 已砸壳安装包 (*.ipa;*.tipa)|*.ipa;*.tipa|所有文件 (*.*)|*.*";
+                ofd.Multiselect = true;
+                ofd.CheckFileExists = true;
+                if (ofd.ShowDialog(this) != DialogResult.OK || ofd.FileNames == null || ofd.FileNames.Length == 0)
+                    return;
+                files = ofd.FileNames;
+            }
+
+            List<string> valid = new List<string>();
+            List<string> invalid = new List<string>();
+            foreach (string f in files)
+            {
+                if (IsZipLikeIpa(f)) valid.Add(f);
+                else invalid.Add(Path.GetFileName(f));
+            }
+            if (valid.Count == 0)
+            {
+                MessageBox.Show(this, "所选文件不是有效的 IPA/TIPA 安装包（缺少 ZIP/PK 文件头或文件为空）：\n• " + string.Join("\n• ", invalid.ToArray()), "安装包无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (invalid.Count > 0)
+            {
+                AppendLog("[警告] 已跳过无效文件: " + string.Join(", ", invalid.ToArray()));
+            }
+
+            SetBusy(true);
+            SetProgress(5, "准备安装已砸壳 IPA 到 iOS 26...");
+            AppendLog(string.Format("\n========== 开始: 安装已砸壳 IPA（共 {0} 个） ==========", valid.Count));
+            Thread th = new Thread(delegate() {
+                List<string> okList = new List<string>();
+                List<string> failList = new List<string>();
+                if (!StepEngine.EnsureWindowsPython(ctx, AppendLog, SetProgress))
+                {
+                    BeginInvoke(new Action(delegate() {
+                        SetBusy(false);
+                        SetProgress(0, "缺少 Windows Python 3，无法连接 iOS 26");
+                        MessageBox.Show(this, "未能准备好 Windows Python 3（用于 Dual-CDC 连接 iOS 26）。\n请先运行左侧第 1 步或检查网络后重试。", "缺少运行环境", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }));
+                    return;
+                }
+                for (int i = 0; i < valid.Count; i++)
+                {
+                    string ipa = valid[i];
+                    string name = Path.GetFileName(ipa);
+                    int p0 = (i * 100) / valid.Count;
+                    int p1 = ((i + 1) * 100) / valid.Count;
+                    AppendLog(string.Format("[{0}/{1}] 正在安装: {2}", i + 1, valid.Count, name));
+                    Action<string> onLine = delegate(string line) {
+                        if (line != null && line.StartsWith("[PROGRESS] ", StringComparison.Ordinal))
+                        {
+                            string body = line.Substring(11);
+                            int bar = body.IndexOf('|');
+                            int subPct = 0;
+                            string detail = body.Trim();
+                            if (bar > 0) { int.TryParse(body.Substring(0, bar).Trim(), out subPct); detail = body.Substring(bar + 1).Trim(); }
+                            int mapped = p0 + ((p1 - p0) * Math.Max(0, Math.Min(100, subPct))) / 100;
+                            SetProgress(mapped, string.Format("[{0}/{1}] {2}", i + 1, valid.Count, detail));
+                            AppendLog(string.Format("[进度 {0}%] {1}", mapped, detail));
+                            return;
+                        }
+                        AppendLog(line);
+                    };
+                    int rc = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\install-ipa.ps1", "-IpaPath \"" + ipa + "\"", onLine, false);
+                    if (rc == 0) { okList.Add(name); AppendLog("[完成] 安装成功: " + name); }
+                    else { failList.Add(name); AppendLog(string.Format("[失败] 安装失败: {0}（退出码 {1}）", name, rc)); }
+                }
+                IosDeviceProbeResult after = StepEngine.ProbeIosDeviceState(ctx, null);
+                UpdateDeviceBadge(after);
+                BeginInvoke(new Action(delegate() {
+                    SetBusy(false);
+                    bool allOk = (failList.Count == 0);
+                    SetProgress(allOk ? 100 : (okList.Count > 0 ? 50 : 0), allOk ? string.Format("已完成安装 {0} 个 IPA", okList.Count) : string.Format("安装结束：成功 {0}，失败 {1}", okList.Count, failList.Count));
+                    string msg = string.Format("安装结果汇总：\n\n• 成功：{0} 个", okList.Count);
+                    if (okList.Count > 0) msg += "\n  " + string.Join("\n  ", okList.ToArray());
+                    if (failList.Count > 0)
+                    {
+                        msg += string.Format("\n\n• 失败：{0} 个\n  ", failList.Count) + string.Join("\n  ", failList.ToArray());
+                        msg += "\n\n请确认手机已启动进入 iOS 26 桌面并连接 USB 数据线（hotd / Dual-CDC 在线），详见下方日志。";
+                    }
+                    else
+                    {
+                        msg += "\n\n已通过 trollstorehelper 完成永久签名安装，请直接查看 iOS 26 桌面！";
+                    }
+                    MessageBox.Show(this, msg, allOk ? "IPA 安装完成" : "IPA 安装部分/全部失败", MessageBoxButtons.OK, allOk ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                }));
+            });
+            th.IsBackground = true;
+            th.Start();
         }
 
         private void RunQuickSwitchAndroid()

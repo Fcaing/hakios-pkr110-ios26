@@ -76,10 +76,12 @@ function Invoke-Hot {
     return @{ Code = $code; Text = $text }
 }
 
+Write-Host "[PROGRESS] 10 | 正在连接 iOS 26 (hotd Dual-CDC)..."
 $ping = Invoke-Hot @("ping")
 if ($ping.Code -ne 0 -or $ping.Text -notmatch "status=0") {
     throw "无法连接 iOS 26 hotd（COM5）。请确认手机已启动进入 iOS 桌面且数据线连接正常。`n详情: $($ping.Text)"
 }
+Write-Host "[PROGRESS] 20 | 已连接 iOS 26 hotd，准备执行操作..."
 Write-Host "[连接] $($ping.Text.Trim())"
 
 if (-not [string]::IsNullOrWhiteSpace($Uninstall)) {
@@ -107,6 +109,8 @@ if ($ipaLen -le 0) {
 }
 
 $remoteIpa = "/private/var/tmp/install_app.ipa"
+$ipaName = Split-Path -Leaf $ipaFull
+Write-Host ("[PROGRESS] 30 | 正在推送 {0} ({1:N2} MiB) 到手机..." -f $ipaName, ($ipaLen / 1MB))
 Write-Host ("[上传] {0} ({1:N2} MiB) -> {2}" -f $ipaFull, ($ipaLen / 1MB), $remoteIpa)
 $pu = Invoke-Hot @("push", $ipaFull, $remoteIpa, "--mode", "0644")
 Write-Host $pu.Text
@@ -114,12 +118,14 @@ if ($pu.Code -ne 0 -or $pu.Text -notmatch "status=0") {
     throw "上传 IPA 到手机失败！"
 }
 
+Write-Host "[PROGRESS] 70 | 推送完成，正在调用 trollstorehelper 安装..."
 Write-Host "[安装] 正在调用 /annibale/bin/trollstorehelper install ..."
 $inst = Invoke-Hot @("run", "/annibale/bin/trollstorehelper", "install", $remoteIpa)
 Write-Host $inst.Text
 $instFailed = ($inst.Code -ne 0 -or $inst.Text -match "\[exit=([1-9]\d*)\]")
 
 # Clean up temporary file on device by overwriting with empty payload
+Write-Host "[PROGRESS] 92 | 安装命令已返回，正在清理手机临时文件..."
 $emptyTmp = Join-Path $env:TEMP ("pkr110_empty_{0}.bin" -f $PID)
 try {
     [System.IO.File]::WriteAllBytes($emptyTmp, (New-Object byte[] 0))
@@ -131,5 +137,6 @@ try {
 if ($instFailed) {
     throw "IPA 安装失败，请查看上方 trollstorehelper 输出。"
 }
+Write-Host ("[PROGRESS] 100 | 已安装成功: {0}" -f $ipaName)
 Write-Host "[完成] IPA 安装成功: $ipaFull"
 exit 0
