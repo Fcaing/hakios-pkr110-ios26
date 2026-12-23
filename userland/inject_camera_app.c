@@ -8,9 +8,11 @@
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <math.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -207,6 +209,96 @@ hook_layout(void)
 	}
 }
 
+static int g_nu_abort_hooked = 0;
+static int g_nu_style_hooked = 0;
+static __thread int g_in_style_thumb = 0;
+static __thread sigjmp_buf g_style_jmp;
+static signed char (*orig_style_thumb_process)(id, SEL, id, id, id, id *);
+
+static void
+hook_nu_notify_assertion(id self, SEL _cmd, id info)
+{
+	static int logged;
+	(void)self;
+	(void)_cmd;
+	if (logged < 8) {
+		const char *msg = "(null)";
+		if (info != nil) {
+			id desc = ((id (*)(id, SEL))objc_msgSend)(info, sel_registerName("description"));
+			if (desc != nil) {
+				const char *s = ((const char *(*)(id, SEL))objc_msgSend)(desc, sel_registerName("UTF8String"));
+				if (s != NULL) {
+					msg = s;
+				}
+			}
+		}
+		logged++;
+		say("hakios: Camera: suppressed NUAssertionPolicyAbort: %s\n", msg);
+	}
+	if (g_in_style_thumb > 0) {
+		siglongjmp(g_style_jmp, 1);
+	}
+}
+
+static signed char
+hook_style_thumb_process(id self, SEL _cmd, id inputs, id arguments, id output, id *error)
+{
+	if (orig_style_thumb_process == NULL) {
+		if (error != NULL) {
+			*error = nil;
+		}
+		return 0;
+	}
+	if (g_in_style_thumb > 0) {
+		return orig_style_thumb_process(self, _cmd, inputs, arguments, output, error);
+	}
+	g_in_style_thumb = 1;
+	if (sigsetjmp(g_style_jmp, 0) != 0) {
+		g_in_style_thumb = 0;
+		if (error != NULL) {
+			*error = nil;
+		}
+		return 0;
+	}
+	signed char ok = orig_style_thumb_process(self, _cmd, inputs, arguments, output, error);
+	g_in_style_thumb = 0;
+	return ok;
+}
+
+static void
+try_hook_neutrino(void)
+{
+	if (!g_nu_abort_hooked) {
+		Class c = objc_getClass("NUAssertionPolicyAbort");
+		Method m = c != Nil ? class_getInstanceMethod(c, sel_registerName("notifyAssertion:")) : NULL;
+		if (m != NULL) {
+			(void)method_setImplementation(m, (IMP)hook_nu_notify_assertion);
+			g_nu_abort_hooked = 1;
+			say("hakios: Camera: hooked -[NUAssertionPolicyAbort notifyAssertion:]\n");
+		}
+	}
+	if (!g_nu_style_hooked) {
+		Class c = objc_getClass("_NUStyleTransferThumbnailProcessor");
+		SEL sel = sel_registerName("processWithInputs:arguments:output:error:");
+		Method m = c != Nil ? class_getClassMethod(c, sel) : NULL;
+		if (m != NULL) {
+			orig_style_thumb_process = (signed char (*)(id, SEL, id, id, id, id *))method_setImplementation(m, (IMP)hook_style_thumb_process);
+			g_nu_style_hooked = 1;
+			say("hakios: Camera: hooked +[_NUStyleTransferThumbnailProcessor processWithInputs:arguments:output:error:]\n");
+		}
+	}
+}
+
+static void
+on_image_added(const struct mach_header *mh, intptr_t slide)
+{
+	(void)mh;
+	(void)slide;
+	if (!g_nu_abort_hooked || !g_nu_style_hooked) {
+		try_hook_neutrino();
+	}
+}
+
 __attribute__((constructor))
 static void
 camera_app_init(void)
@@ -217,6 +309,10 @@ camera_app_init(void)
 
 	if (name == NULL || strcmp(name, "Camera") != 0 || layer == Nil) {
 		return;
+	}
+	try_hook_neutrino();
+	if (!g_nu_abort_hooked || !g_nu_style_hooked) {
+		_dyld_register_func_for_add_image(on_image_added);
 	}
 	preview_class = objc_getClass("AVCaptureVideoPreviewLayer");
 	bounds = class_getInstanceMethod(layer, sel_registerName("setBounds:"));

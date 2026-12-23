@@ -8,14 +8,15 @@
  * BlastDoor, the service that unpacks every incoming message in a process of its own before imagent trusts it, asks that of
  * itself at its start and stops there when the answer is no ("BlastDoor cannot run unsandboxed"): imagent then drops the
  * message, and an SMS the modem received never reaches Messages. So the question is answered yes for a process whose name
- * has "BlastDoo" in it (MessagesBlastDoorService: the kernel's short name keeps its first 16 characters) and for nothing
+ * has "BlastDo" in it (matching MessagesBlastDoorService -> "MessagesBlastDoo", TelephonyBlastDoorService -> "TelephonyBlastDo",
+ * and other Apple *BlastDoor* XPC services under the kernel's 16-character p_comm limit) and for nothing
  * else; a question that names an operation is not this one and is left to the caller as before.
  * After the idea of the OnePlus Nord 2 port's piece 0277v, which found its Messages losing SMS so.
  */
 #ifndef SANDBOX_BLASTDOOR_H
 #define SANDBOX_BLASTDOOR_H
 
-#define SANDBOX_BLASTDOOR_NAME  "BlastDoo"
+#define SANDBOX_BLASTDOOR_NAME  "BlastDo"
 
 /* the first three words of request 2's arguments (the rest -- the filter's type and its value -- does not matter here) */
 struct sandbox_check_args {

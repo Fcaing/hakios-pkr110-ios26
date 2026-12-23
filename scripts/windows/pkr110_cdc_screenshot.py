@@ -7,10 +7,52 @@ from pathlib import Path
 import struct
 import sys
 import time
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import usb_cdc_terminal as u1  # noqa: E402
 import usb_cdc_terminal_v2 as u2  # noqa: E402
+
+
+def decode_screenshot_rgb(data: bytes, width: int, height: int, encoding: str) -> bytes:
+    expected = width * height * 3
+    if encoding == "rgb":
+        if len(data) != expected:
+            raise ValueError(f"RGB length mismatch: {len(data)} != {expected}")
+        return data
+    if encoding == "rle":
+        if len(data) % 4 != 0:
+            raise ValueError(f"RLE length not multiple of 4: {len(data)}")
+        out = bytearray()
+        for i in range(0, len(data), 4):
+            run = data[i]
+            if run == 0:
+                continue
+            out.extend(data[i + 1 : i + 4] * run)
+        if len(out) != expected:
+            raise ValueError(f"RLE decoded length mismatch: {len(out)} != {expected}")
+        return bytes(out)
+    raise ValueError(f"Unsupported screenshot encoding: {encoding}")
+
+
+def _png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
+    body = chunk_type + payload
+    return struct.pack(">I", len(payload)) + body + struct.pack(">I", u2.crc32_ieee(body))
+
+
+def encode_png_rgb24(rgb: bytes, width: int, height: int) -> bytes:
+    row_bytes = width * 3
+    if len(rgb) != row_bytes * height:
+        raise ValueError(f"RGB buffer size mismatch: {len(rgb)} != {row_bytes * height}")
+    raw = bytearray((row_bytes + 1) * height)
+    stride = row_bytes + 1
+    for y in range(height):
+        dst = y * stride
+        raw[dst] = 0
+        src = y * row_bytes
+        raw[dst + 1 : dst + stride] = rgb[src : src + row_bytes]
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), 6)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IDAT", idat) + _png_chunk(b"IEND", b"")
 
 
 def find_qud_port(explicit: str | None = None) -> str:
@@ -68,11 +110,11 @@ def main() -> int:
             data.extend(bytes.fromhex(part["kv"]["data"]))
         t_xfer = time.monotonic() - t0
 
-        rgb = u1.decode_screenshot_rgb(bytes(data), width, height, encoding)
-        actual_crc = u1.crc32_ieee(rgb)
+        rgb = decode_screenshot_rgb(bytes(data), width, height, encoding)
+        actual_crc = u2.crc32_ieee(rgb)
         if actual_crc != expected_crc:
             raise RuntimeError(f"CRC32 mismatch: {actual_crc:08x} != {expected_crc:08x}")
-        png_bytes = u1.encode_png_rgb24(rgb, width, height)
+        png_bytes = encode_png_rgb24(rgb, width, height)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_bytes(png_bytes)
         w, h = struct.unpack(">II", png_bytes[16:24])
