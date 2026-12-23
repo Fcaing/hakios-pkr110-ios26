@@ -187,16 +187,20 @@ $JobsVal = if ($Jobs -gt 0) { "$Jobs" } else { "" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Write-Host "=== 正在同步源码到 WSL 高速 ext4 目录（$WorkDir/repo）并规范换行符 ==="
+$IpswExclRsync = if ($Target -ne "ipsw") { " --exclude '*.ipsw'" } else { "" }
+$IpswCleanCp   = if ($Target -ne "ipsw") { "find '$WorkDir/repo' -maxdepth 3 -name '*.ipsw' -delete 2>/dev/null || true" } else { "" }
 $syncCmd = @"
 set -euo pipefail
 mkdir -p '$WorkDir/repo' '$WorkDir/out'
 if command -v rsync >/dev/null 2>&1; then
-    rsync -a --delete --exclude '.git' --exclude 'out/' '$WslRepoSrc/' '$WorkDir/repo/'
+    rsync -a --delete --exclude '.git' --exclude 'out/' --exclude 'backups/' --exclude 'tools/platform-tools/' --exclude 'tools/python/' --exclude 'tools/usb_driver/' --exclude '*.part' --exclude '*.pkrpart.meta'$IpswExclRsync '$WslRepoSrc/' '$WorkDir/repo/'
 else
     rm -rf '$WorkDir/repo'
     mkdir -p '$WorkDir/repo'
     cp -a '$WslRepoSrc/.' '$WorkDir/repo/'
-    rm -rf '$WorkDir/repo/.git' '$WorkDir/repo/out'
+    rm -rf '$WorkDir/repo/.git' '$WorkDir/repo/out' '$WorkDir/repo/backups' '$WorkDir/repo/tools/platform-tools' '$WorkDir/repo/tools/python' '$WorkDir/repo/tools/usb_driver'
+    find '$WorkDir/repo' -maxdepth 4 \( -name '*.part' -o -name '*.pkrpart.meta' \) -delete 2>/dev/null || true
+    $IpswCleanCp
 fi
 find '$WorkDir/repo' -type f \( -name '*.sh' -o -name '*.py' -o -name '*.patch' -o -name '*.conf' -o -name '*.conf.example' \) -exec sed -i 's/\x0d$//' {} +
 chmod +x '$WorkDir/repo/scripts/wsl/'*.sh '$WorkDir/repo/xnuloader/build.sh' 2>/dev/null || true

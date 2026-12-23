@@ -377,6 +377,10 @@ if ($preferred) {
         Write-Host "=== 正在使用 Canonical 官方 Ubuntu 24.04 LTS rootfs 直接导入 WSL2 ===" -ForegroundColor Cyan
         try {
             Download-UbuntuRootfs $rootfsUrl $rootfsGz
+            if (Test-Path -LiteralPath $installDir) {
+                Write-Host "  [清理] 检测到上次未完成的残留导入目录，正在清理: $installDir" -ForegroundColor Yellow
+                Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
             New-Item -ItemType Directory -Force -Path $installDir | Out-Null
             Write-Host ("  执行: wsl.exe --import {0} {1} {2} --version 2" -f $Distro, $installDir, $rootfsGz) -ForegroundColor Cyan
             $rImp = Invoke-NativeSmart "wsl.exe" @("--import", $Distro, $installDir, $rootfsGz, "--version", "2") -Stream

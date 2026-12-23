@@ -95,6 +95,7 @@ namespace Pkr110Launcher
         public bool CleanTools = true;
         public bool CleanWslWork = true;
         public bool CleanWslApt = false;
+        public bool UninstallWsl = false;
     }
 
     public class WslCheckResult
@@ -1357,17 +1358,65 @@ namespace Pkr110Launcher
         private static bool ForceDeleteDirectory(string path, Action<string> onLog)
         {
             if (!Directory.Exists(path)) return false;
+            Exception lastEx = null;
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    ClearAttributesRecursive(path);
+                    Directory.Delete(path, true);
+                    if (onLog != null) onLog("[已删除目录] " + path);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastEx = ex;
+                    if (attempt < 3) Thread.Sleep(400);
+                }
+            }
+            if (onLog != null) onLog("[删除失败] " + path + " (" + (lastEx != null ? lastEx.Message : "unknown") + ")");
+            return false;
+        }
+
+        public static int UninstallWslEnvironment(string repoRoot, Action<string> onLog)
+        {
+            string scriptPath = Path.Combine(repoRoot, @"scripts\windows\uninstall-wsl.ps1");
+            if (!File.Exists(scriptPath))
+            {
+                if (onLog != null) onLog("[错误] 找不到 WSL 卸载脚本: " + scriptPath);
+                return 2;
+            }
+            if (IsAdministrator())
+            {
+                if (onLog != null) onLog("[WSL2 卸载] 当前已具备管理员权限，正在执行 uninstall-wsl.ps1 ...");
+                return RunPowerShellScript(repoRoot, @"scripts\windows\uninstall-wsl.ps1", "", onLog, false);
+            }
+            if (onLog != null) onLog("[WSL2 卸载] 注销与卸载 WSL2 需要管理员权限，正在请求 UAC 提权弹窗...");
             try
             {
-                ClearAttributesRecursive(path);
-                Directory.Delete(path, true);
-                if (onLog != null) onLog("[已删除目录] " + path);
-                return true;
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"";
+                psi.WorkingDirectory = repoRoot;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                using (Process proc = Process.Start(psi))
+                {
+                    proc.WaitForExit();
+                    int rc = proc.ExitCode;
+                    if (onLog != null) onLog(string.Format("[WSL2 卸载] uninstall-wsl.ps1 已结束，退出码: {0}", rc));
+                    return rc;
+                }
             }
-            catch (Exception ex)
+            catch (System.ComponentModel.Win32Exception ex)
             {
-                if (onLog != null) onLog("[删除失败] " + path + " (" + ex.Message + ")");
-                return false;
+                if (ex.NativeErrorCode == 1223)
+                {
+                    if (onLog != null) onLog("[已取消] 用户拒绝了 WSL2 卸载 UAC 管理员提权请求。");
+                    return -1;
+                }
+                if (onLog != null) onLog("[错误] 无法启动提权卸载进程: " + ex.Message);
+                return -2;
             }
         }
 
@@ -1393,6 +1442,7 @@ namespace Pkr110Launcher
                     {
                         if (onLog != null) onLog("[清理] 正在停止 adb server 以释放文件锁...");
                         RunProcess(localAdb, "kill-server", repoRoot, null, false);
+                        Thread.Sleep(500);
                     }
                     catch { }
                 }
@@ -1479,14 +1529,26 @@ namespace Pkr110Launcher
                     if (ForceDeleteDirectory(drvDir, onLog)) cleaned++;
                     else allOk = false;
                 }
+                string pyZip = Path.Combine(repoRoot, @"tools\python-embed.zip");
+                if (File.Exists(pyZip))
+                {
+                    if (ForceDeleteFile(pyZip, onLog)) cleaned++;
+                    else allOk = false;
+                }
+                string drvZip = Path.Combine(repoRoot, @"tools\usb_driver\usb_driver_r13-windows.zip");
+                if (File.Exists(drvZip))
+                {
+                    if (ForceDeleteFile(drvZip, onLog)) cleaned++;
+                    else allOk = false;
+                }
             }
 
-            if (opts.CleanWslWork)
+            if (opts.CleanWslWork && !opts.UninstallWsl)
             {
-                if (onProgress != null) onProgress(88, "正在清理 WSL2 构建与解包缓存（$HOME/pkr110-oneclick）...");
+                if (onProgress != null) onProgress(82, "正在清理 WSL2 构建与解包缓存（/root/pkr110-oneclick）...");
                 try
                 {
-                    int rc = RunProcess("wsl.exe", "-u root -- bash -lc \"rm -rf \\\"\\$HOME/pkr110-oneclick\\\" && echo WSL_WORK_CLEANED\"", repoRoot, onLog, false);
+                    int rc = RunProcess("wsl.exe", "-u root -- bash -lc \"rm -rf /root/pkr110-oneclick && (fstrim / 2>/dev/null || true) && echo WSL_WORK_CLEANED\"", repoRoot, onLog, false);
                     if (rc == 0) cleaned++;
                     else { allOk = false; if (onLog != null) onLog("[警告] WSL 缓存清理返回退出码 " + rc); }
                 }
@@ -1496,9 +1558,9 @@ namespace Pkr110Launcher
                 }
             }
 
-            if (opts.CleanWslApt)
+            if (opts.CleanWslApt && !opts.UninstallWsl)
             {
-                if (onProgress != null) onProgress(95, "正在卸载 WSL2 中由本工具安装的 apt 编译依赖...");
+                if (onProgress != null) onProgress(90, "正在卸载 WSL2 中由本工具安装的 apt 编译依赖...");
                 try
                 {
                     string cmd = "-u root -- bash -lc \"apt-get remove --purge -y liblzfse1 7zip unzip gcc-aarch64-linux-gnu clang-19 lld-19 llvm-19 2>&1; apt-get autoremove -y 2>&1 || true\"";
@@ -1509,6 +1571,23 @@ namespace Pkr110Launcher
                 catch (Exception ex)
                 {
                     if (onLog != null) onLog("[跳过] 未能卸载 WSL apt 依赖: " + ex.Message);
+                }
+            }
+
+            if (opts.UninstallWsl)
+            {
+                if (onProgress != null) onProgress(92, "正在彻底删除并卸载 WSL2（注销 Ubuntu-24.04、删除 pkr110-wsl、卸载组件）...");
+                int uRc = UninstallWslEnvironment(repoRoot, onLog);
+                if (uRc == 0 || uRc == 3010)
+                {
+                    cleaned++;
+                    if (uRc == 3010 && onLog != null)
+                        onLog("[提示] WSL2 已卸载，禁用 Windows 可选功能需重启电脑一次后彻底生效。");
+                }
+                else
+                {
+                    allOk = false;
+                    if (onLog != null) onLog(string.Format("[警告] WSL2 卸载未完成（退出码 {0}）。", uRc));
                 }
             }
 
@@ -1526,6 +1605,8 @@ namespace Pkr110Launcher
                 Directory.CreateDirectory(Path.Combine(sandbox, @"inputs\phone-pull"));
                 Directory.CreateDirectory(Path.Combine(sandbox, @"backups\gpt-1"));
                 Directory.CreateDirectory(Path.Combine(sandbox, @"tools\platform-tools"));
+                Directory.CreateDirectory(Path.Combine(sandbox, @"tools\python"));
+                Directory.CreateDirectory(Path.Combine(sandbox, @"tools\usb_driver"));
                 Directory.CreateDirectory(Path.Combine(sandbox, @"tools\launcher"));
 
                 File.WriteAllText(Path.Combine(sandbox, @"out\boot.img"), "x");
@@ -1537,6 +1618,9 @@ namespace Pkr110Launcher
                 File.WriteAllText(Path.Combine(sandbox, @"inputs\phone-pull\p.bin"), "fw");
                 File.WriteAllText(Path.Combine(sandbox, @"backups\gpt-1\gpt-primary.live"), "gpt");
                 File.WriteAllText(Path.Combine(sandbox, @"tools\platform-tools\adb.exe"), "adb");
+                File.WriteAllText(Path.Combine(sandbox, @"tools\python\python.exe"), "py");
+                File.WriteAllText(Path.Combine(sandbox, @"tools\python-embed.zip"), "zip");
+                File.WriteAllText(Path.Combine(sandbox, @"tools\usb_driver\android_winusb.inf"), "inf");
                 File.WriteAllText(Path.Combine(sandbox, @"tools\launcher\keep.txt"), "keep");
                 File.WriteAllText(Path.Combine(sandbox, "pkr110-build.conf"), "cfg");
 
@@ -1547,6 +1631,7 @@ namespace Pkr110Launcher
                 opts.CleanTools = true;
                 opts.CleanWslWork = false;
                 opts.CleanWslApt = false;
+                opts.UninstallWsl = false;
 
                 bool ok = CleanAllArtifacts(sandbox, opts, null, null);
                 if (!ok) { Console.WriteLine("CLEAN SELF-TEST FAIL: CleanAllArtifacts returned false"); return 3; }
@@ -1555,6 +1640,9 @@ namespace Pkr110Launcher
                     Path.Combine(sandbox, "out"),
                     Path.Combine(sandbox, "backups"),
                     Path.Combine(sandbox, @"tools\platform-tools"),
+                    Path.Combine(sandbox, @"tools\python"),
+                    Path.Combine(sandbox, @"tools\python-embed.zip"),
+                    Path.Combine(sandbox, @"tools\usb_driver"),
                     Path.Combine(sandbox, @"inputs\test.ipsw"),
                     Path.Combine(sandbox, @"inputs\twrp.img"),
                     Path.Combine(sandbox, @"inputs\phone-pull"),

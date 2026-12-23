@@ -1131,24 +1131,25 @@ namespace Pkr110Launcher
             using (Form dlg = new Form())
             {
                 dlg.Text = "一键清除所有已产生的文件与环境";
-                dlg.Size = new Size(560, 380);
+                dlg.Size = new Size(580, 425);
                 dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
                 dlg.MaximizeBox = false; dlg.MinimizeBox = false;
                 dlg.StartPosition = FormStartPosition.CenterParent;
                 dlg.Font = new Font("Microsoft YaHei UI", 9f); dlg.BackColor = Color.White;
-                Label warn = new Label { Text = "警告：本操作仅清理电脑上由本工具产生的文件，绝不触碰手机。\n若手机仍处于双系统状态，请先将 backups\\ 原厂 GPT 备份拷贝到 U 盘！\n不会删除仓库源码、README.md、restore-stock.cmd 与本程序。", Location = new Point(16, 14), Size = new Size(512, 58), BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(153, 27, 27), BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(8, 6, 8, 6) };
-                CheckBox cbOut = new CheckBox { Text = "产物目录 out\\（解包产物、APFS、内核、启动镜像等）", Checked = true, Location = new Point(20, 86), Size = new Size(500, 26) };
-                CheckBox cbInputs = new CheckBox { Text = "输入与下载目录 inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）", Checked = true, Location = new Point(20, 118), Size = new Size(500, 26) };
-                CheckBox cbBackups = new CheckBox { Text = "GPT 与校准备份 backups\\（高危：删除后本地将无原厂 GPT 备份）", Checked = true, Location = new Point(20, 150), Size = new Size(500, 26), ForeColor = Color.FromArgb(185, 28, 28), Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
-                CheckBox cbTools = new CheckBox { Text = "Windows 工具环境 tools\\platform-tools\\（adb / fastboot）与本地配置", Checked = true, Location = new Point(20, 182), Size = new Size(500, 26) };
-                CheckBox cbWsl = new CheckBox { Text = "WSL2 构建环境与高速解包缓存（$HOME/pkr110-oneclick）", Checked = true, Location = new Point(20, 214), Size = new Size(500, 26) };
-                CheckBox cbApt = new CheckBox { Text = "同时卸载 WSL2 中由本工具安装的 apt 编译依赖（可选，耗时较长）", Checked = false, Location = new Point(20, 246), Size = new Size(500, 26) };
-                ModernButton btnOk = new ModernButton { Text = "确认清除", Location = new Point(320, 290), Size = new Size(100, 34), FillColor = UiTheme.DangerRed, DialogResult = DialogResult.OK };
-                ModernButton btnCancel = new ModernButton { Text = "取消", Location = new Point(428, 290), Size = new Size(100, 34), FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder, DialogResult = DialogResult.Cancel };
-                dlg.Controls.AddRange(new Control[] { warn, cbOut, cbInputs, cbBackups, cbTools, cbWsl, cbApt, btnOk, btnCancel });
+                Label warn = new Label { Text = "警告：本操作仅清理电脑上由本工具产生的文件与环境，绝不触碰手机。\n若手机仍处于双系统状态，请先将 backups\\ 原厂 GPT 备份拷贝到 U 盘！\n不会删除仓库源码、README.md、restore-stock.cmd 与本程序。", Location = new Point(16, 14), Size = new Size(532, 58), BackColor = Color.FromArgb(254, 242, 242), ForeColor = Color.FromArgb(153, 27, 27), BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(8, 6, 8, 6) };
+                CheckBox cbOut = new CheckBox { Text = "产物目录 out\\（解包产物、APFS、内核、启动镜像等）", Checked = true, Location = new Point(20, 86), Size = new Size(520, 26) };
+                CheckBox cbInputs = new CheckBox { Text = "输入与下载目录 inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）", Checked = true, Location = new Point(20, 118), Size = new Size(520, 26) };
+                CheckBox cbBackups = new CheckBox { Text = "GPT 与校准备份 backups\\（高危：删除后本地将无原厂 GPT 备份）", Checked = true, Location = new Point(20, 150), Size = new Size(520, 26), ForeColor = Color.FromArgb(185, 28, 28), Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
+                CheckBox cbTools = new CheckBox { Text = "Windows 工具目录 tools\\（platform-tools / python / usb_driver）与本地配置", Checked = true, Location = new Point(20, 182), Size = new Size(520, 26) };
+                CheckBox cbWsl = new CheckBox { Text = "WSL2 构建环境与高速解包缓存（/root/pkr110-oneclick）", Checked = true, Location = new Point(20, 214), Size = new Size(520, 26) };
+                CheckBox cbApt = new CheckBox { Text = "同时卸载 WSL2 中由本工具安装的 apt 编译依赖（可选，耗时较长）", Checked = false, Location = new Point(20, 246), Size = new Size(520, 26) };
+                CheckBox cbUninstallWsl = new CheckBox { Text = "彻底删除并卸载 WSL2（注销 Ubuntu-24.04、删除 pkr110-wsl、卸载 WSL 组件）", Checked = true, Location = new Point(20, 278), Size = new Size(530, 28), ForeColor = Color.FromArgb(185, 28, 28), Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold) };
+                ModernButton btnOk = new ModernButton { Text = "确认清除", Location = new Point(340, 330), Size = new Size(100, 34), FillColor = UiTheme.DangerRed, DialogResult = DialogResult.OK };
+                ModernButton btnCancel = new ModernButton { Text = "取消", Location = new Point(448, 330), Size = new Size(100, 34), FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder, DialogResult = DialogResult.Cancel };
+                dlg.Controls.AddRange(new Control[] { warn, cbOut, cbInputs, cbBackups, cbTools, cbWsl, cbApt, cbUninstallWsl, btnOk, btnCancel });
                 dlg.AcceptButton = btnOk; dlg.CancelButton = btnCancel;
                 if (dlg.ShowDialog(this) != DialogResult.OK) return null;
-                return new CleanOptions { CleanOut = cbOut.Checked, CleanInputs = cbInputs.Checked, CleanBackups = cbBackups.Checked, CleanTools = cbTools.Checked, CleanWslWork = cbWsl.Checked, CleanWslApt = cbApt.Checked };
+                return new CleanOptions { CleanOut = cbOut.Checked, CleanInputs = cbInputs.Checked, CleanBackups = cbBackups.Checked, CleanTools = cbTools.Checked, CleanWslWork = cbWsl.Checked, CleanWslApt = cbApt.Checked, UninstallWsl = cbUninstallWsl.Checked };
             }
         }
 
@@ -1157,7 +1158,7 @@ namespace Pkr110Launcher
             if (busy) return;
             CleanOptions opts = ShowCleanAllDialog();
             if (opts == null) return;
-            if (!opts.CleanOut && !opts.CleanInputs && !opts.CleanBackups && !opts.CleanTools && !opts.CleanWslWork && !opts.CleanWslApt)
+            if (!opts.CleanOut && !opts.CleanInputs && !opts.CleanBackups && !opts.CleanTools && !opts.CleanWslWork && !opts.CleanWslApt && !opts.UninstallWsl)
             {
                 AppendLog("[提示] 未勾选任何清理项，已取消。");
                 return;
@@ -1166,9 +1167,10 @@ namespace Pkr110Launcher
             if (opts.CleanOut) summary.Add("• out\\ 产物目录");
             if (opts.CleanInputs) summary.Add("• inputs\\*（IPSW、TWRP、FDT、phone-pull，保留 README.md）");
             if (opts.CleanBackups) summary.Add("• backups\\（【高危】原厂 GPT 与校准分区备份）");
-            if (opts.CleanTools) summary.Add("• tools\\platform-tools\\ 与 pkr110-build.conf");
-            if (opts.CleanWslWork) summary.Add("• WSL2 $HOME/pkr110-oneclick（构建与高速解包缓存）");
-            if (opts.CleanWslApt) summary.Add("• WSL2 apt 编译依赖包");
+            if (opts.CleanTools) summary.Add("• tools\\（platform-tools / python / usb_driver）与 pkr110-build.conf");
+            if (opts.CleanWslWork && !opts.UninstallWsl) summary.Add("• WSL2 /root/pkr110-oneclick（构建与高速解包缓存）");
+            if (opts.CleanWslApt && !opts.UninstallWsl) summary.Add("• WSL2 apt 编译依赖包");
+            if (opts.UninstallWsl) summary.Add("• 【高危】彻底删除并卸载 WSL2（注销 Ubuntu-24.04、删除 pkr110-wsl、卸载 WSL 组件并禁用虚拟化，将弹出 UAC 提权）");
             string confirmMsg = "即将永久删除以下内容（无法从回收站恢复）：\n\n" + string.Join("\n", summary.ToArray()) + "\n\n确定立即执行清除吗？";
             if (MessageBox.Show(this, confirmMsg, "最终确认 — 一键清除所有", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
@@ -1187,6 +1189,7 @@ namespace Pkr110Launcher
                     foreach (WizardStep s in steps) s.Status = StepStatus.Pending;
                     SetBusy(false); RefreshStepList(); SelectStep(0);
                     SetProgress(ok ? 100 : 0, ok ? "一键清除完成（所有步骤状态已重置）" : "部分项目清理失败，请查看日志");
+                    RefreshDeviceStatusAsync(false);
                 }));
             });
             th.IsBackground = true;
