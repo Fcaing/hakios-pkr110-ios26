@@ -177,14 +177,129 @@ python3 "$REPO/scripts/wsl/patch_mu_silicium.py" --mu-dir "$MU_DIR" --overlay "$
 echo "  正在应用 8 个 pkr110 高通 DXE 驱动二进制补丁..."
 python3 "$REPO/scripts/wsl/patch_pkr110_dxe.py" --binaries "$MU_DIR/Binaries/pkr110"
 
-if [ ! -d "$MU_DIR/.venv" ]; then
-    echo "  正在创建 Mu-Silicium Python 虚拟环境并安装依赖..."
+run_live_logged() {
+    local log_file="$1" label="$2" p_start="$3" p_end="$4"
+    shift 4
+    [ "${1:-}" = "--" ] && shift
+    mkdir -p "$(dirname "$log_file")"
+    python3 -u - "$log_file" "$label" "$p_start" "$p_end" "$@" <<'PY'
+import codecs, os, select, subprocess, sys, time
+
+log_path, label = sys.argv[1], sys.argv[2]
+p0, p1 = float(sys.argv[3]), float(sys.argv[4])
+cmd = sys.argv[5:]
+
+env = os.environ.copy()
+env["PYTHONUNBUFFERED"] = "1"
+t0 = time.monotonic()
+last_emit = t0
+lines_seen = 0
+last_key = ""
+
+INTEREST = (
+    "Collecting", "Downloading", "Installing", "Successfully", "Requirement already",
+    "PROGRESS", "SECTION", "ERROR", "WARNING", "Building", "Compiling", "Generating",
+    "Linking", "Updating", "CRITICAL", "[", "===",
+)
+
+def emit_prog(pct, msg):
+    print(f"[PROGRESS] {int(round(max(0, min(100, pct))))} | {msg}", flush=True)
+
+emit_prog(p0, f"{label}: 正在启动...")
+with open(log_path, "wb") as logf:
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0, env=env)
+    fd = proc.stdout.fileno()
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    buf = ""
+    while True:
+        ready, _, _ = select.select([fd], [], [], 2.0)
+        now = time.monotonic()
+        elapsed = now - t0
+        if ready:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            buf += dec.decode(chunk)
+            while "\n" in buf or "\r" in buf:
+                i_n = buf.find("\n")
+                i_r = buf.find("\r")
+                if i_r >= 0 and (i_n < 0 or i_r < i_n):
+                    line, buf = buf[:i_r], buf[i_r + (2 if buf[i_r:i_r+2] == "\r\n" else 1):]
+                else:
+                    line, buf = buf[:i_n], buf[i_n + 1:]
+                logf.write((line + "\n").encode("utf-8"))
+                logf.flush()
+                s = line.strip()
+                if not s:
+                    continue
+                lines_seen += 1
+                if any(tok in s for tok in INTEREST):
+                    short = s if len(s) <= 140 else (s[:137] + "...")
+                    print(f"  {short}", flush=True)
+                    last_key = s if len(s) <= 48 else (s[:45] + "...")
+                    frac = min(0.95, lines_seen / max(lines_seen + 25.0, 40.0))
+                    emit_prog(p0 + (p1 - p0) * frac, f"{label}（已耗时 {elapsed:.0f}s）: {last_key}")
+                    last_emit = now
+        if now - last_emit >= 3.0:
+            tail = f" [{last_key}]" if last_key else ""
+            emit_prog(p0 + (p1 - p0) * min(0.95, lines_seen / max(lines_seen + 25.0, 40.0)), f"{label}: 执行中（已耗时 {elapsed:.0f}s）{tail}")
+            last_emit = now
+    rest = buf + dec.decode(b"", final=True)
+    if rest.strip():
+        logf.write((rest + "\n").encode("utf-8"))
+        logf.flush()
+        s = rest.strip()
+        if any(tok in s for tok in INTEREST):
+            print(f"  {s[:140]}", flush=True)
+    rc = proc.wait()
+
+elapsed = time.monotonic() - t0
+emit_prog(p1 if rc == 0 else p0, f"{label}: 结束（用时 {elapsed:.1f}s，退出码 {rc}）")
+sys.exit(rc)
+PY
+}
+
+VENV_SENTINEL="$MU_DIR/.venv/.pkr110-pip-ok"
+VENV_OK=0
+if [ -f "$VENV_SENTINEL" ] && [ -x "$MU_DIR/.venv/bin/python3" ]; then
+    if "$MU_DIR/.venv/bin/python3" -c 'import edk2toolext, edk2toollib, pefile, regex, antlr4, coloredlogs' >/dev/null 2>&1; then
+        VENV_OK=1
+    fi
+fi
+
+if [ "$VENV_OK" != "1" ]; then
+    echo "  正在创建 Mu-Silicium Python 虚拟环境并安装依赖（支持国内镜像自动回退 + 实时进度）..."
+    rm -rf "$MU_DIR/.venv"
     python3 -m venv "$MU_DIR/.venv"
-    "$MU_DIR/.venv/bin/pip" install --upgrade pip -r "$MU_DIR/pip-requirements.txt" > "$MU_DIR/pip-pkr110.log" 2>&1 || {
-        echo "ERROR: Mu-Silicium pip 依赖安装失败（日志末尾）：" >&2
+    PIP_OK=0
+    for mirror in \
+        "清华镜像源|https://pypi.tuna.tsinghua.edu.cn/simple" \
+        "阿里云镜像源|https://mirrors.aliyun.com/pypi/simple" \
+        "PyPI 官方源|https://pypi.org/simple"
+    do
+        m_name="${mirror%%|*}"
+        m_url="${mirror#*|}"
+        echo "  [pip] 尝试使用 ${m_name}: ${m_url}"
+        if run_live_logged "$MU_DIR/pip-pkr110.log" "UEFI: 安装 Python 依赖 ($m_name)" 8 14 -- \
+            "$MU_DIR/.venv/bin/pip" install --disable-pip-version-check --progress-bar off \
+            --timeout 30 --retries 2 -i "$m_url" -r "$MU_DIR/pip-requirements.txt"; then
+            if "$MU_DIR/.venv/bin/python3" -c 'import edk2toolext, edk2toollib, pefile, regex, antlr4, coloredlogs' >/dev/null 2>&1; then
+                touch "$VENV_SENTINEL"
+                PIP_OK=1
+                echo "  [pip] Mu-Silicium Python 依赖安装并校验成功（来源: ${m_name}）！"
+                break
+            fi
+        fi
+        echo "  [pip] ${m_name} 安装失败，尝试下一个镜像源..." >&2
+    done
+    if [ "$PIP_OK" != "1" ]; then
+        rm -rf "$MU_DIR/.venv"
+        echo "ERROR: Mu-Silicium pip 依赖安装失败（所有镜像源均不可用，日志末尾）：" >&2
         tail -n 30 "$MU_DIR/pip-pkr110.log" >&2 || true
         exit 1
-    }
+    fi
+else
+    echo "  [复用缓存] Mu-Silicium Python 虚拟环境及依赖已就绪。"
 fi
 
 (
@@ -193,21 +308,22 @@ fi
     export CLANGPDB_AARCH64_PREFIX=aarch64-linux-gnu-
     export CLANG_BIN="$LLVM_DIR/"
     export PATH="$LLVM_DIR:$PATH"
-    echo "  正在执行 DeviceBuild.py --update ..."
-    "$MU_DIR/.venv/bin/python3" Platforms/OnePlus/pkr110Pkg/DeviceBuild.py --update -t DEBUG > "$MU_DIR/update-pkr110.log" 2>&1 || {
+    echo "  正在执行 DeviceBuild.py --update（实时输出 + 心跳保活）..."
+    if ! run_live_logged "$MU_DIR/update-pkr110.log" "UEFI: DeviceBuild --update" 14 18 -- \
+        "$MU_DIR/.venv/bin/python3" Platforms/OnePlus/pkr110Pkg/DeviceBuild.py --update -t DEBUG; then
         echo "ERROR: Mu-Silicium --update 失败（日志末尾）：" >&2
         tail -n 40 "$MU_DIR/update-pkr110.log" >&2 || true
         exit 1
-    }
-    echo "  正在直接执行 DeviceBuild.py TARGET=DEBUG ..."
-    "$MU_DIR/.venv/bin/python3" Platforms/OnePlus/pkr110Pkg/DeviceBuild.py \
+    fi
+    echo "  正在直接执行 DeviceBuild.py TARGET=DEBUG（实时输出 + 心跳保活）..."
+    if ! run_live_logged "$MU_DIR/build-pkr110.log" "UEFI: DeviceBuild DEBUG" 18 29 -- \
+        "$MU_DIR/.venv/bin/python3" Platforms/OnePlus/pkr110Pkg/DeviceBuild.py \
         TARGET=DEBUG ENABLE_SECUREBOOT=0 \
-        FD_BASE="$FD_BASE" FD_SIZE="$FD_SIZE" FD_BLOCKS=0x300 DEVICE_MODEL=0 \
-        > "$MU_DIR/build-pkr110.log" 2>&1 || {
+        FD_BASE="$FD_BASE" FD_SIZE="$FD_SIZE" FD_BLOCKS=0x300 DEVICE_MODEL=0; then
         echo "ERROR: Mu-Silicium DeviceBuild.py 编译失败（日志末尾）：" >&2
         tail -n 40 "$MU_DIR/build-pkr110.log" >&2 || true
         exit 1
-    }
+    fi
 )
 
 FD_OUT="$MU_DIR/Build/pkr110Pkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
