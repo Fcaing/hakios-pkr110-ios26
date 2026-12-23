@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     One-click boot script for OnePlus Ace 5 Pro (PKR110 / SM8750) running iOS 26 via xnuloader.
 

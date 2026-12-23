@@ -21,7 +21,15 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+try {
+    if (-not [Console]::IsOutputRedirected) { & "$env:SystemRoot\System32\chcp.com" 65001 > $null }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding  = $utf8NoBom
+    [Console]::OutputEncoding = $utf8NoBom
+    $OutputEncoding           = $utf8NoBom
+} catch {}
+$env:PYTHONUTF8       = "1"
+$env:PYTHONIOENCODING = "utf-8"
 
 $HotPy = Join-Path $PSScriptRoot "hot.py"
 if (-not (Test-Path -LiteralPath $HotPy)) {

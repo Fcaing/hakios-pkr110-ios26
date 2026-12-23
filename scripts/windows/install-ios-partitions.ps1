@@ -8,10 +8,78 @@
     [switch]$Help
 )
 
-[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding           = [System.Text.Encoding]::UTF8
+try {
+    if (-not [Console]::IsOutputRedirected) { & "$env:SystemRoot\System32\chcp.com" 65001 > $null }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding  = $utf8NoBom
+    [Console]::OutputEncoding = $utf8NoBom
+    $OutputEncoding           = $utf8NoBom
+} catch {}
+$env:WSL_UTF8             = "1"
+$env:PYTHONUTF8           = "1"
+$env:PYTHONIOENCODING     = "utf-8"
 $ErrorActionPreference    = "Stop"
+
+if (-not ("Pkr110SmartIo" -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Threading;
+public static class Pkr110SmartIo {
+    public static string Decode(byte[] raw, int count) {
+        if (raw == null || count <= 0) return "";
+        int off = 0;
+        if (count >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) return Encoding.Unicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
+        if (count >= 2 && raw[0] == 0xFE && raw[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
+        if (count >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) off = 3;
+        int len = count - off; if (len <= 0) return "";
+        int z = 0, oz = 0, ez = 0;
+        for (int i = 0; i < len; i++) { if (raw[off + i] == 0) { z++; if ((i & 1) == 1) oz++; else ez++; } }
+        if (z > 0 && (oz * 5 >= len || ez * 5 >= len)) {
+            int uo = off, ul = len;
+            if (ez > oz && raw[uo] == 0) { uo++; ul--; }
+            if (ul > 0 && (ul & 1) == 1) { byte[] pad = new byte[ul + 1]; Buffer.BlockCopy(raw, uo, pad, 0, ul); return Encoding.Unicode.GetString(pad).Replace("\0", "").TrimEnd('\r'); }
+            return Encoding.Unicode.GetString(raw, uo, ul).Replace("\0", "").TrimEnd('\r');
+        }
+        try { return new UTF8Encoding(false, true).GetString(raw, off, len).TrimEnd('\r'); }
+        catch { return Encoding.Default.GetString(raw, off, len).TrimEnd('\r'); }
+    }
+    private static void Pump(Stream s, Action<string> emit) {
+        byte[] buf = new byte[4096]; MemoryStream ms = new MemoryStream(256); bool skip0 = false; int n;
+        while ((n = s.Read(buf, 0, buf.Length)) > 0) {
+            for (int i = 0; i < n; i++) {
+                byte b = buf[i];
+                if (skip0) { skip0 = false; if (b == 0) continue; }
+                if (b == 0x0A) { emit(Decode(ms.ToArray(), (int)ms.Length)); ms.SetLength(0); skip0 = true; }
+                else ms.WriteByte(b);
+            }
+        }
+        if (ms.Length > 0) emit(Decode(ms.ToArray(), (int)ms.Length));
+    }
+    public static int RunWithInput(string exe, string args, string stdinText, bool stream) {
+        var psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; psi.EnvironmentVariables["PYTHONUTF8"] = "1"; psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; } catch {}
+        Action<string> emit = ln => { if (stream) { Console.Out.WriteLine(ln); Console.Out.Flush(); } };
+        using (var p = Process.Start(psi)) {
+            var t1 = new Thread(() => Pump(p.StandardOutput.BaseStream, emit)) { IsBackground = true };
+            var t2 = new Thread(() => Pump(p.StandardError.BaseStream, emit)) { IsBackground = true };
+            t1.Start(); t2.Start();
+            if (!string.IsNullOrEmpty(stdinText)) { byte[] b = new UTF8Encoding(false).GetBytes(stdinText); p.StandardInput.BaseStream.Write(b, 0, b.Length); }
+            p.StandardInput.Close(); p.WaitForExit(); t1.Join(3000); t2.Join(3000); return p.ExitCode;
+        }
+    }
+}
+'@
+}
+
+function Quote-Arg([string]$a) {
+    if ($null -eq $a -or $a.Length -eq 0) { return '""' }
+    if ($a -notmatch '[\s"]') { return $a }
+    return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
 
 if ($Help) {
     Write-Host "一加 Ace 5 Pro (pkr110) iOS 26 系统盘 / 数据卷 / NVRAM 自动写入工具"
@@ -68,19 +136,9 @@ function Invoke-WslStream([string]$BashScript) {
     $wslArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($Distro)) { $wslArgs += @("-d", $Distro) }
     $wslArgs += @("-u", "root", "--", "bash", "-c", "tr -d '\r' | bash -s")
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $clean = ($BashScript -replace "`r`n", "`n").TrimStart([char]0xFEFF)
-        $clean | & wsl.exe @wslArgs 2>&1 | ForEach-Object {
-            $s = "$_"
-            [Console]::Out.WriteLine($s)
-            [Console]::Out.Flush()
-        }
-        return [int]$LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prev
-    }
+    $argStr = (@($wslArgs) | ForEach-Object { Quote-Arg "$_" }) -join ' '
+    $clean = ($BashScript -replace "`r`n", "`n").TrimStart([char]0xFEFF) + "`n"
+    return [int][Pkr110SmartIo]::RunWithInput("wsl.exe", $argStr, $clean, $true)
 }
 
 $Adb = Find-Tool "adb"

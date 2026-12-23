@@ -15,9 +15,16 @@
     [switch]$Help
 )
 
-[Console]::InputEncoding  = [System.Text.Encoding]::UTF8
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding           = [System.Text.Encoding]::UTF8
+try {
+    if (-not [Console]::IsOutputRedirected) { & "$env:SystemRoot\System32\chcp.com" 65001 > $null }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding  = $utf8NoBom
+    [Console]::OutputEncoding = $utf8NoBom
+    $OutputEncoding           = $utf8NoBom
+} catch {}
+$env:WSL_UTF8             = "1"
+$env:PYTHONUTF8           = "1"
+$env:PYTHONIOENCODING     = "utf-8"
 $ErrorActionPreference    = "Stop"
 
 if ($Help) {

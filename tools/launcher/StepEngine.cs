@@ -431,6 +431,114 @@ namespace Pkr110Launcher
             return null;
         }
 
+        public static string DecodeSmartBytes(byte[] raw, int count)
+        {
+            if (raw == null || count <= 0) return "";
+            int offset = 0;
+            if (count >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+            {
+                return Encoding.Unicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
+            }
+            if (count >= 2 && raw[0] == 0xFE && raw[1] == 0xFF)
+            {
+                return Encoding.BigEndianUnicode.GetString(raw, 2, count - 2).Replace("\0", "").TrimEnd('\r');
+            }
+            if (count >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF)
+            {
+                offset = 3;
+            }
+            int len = count - offset;
+            if (len <= 0) return "";
+
+            int zeroCount = 0;
+            int oddZero = 0;
+            int evenZero = 0;
+            for (int i = 0; i < len; i++)
+            {
+                if (raw[offset + i] == 0)
+                {
+                    zeroCount++;
+                    if ((i % 2) == 1) oddZero++;
+                    else evenZero++;
+                }
+            }
+            if (zeroCount > 0 && (oddZero * 5 >= len || evenZero * 5 >= len))
+            {
+                int uOff = offset;
+                int uLen = len;
+                if (evenZero > oddZero && raw[uOff] == 0)
+                {
+                    uOff++;
+                    uLen--;
+                }
+                if (uLen > 0 && (uLen % 2) == 1)
+                {
+                    uLen++;
+                    byte[] padded = new byte[uLen];
+                    Buffer.BlockCopy(raw, uOff, padded, 0, uLen - 1);
+                    return Encoding.Unicode.GetString(padded).Replace("\0", "").TrimEnd('\r');
+                }
+                return Encoding.Unicode.GetString(raw, uOff, uLen).Replace("\0", "").TrimEnd('\r');
+            }
+
+            try
+            {
+                return new UTF8Encoding(false, true).GetString(raw, offset, len).TrimEnd('\r');
+            }
+            catch
+            {
+                return Encoding.Default.GetString(raw, offset, len).TrimEnd('\r');
+            }
+        }
+
+        private static void PumpStreamSmart(Stream stream, Action<string> onLine)
+        {
+            if (stream == null) return;
+            byte[] buf = new byte[4096];
+            MemoryStream line = new MemoryStream(256);
+            bool skipLeadingZeroAfterLf = false;
+            try
+            {
+                int n;
+                while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        byte b = buf[i];
+                        if (skipLeadingZeroAfterLf)
+                        {
+                            skipLeadingZeroAfterLf = false;
+                            if (b == 0x00) continue;
+                        }
+                        if (b == 0x0A)
+                        {
+                            if (onLine != null)
+                            {
+                                byte[] arr = line.ToArray();
+                                onLine(DecodeSmartBytes(arr, arr.Length));
+                            }
+                            line.SetLength(0);
+                            skipLeadingZeroAfterLf = true;
+                        }
+                        else
+                        {
+                            line.WriteByte(b);
+                        }
+                    }
+                }
+                if (line.Length > 0 && onLine != null)
+                {
+                    byte[] arr = line.ToArray();
+                    onLine(DecodeSmartBytes(arr, arr.Length));
+                }
+            }
+            catch { }
+            finally
+            {
+                line.Dispose();
+            }
+        }
+
         public static int RunProcess(string fileName, string arguments, string workDir, Action<string> onLog, bool showWindow)
         {
             ProcessStartInfo psi = new ProcessStartInfo();
@@ -443,30 +551,29 @@ namespace Pkr110Launcher
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
                 try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; } catch { }
                 try { psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONUTF8"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; } catch { }
             }
             using (Process proc = new Process())
             {
                 proc.StartInfo = psi;
-                if (!showWindow)
-                {
-                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                        if (e.Data != null && onLog != null) onLog(e.Data);
-                    };
-                    proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                        if (e.Data != null && onLog != null) onLog(e.Data);
-                    };
-                }
                 proc.Start();
+                Thread tOut = null;
+                Thread tErr = null;
                 if (!showWindow)
                 {
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
+                    tOut = new Thread(delegate() { PumpStreamSmart(proc.StandardOutput.BaseStream, onLog); });
+                    tErr = new Thread(delegate() { PumpStreamSmart(proc.StandardError.BaseStream, onLog); });
+                    tOut.IsBackground = true;
+                    tErr.IsBackground = true;
+                    tOut.Start();
+                    tErr.Start();
                 }
                 proc.WaitForExit();
+                if (tOut != null) tOut.Join(3000);
+                if (tErr != null) tErr.Join(3000);
                 return proc.ExitCode;
             }
         }
@@ -477,7 +584,7 @@ namespace Pkr110Launcher
             string args = "-NoProfile -ExecutionPolicy Bypass -File \"" + full + "\" " + psArgs;
             if (interactive)
             {
-                return RunProcess("cmd.exe", "/c chcp 65001 >nul & powershell.exe " + args + " & pause", repoRoot, onLog, true);
+                return RunProcess("cmd.exe", "/v:on /c \"chcp 65001 >nul & powershell.exe " + args + " & set RC=!ERRORLEVEL! & pause & exit /b !RC!\"", repoRoot, onLog, true);
             }
             return RunProcess("powershell.exe", args, repoRoot, onLog, false);
         }
@@ -1441,15 +1548,16 @@ namespace Pkr110Launcher
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
+                try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONUTF8"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; } catch { }
                 using (Process p = Process.Start(psi))
                 {
                     if (p == null) return "";
-                    string stdout = "";
-                    string stderr = "";
-                    Thread tOut = new Thread(delegate() { try { stdout = p.StandardOutput.ReadToEnd(); } catch { } });
-                    Thread tErr = new Thread(delegate() { try { stderr = p.StandardError.ReadToEnd(); } catch { } });
+                    StringBuilder sbOut = new StringBuilder();
+                    StringBuilder sbErr = new StringBuilder();
+                    Thread tOut = new Thread(delegate() { PumpStreamSmart(p.StandardOutput.BaseStream, delegate(string ln) { lock (sbOut) sbOut.AppendLine(ln); }); });
+                    Thread tErr = new Thread(delegate() { PumpStreamSmart(p.StandardError.BaseStream, delegate(string ln) { lock (sbErr) sbErr.AppendLine(ln); }); });
                     tOut.IsBackground = true; tErr.IsBackground = true;
                     tOut.Start(); tErr.Start();
                     if (!p.WaitForExit(timeoutMs))
@@ -1458,7 +1566,7 @@ namespace Pkr110Launcher
                         return "";
                     }
                     tOut.Join(1000); tErr.Join(1000);
-                    string combined = (stdout ?? "") + "\n" + (stderr ?? "");
+                    string combined = sbOut.ToString() + "\n" + sbErr.ToString();
                     return combined.Trim();
                 }
             }
@@ -1726,6 +1834,19 @@ namespace Pkr110Launcher
 
         public static int RunSelfTest(string repoRoot)
         {
+            byte[] u8 = new UTF8Encoding(false).GetBytes("中文UTF8测试");
+            byte[] u8bom = new UTF8Encoding(true).GetPreamble();
+            byte[] u8withBom = new byte[u8bom.Length + u8.Length];
+            Buffer.BlockCopy(u8bom, 0, u8withBom, 0, u8bom.Length);
+            Buffer.BlockCopy(u8, 0, u8withBom, u8bom.Length, u8.Length);
+            byte[] u16 = Encoding.Unicode.GetBytes("wsl: 检测到 localhost 代理配置");
+            byte[] gbk = Encoding.GetEncoding(936).GetBytes("默认分发: Ubuntu-24.04");
+            if (DecodeSmartBytes(u8, u8.Length) != "中文UTF8测试") { Console.WriteLine("DECODE FAIL: utf8"); return 8; }
+            if (DecodeSmartBytes(u8withBom, u8withBom.Length) != "中文UTF8测试") { Console.WriteLine("DECODE FAIL: utf8bom"); return 8; }
+            if (DecodeSmartBytes(u16, u16.Length) != "wsl: 检测到 localhost 代理配置") { Console.WriteLine("DECODE FAIL: utf16le"); return 8; }
+            if (DecodeSmartBytes(gbk, gbk.Length) != "默认分发: Ubuntu-24.04") { Console.WriteLine("DECODE FAIL: gbk"); return 8; }
+            Console.WriteLine("DECODE SMART SELF-TEST OK (4/4)");
+
             if (ParseWslListOutput("").NeedsInstall != true)
             {
                 Console.WriteLine("WSL PARSE FAIL: empty"); return 7;
