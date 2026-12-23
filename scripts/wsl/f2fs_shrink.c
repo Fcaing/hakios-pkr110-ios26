@@ -29,6 +29,82 @@
 #define BLOCK_BYTES UINT64_C(4096)
 #endif
 #define SEG_BLOCKS UINT64_C(512)
+#define SIT_JOURNAL_MAX 6U
+#define SIT_JOURNAL_BYTES 507U
+#define SIT_J_ENTRY_SIZE 78U
+#define CP_UMOUNT_FLAG 0x01U
+#define CP_COMPACT_SUM_FLAG 0x04U
+#define SUM_TYPE_DATA 1U
+
+static uint32_t f2fs_le32(const unsigned char *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+           (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint16_t f2fs_le16(const unsigned char *p)
+{
+    return (uint16_t)((uint16_t)p[0] | (uint16_t)p[1] << 8);
+}
+
+static void f2fs_put_le16(unsigned char *p, uint16_t v)
+{
+    p[0] = (unsigned char)(v & 0xffU);
+    p[1] = (unsigned char)((v >> 8) & 0xffU);
+}
+
+#ifndef F2FS_SELF_TEST_ONLY
+static uint32_t f2fs_crc32(const unsigned char *buf, size_t len)
+{
+    uint32_t crc = F2FS_MAGIC;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ ((crc & 1U) ? 0xedb88320U : 0U);
+    }
+    return crc;
+}
+#endif
+
+static int prune_sit_journal_buf(unsigned char *sblk, size_t j_off,
+                                 uint32_t main_segs, int *pruned_out)
+{
+    *pruned_out = 0;
+    uint16_t n = f2fs_le16(sblk + j_off);
+    if (n == 0)
+        return 0;
+    if (n > SIT_JOURNAL_MAX)
+        return -1;
+    unsigned char kept[SIT_JOURNAL_MAX * SIT_J_ENTRY_SIZE];
+    memset(kept, 0, sizeof(kept));
+    uint16_t n_keep = 0;
+    int pruned = 0;
+    for (uint16_t i = 0; i < n; i++) {
+        const unsigned char *e = sblk + j_off + 2 + i * SIT_J_ENTRY_SIZE;
+        uint32_t segno = f2fs_le32(e);
+        if (segno < main_segs) {
+            memcpy(kept + n_keep * SIT_J_ENTRY_SIZE, e, SIT_J_ENTRY_SIZE);
+            n_keep++;
+            continue;
+        }
+        uint16_t vblocks = f2fs_le16(e + 4) & 0x3ffU;
+        if (vblocks != 0)
+            return -2;
+        for (size_t k = 6; k < 70; k++) {
+            if (e[k] != 0)
+                return -3;
+        }
+        pruned++;
+    }
+    if (pruned > 0) {
+        memset(sblk + j_off, 0, SIT_JOURNAL_BYTES);
+        f2fs_put_le16(sblk + j_off, n_keep);
+        if (n_keep > 0)
+            memcpy(sblk + j_off + 2, kept, n_keep * SIT_J_ENTRY_SIZE);
+    }
+    *pruned_out = pruned;
+    return 0;
+}
 
 static void fail(const char *message)
 {
@@ -180,7 +256,35 @@ int main(int argc, char **argv)
             assert(request % 512 == 0);
             assert(before - (before - request) / 512 * 512 <= 9000 * 512 + 101);
         }
-        puts("PASS: F2FS section rounding");
+        /* prune_sit_journal_buf unit tests */
+        unsigned char sblk[4096];
+        int pruned = -1;
+        /* Case 1: all invalid empty entries */
+        memset(sblk, 0, sizeof(sblk));
+        f2fs_put_le16(sblk + 507, 2);
+        sblk[509] = 0x2c; sblk[510] = 0x7b; sblk[511] = 0x01; /* 97068 */
+        sblk[509 + 78] = 0x2d; sblk[510 + 78] = 0x7b; sblk[511 + 78] = 0x01; /* 97069 */
+        assert(prune_sit_journal_buf(sblk, 507, 96356, &pruned) == 0 && pruned == 2);
+        assert(f2fs_le16(sblk + 507) == 0);
+        /* Case 2: mixed valid + invalid */
+        memset(sblk, 0, sizeof(sblk));
+        f2fs_put_le16(sblk + 507, 2);
+        sblk[509] = 0x2c; sblk[510] = 0x7b; sblk[511] = 0x01; /* 97068 invalid */
+        sblk[509 + 78] = 0x34; sblk[510 + 78] = 0x12; /* 0x1234 valid */
+        sblk[509 + 78 + 4] = 0x05; /* vblocks=5 */
+        assert(prune_sit_journal_buf(sblk, 507, 96356, &pruned) == 0 && pruned == 1);
+        assert(f2fs_le16(sblk + 507) == 1);
+        assert(f2fs_le32(sblk + 509) == 0x1234U && f2fs_le16(sblk + 513) == 5U);
+        /* Case 3: all valid */
+        assert(prune_sit_journal_buf(sblk, 507, 96356, &pruned) == 0 && pruned == 0);
+        assert(f2fs_le16(sblk + 507) == 1);
+        /* Case 4: non-empty invalid must be refused */
+        memset(sblk, 0, sizeof(sblk));
+        f2fs_put_le16(sblk + 507, 1);
+        sblk[509] = 0x2c; sblk[510] = 0x7b; sblk[511] = 0x01;
+        sblk[509 + 4] = 0x01; /* vblocks=1 */
+        assert(prune_sit_journal_buf(sblk, 507, 96356, &pruned) == -2);
+        puts("PASS: F2FS section rounding & SIT journal prune");
         return 0;
     }
 #ifdef F2FS_SELF_TEST_ONLY
@@ -190,15 +294,20 @@ int main(int argc, char **argv)
     int probe = argc == 3 && !strcmp(argv[1], "probe");
     int shrink = argc == 6 && !strcmp(argv[1], "shrink");
     int offline = argc == 7 && !strcmp(argv[1], "offline");
-    if (!probe && !shrink && !offline) {
+    int fix_sit = argc == 4 && !strcmp(argv[1], "fix-sit-journal");
+    if (!probe && !shrink && !offline && !fix_sit) {
         fprintf(stderr, "用法: %s probe RAW | shrink RAW PART_BYTES OLD_BLOCKS LIMIT_BLOCKS | "
-                "offline RAW PART_BYTES EXPECTED_BLOCKS LIMIT_BLOCKS MAPPER | self-test\n", argv[0]);
+                "offline RAW PART_BYTES EXPECTED_BLOCKS LIMIT_BLOCKS MAPPER | "
+                "fix-sit-journal RAW MAPPER | self-test\n", argv[0]);
         return 2;
     }
     char raw[PATH_MAX], mapped[PATH_MAX];
     if (geteuid() || !realpath(argv[2], raw))
         fail("需要 root 权限与有效的 userdata 设备路径");
-    if (offline) {
+    if (fix_sit) {
+        if (!realpath(argv[3], mapped))
+            fail("缺少解密后的 dm-crypt 映射设备，请保持 Recovery 运行");
+    } else if (offline) {
         if (!realpath(argv[6], mapped))
             fail("缺少解密后的 dm-crypt 映射设备，请保持 Recovery 运行");
     } else {
@@ -212,6 +321,69 @@ int main(int argc, char **argv)
     close(rawfd);
     if (mapbytes != rawbytes || rawbytes % BLOCK_BYTES)
         fail("映射设备长度与 userdata 不一致，不支持 footer 加密或偏移映射");
+    if (fix_sit) {
+        require_unmounted(rawstat.st_rdev, mapstat.st_rdev);
+        (void)super_blocks(block);
+        unsigned char sb0[4096];
+        if (pread(block, sb0, sizeof(sb0), 0) != sizeof(sb0))
+            fail("无法读取超级块");
+        uint32_t main_segs = f2fs_le32(sb0 + 1024 + 68);
+        uint32_t cp_blkaddr = f2fs_le32(sb0 + 1024 + 76);
+        close(block);
+        int wfd = open(mapped, O_RDWR | O_CLOEXEC);
+        if (wfd < 0)
+            fail("无法以读写模式打开映射设备以清理 SIT journal");
+        int total_pruned = 0;
+        for (uint32_t pack = 0; pack < 2; pack++) {
+            uint64_t cp_lba = (uint64_t)cp_blkaddr + (uint64_t)pack * SEG_BLOCKS;
+            unsigned char cp[4096], sblk[4096];
+            if (pread(wfd, cp, sizeof(cp), (off_t)(cp_lba * BLOCK_BYTES)) != sizeof(cp))
+                continue;
+            uint32_t csum_off = f2fs_le32(cp + 164);
+            if (csum_off == 0 || csum_off > 4092)
+                continue;
+            if (f2fs_crc32(cp, csum_off) != f2fs_le32(cp + csum_off))
+                continue;
+            uint32_t flags = f2fs_le32(cp + 132);
+            uint32_t start_sum = f2fs_le32(cp + 140);
+            uint64_t sum_lba = 0;
+            size_t j_off = 0;
+            int check_sum_type = 0;
+            if (flags & CP_COMPACT_SUM_FLAG) {
+                sum_lba = cp_lba + start_sum;
+                j_off = SIT_JOURNAL_BYTES;
+            } else if (flags & CP_UMOUNT_FLAG) {
+                sum_lba = cp_lba + start_sum + 2U;
+                j_off = 3584U;
+                check_sum_type = 1;
+            } else {
+                continue;
+            }
+            if (pread(wfd, sblk, sizeof(sblk), (off_t)(sum_lba * BLOCK_BYTES)) != sizeof(sblk))
+                fail("无法读取 F2FS checkpoint 摘要块");
+            if (check_sum_type && sblk[4091] != SUM_TYPE_DATA)
+                continue;
+            int pruned = 0;
+            int prc = prune_sit_journal_buf(sblk, j_off, main_segs, &pruned);
+            if (prc == -2 || prc == -3)
+                fail("检测到越界 SIT journal 项仍含非空数据，已安全拒绝修改");
+            if (prc < 0)
+                fail("SIT journal 计数异常，已安全拒绝修改");
+            if (pruned > 0) {
+                if (pwrite(wfd, sblk, sizeof(sblk), (off_t)(sum_lba * BLOCK_BYTES)) != sizeof(sblk))
+                    fail("写回清理后的 F2FS 摘要块失败");
+                total_pruned += pruned;
+            }
+        }
+        if (total_pruned > 0 && fsync(wfd))
+            fail("fsync 清理后的 F2FS 摘要块失败");
+        close(wfd);
+        if (total_pruned > 0)
+            printf("PRUNED: %d stale SIT journal entries\n", total_pruned);
+        else
+            puts("CLEAN: no stale SIT journal entries");
+        return 0;
+    }
     uint64_t before = super_blocks(block);
     if (!before || before > rawbytes / BLOCK_BYTES)
         fail("文件系统大于当前 userdata 分区");

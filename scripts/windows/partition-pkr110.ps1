@@ -746,6 +746,37 @@ function Invoke-RootQuiet([string]$Cmd) {
     return @{ Code = $code; Text = ($lines -join "`n").Trim() }
 }
 
+function Clear-RecoveryBcbIfSet {
+    if (-not $Adb -or $Adb -eq "<adb.exe>") { return }
+    $st = Invoke-NativeQuiet $Adb ($SelArgs + @("get-state"))
+    if ($st -ne "recovery") { return }
+    $bcbSh = @'
+if [ ! -e /dev/block/by-name/misc ]; then
+  echo NO_MISC
+  exit 0
+fi
+cmd=$(dd if=/dev/block/by-name/misc bs=32 count=1 2>/dev/null | tr '\0' '\n' | head -n 1)
+case "$cmd" in
+  boot-recovery*|bootonce-*)
+    if dd if=/dev/zero of=/dev/block/by-name/misc bs=2048 count=1 conv=notrunc >/dev/null 2>&1 && sync; then
+      echo "BCB_CLEARED:$cmd"
+    else
+      echo "BCB_ERR:$cmd"
+    fi
+    ;;
+  *)
+    echo "BCB_CLEAN"
+    ;;
+esac
+'@
+    $res = (Invoke-RootQuiet $bcbSh).Text
+    if ($res -match 'BCB_CLEARED:(.+)') {
+        Write-Host ("[修复] 检测到 misc BCB 残留 '{0}'，已安全清零前 2048 字节（防止重启死循环进 TWRP，保留 OPLUS 扩展数据）。" -f $Matches[1].Trim()) -ForegroundColor Green
+    } elseif ($res -match 'BCB_ERR:(.+)') {
+        Write-Host ("[警告] 清理 misc BCB 残留 '{0}' 失败，重启后可能再次进入 TWRP。" -f $Matches[1].Trim()) -ForegroundColor Yellow
+    }
+}
+
 function Get-PartMeta([string]$PartName) {
     $cmd = @'
 dev=/dev/block/by-name/__PART__
@@ -969,6 +1000,7 @@ function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChang
         $script:IsRootShell = $true
         $script:IsTwrpMode  = $true
         Write-Host "  已进入 TWRP Recovery: $curTwrp" -ForegroundColor Green
+        Clear-RecoveryBcbIfSet
     }
 
     Start-Sleep -Seconds 3
@@ -987,6 +1019,48 @@ function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChang
             $mntLine = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))
             if (-not [string]::IsNullOrWhiteSpace($mntLine)) { break }
             Start-Sleep -Seconds 3
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($mntLine)) {
+        $hasJournalBug = (Invoke-RootQuiet "test -b /dev/block/mapper/userdata && dmesg | grep -qiE 'F2FS-fs.*Wrong journal entry on segno' && echo YES || echo NO").Text
+        if ($hasJournalBug -eq "YES") {
+            Write-Host "  [自动修复] 检测到 GKI 6.6 F2FS SIT journal 残留导致 /data 无法挂载，正在通过 f2fs-shrink fix-sit-journal 精准清理..." -ForegroundColor Yellow
+            $tmpToolsDir = Join-Path $RepoRoot "out\f2fs-fix-tools"
+            New-Item -ItemType Directory -Force -Path $tmpToolsDir | Out-Null
+            $wslShrinkSh2 = Convert-ToWslPath $ShrinkBuild
+            $wslRepo2     = Convert-ToWslPath $RepoRoot
+            $wslTools2    = Convert-ToWslPath $tmpToolsDir
+            $rcFixBuild   = Invoke-Wsl "REPO='$wslRepo2' OUT_DIR='$wslTools2' bash '$wslShrinkSh2'"
+            $fixBin = Join-Path $tmpToolsDir "f2fs-shrink"
+            if ($rcFixBuild -eq 0 -and (Test-Path -LiteralPath $fixBin)) {
+                & $Adb @SelArgs push $fixBin "/tmp/f2fs-shrink" | Out-Host
+                $fxSh = @'
+set -e
+chmod 700 /tmp/f2fs-shrink
+raw=$(readlink -f /dev/block/by-name/userdata)
+dm=$(readlink -f /dev/block/mapper/userdata)
+if grep -q "^$dm " /proc/mounts; then
+  echo "ERR_MOUNTED"
+  exit 1
+fi
+/tmp/f2fs-shrink fix-sit-journal "$raw" "$dm"
+rm -f /tmp/f2fs-shrink
+sync
+mount -t f2fs -o rw,inlinecrypt "$dm" /data
+'@
+                $fxRes = Invoke-RootQuiet $fxSh
+                if ($fxRes.Text) { Write-Host $fxRes.Text }
+                if ($fxRes.Code -eq 0) {
+                    $mntLine = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "grep ' /data ' /proc/mounts"))
+                    if (-not [string]::IsNullOrWhiteSpace($mntLine)) {
+                        Write-Host "  [完成] F2FS SIT journal 已精准清理并成功挂载 /data！" -ForegroundColor Green
+                    }
+                } else {
+                    Write-Host "  [警告] 自动 fix-sit-journal 修复未成功（退出码 $($fxRes.Code)）。" -ForegroundColor Red
+                }
+            } else {
+                Write-Host "  [警告] WSL 编译 f2fs-shrink 失败，无法自动清理 SIT journal。" -ForegroundColor Red
+            }
         }
     }
     if ([string]::IsNullOrWhiteSpace($mntLine)) {
@@ -1282,6 +1356,28 @@ rm -f /tmp/pkr110_disable_mtp.sh
         Invoke-RootShell "/tmp/f2fs-shrink offline $rawUd $partBytes $expBlocks $limitBlocks $($probe.mapped)" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "离线校验未通过！已拒绝写入新 GPT，请勿重启并排查 dmesg。" }
 
+        Write-Host "=== 步骤 2.5/3：精准清理 SIT journal 越界残留并只读试挂载校验 ===" -ForegroundColor Cyan
+        Invoke-RootShell "/tmp/f2fs-shrink fix-sit-journal $rawUd $($probe.mapped)" | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "SIT journal 越界残留清理失败！已拒绝写入新 GPT，请勿重启并排查 dmesg。" }
+        $mntChkSh = @'
+DM="__DM__"
+if mount -t f2fs -o ro,inlinecrypt "$DM" /data 2>/tmp/pkr110_mnt_chk.err; then
+  umount /data || exit 2
+  rm -f /tmp/pkr110_mnt_chk.err
+  echo "MNT_CHK_OK"
+else
+  echo "MNT_CHK_FAIL"
+  cat /tmp/pkr110_mnt_chk.err 2>/dev/null || true
+  dmesg | grep -iE 'f2fs.*(wrong journal|segment manager|error|corrupt)' | tail -n 10
+fi
+'@ -replace '__DM__', $probe.mapped
+        $mcRes = Invoke-RootQuiet $mntChkSh
+        if ($mcRes.Text) { Write-Host $mcRes.Text }
+        if ($mcRes.Code -ne 0 -or $mcRes.Text -notmatch 'MNT_CHK_OK') {
+            throw "只读试挂载校验未通过！已拒绝写入新 GPT，请勿重启并排查上方 dmesg 日志。"
+        }
+        Write-Host "[OK] 只读试挂载校验通过（无 SIT journal 残留）。" -ForegroundColor Green
+
         Write-Host "=== 步骤 3/3：写入主/备 GPT（boot_a 不变，写后可直接回安卓） ===" -ForegroundColor Yellow
         $backSeek = [int64]$planJson.backup_start_lba
         $backCnt  = [int64]$planJson.backup_blocks
@@ -1290,6 +1386,7 @@ rm -f /tmp/pkr110_disable_mtp.sh
         & $Adb @SelArgs push (Join-Path $planDir "gpt-backup.new") "/tmp/gpt-backup.new" | Out-Host
         Invoke-RootShell "dd if=/tmp/gpt-primary.new of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=/tmp/gpt-backup.new of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f /tmp/gpt-primary.new /tmp/gpt-backup.new /tmp/f2fs-shrink" | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "GPT 写入异常！请保持 Recovery 勿重启，立即检查主/备 GPT 或用 restore-stock.cmd 写回！" }
+        Clear-RecoveryBcbIfSet
 
         Write-Host "[完成] TWRP 无损缩容 F2FS 与新 GPT 写入全部完成！" -ForegroundColor Green
         Write-Host "[下一步] 现在可直接重启进入原厂安卓，原有应用与数据完好保留，无需格式化！" -ForegroundColor Cyan
@@ -1557,6 +1654,7 @@ rm -f /tmp/pkr110_disable_mtp.sh
         $needReboot = ($gptChanged -or $f2fsChanged -or $bootChanged -or $recChanged -or $curStFinal -eq "recovery")
         Write-Host ""
         if ($needReboot -and -not $NoReboot) {
+            if ($curStFinal -eq "recovery") { Clear-RecoveryBcbIfSet }
             Write-Host "=== 最终步骤：重启进入纯原厂安卓并复核全部状态 ===" -ForegroundColor Cyan
             [void](Invoke-NativeQuiet $Adb ($SelArgs + @("reboot")))
             Start-Sleep -Seconds 6

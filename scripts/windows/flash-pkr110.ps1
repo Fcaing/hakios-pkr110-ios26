@@ -282,6 +282,39 @@ function Wait-TwrpAdb([int]$TimeoutSec = 60) {
     return ""
 }
 
+function Clear-RecoveryBcbIfSet {
+    if (-not $Adb) { return }
+    $st = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
+    if ($st -ne "recovery") { return }
+    $bcbSh = @'
+if [ ! -e /dev/block/by-name/misc ]; then
+  echo NO_MISC
+  exit 0
+fi
+cmd=$(dd if=/dev/block/by-name/misc bs=32 count=1 2>/dev/null | tr '\0' '\n' | head -n 1)
+case "$cmd" in
+  boot-recovery*|bootonce-*)
+    if dd if=/dev/zero of=/dev/block/by-name/misc bs=2048 count=1 conv=notrunc >/dev/null 2>&1 && sync; then
+      echo "BCB_CLEARED:$cmd"
+    else
+      echo "BCB_ERR:$cmd"
+    fi
+    ;;
+  *)
+    echo "BCB_CLEAN"
+    ;;
+esac
+'@
+    $cleanSh = (($bcbSh -replace "`r`n", "`n") -replace "`r", "") + "`n"
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($cleanSh))
+    $res = (Invoke-Native $Adb ($SelArgs + @("shell", "echo $b64 | base64 -d | sh"))).Output.Trim()
+    if ($res -match 'BCB_CLEARED:(.+)') {
+        Write-Host ("[修复] 检测到 misc BCB 残留 '{0}'，已安全清零前 2048 字节（防止重启死循环进 TWRP，保留 OPLUS 扩展数据）。" -f $Matches[1].Trim()) -ForegroundColor Green
+    } elseif ($res -match 'BCB_ERR:(.+)') {
+        Write-Host ("[警告] 清理 misc BCB 残留 '{0}' 失败，重启后可能再次进入 TWRP。" -f $Matches[1].Trim()) -ForegroundColor Yellow
+    }
+}
+
 function Prepare-TwrpForShrink {
     if (-not $Adb) {
         Write-Host "[TWRP_WAIT_TIMEOUT] 未找到 adb.exe，无法自动检测并配置 TWRP。" -ForegroundColor Yellow
@@ -295,6 +328,7 @@ function Prepare-TwrpForShrink {
         return $false
     }
     Write-Host "[OK] 已连接 TWRP Recovery: $twrpVer" -ForegroundColor Green
+    Clear-RecoveryBcbIfSet
     Start-Sleep -Seconds 3
 
     # 1. 自动关闭 MTP（避免占用 /data/media 导致第 8 步卸载失败）
@@ -507,6 +541,16 @@ test -e /dev/block/by-name/darwin_var && has_v=1
 if [ "$has_d" = "1" ]; then
   sig=$(dd if=/dev/block/by-name/darwin bs=1 skip=32 count=4 2>/dev/null)
   [ "$sig" = "NXSB" ] && apfs_ok=1
+elif command -v sgdisk >/dev/null 2>&1; then
+  sg_out=$(sgdisk --print /dev/block/sda 2>/dev/null)
+  d_lba=$(printf '%s\n' "$sg_out" | awk '$NF=="darwin"{print $2; exit}')
+  v_lba=$(printf '%s\n' "$sg_out" | awk '$NF=="darwin_var"{print $2; exit}')
+  [ -n "$d_lba" ] && has_d=1
+  [ -n "$v_lba" ] && has_v=1
+  if [ -n "$d_lba" ]; then
+    sig=$(dd if=/dev/block/sda bs=4096 skip="$d_lba" count=1 2>/dev/null | dd bs=1 skip=32 count=4 2>/dev/null)
+    [ "$sig" = "NXSB" ] && apfs_ok=1
+  fi
 fi
 if [ -e /dev/block/by-name/boot___OPP__ ]; then
   bmg=$(dd if=/dev/block/by-name/boot___OPP__ bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!')
@@ -693,6 +737,7 @@ if ($Mode -eq "reboot-ios") {
     }
 
     if ($stInfo.ConnState -in @("android", "twrp")) {
+        if ($stInfo.ConnState -eq "twrp") { Clear-RecoveryBcbIfSet }
         Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（等待最长 30 秒）===" -ForegroundColor Cyan
         [void](Invoke-Native $Adb ($SelArgs + @("reboot", "bootloader")) -Stream)
         $wr = Wait-AblOrAdb 30
@@ -753,6 +798,7 @@ if ($Mode -eq "switch-android") {
         exit 0
     }
     if ($swInfo.ConnState -eq "twrp") {
+        Clear-RecoveryBcbIfSet
         Write-Host "=== 正在从 TWRP 重启回原厂安卓 ===" -ForegroundColor Green
         [void](Invoke-Native $Adb ($SelArgs + @("reboot")) -Stream)
         Write-Host "[完成] 已发送重启命令，等待安卓开机完成。" -ForegroundColor Green
@@ -773,6 +819,7 @@ if ($Mode -eq "switch-android") {
             exit 0
         }
         if ($wr.Kind -eq "twrp") {
+            Clear-RecoveryBcbIfSet
             [void](Invoke-Native $Adb ($SelArgs + @("reboot")) -Stream)
             Write-Host "[完成] 已从 TWRP 重启回原厂安卓。" -ForegroundColor Green
             exit 0
@@ -897,6 +944,9 @@ if ([string]::IsNullOrWhiteSpace($devs) -and $FromAdb -and $Adb) {
         if ($Mode -in @("flash-opposite", "flash-b")) {
             Backup-StockOppositeBoot $OppositeSlot
         }
+        if ($adbState -eq "recovery") {
+            Clear-RecoveryBcbIfSet
+        }
         Write-Host "=== 正在通过 adb 将手机重启到 Fastboot 模式（轮询等待最多 40 秒）==="
         [void](Invoke-Native $Adb ($SelArgs + @("reboot", "bootloader")) -Stream)
         $devs = Wait-FastbootDevice 40
@@ -945,17 +995,11 @@ switch ($Mode) {
         if ($r.ExitCode -ne 0) { throw "fastboot boot 失败（退出码 $($r.ExitCode)）。" }
         Write-Host "=== 正在等待 28 秒让 XNU 完成 USB Dual-CDC 枚举... ==="
         Start-Sleep -Seconds 28
-        $hot = Join-Path $RepoRoot "scripts\windows\hot.py"
-        if (Test-Path $hot) {
-            $pyCmd = Get-Command python -ErrorAction SilentlyContinue
-            if ($pyCmd) {
-                $pr = Invoke-Native $pyCmd.Source @($hot, "--port", "COM5", "ping") -Stream
-                if ($pr.ExitCode -ne 0) {
-                    Write-Host "[提示] COM5 hotd 暂未响应（不影响 RAM-boot 启动，可稍后等待手机进入系统或检查 USB 串口驱动）。" -ForegroundColor Yellow
-                }
-            } else {
-                Write-Host "[提示] 未检测到 Windows python，跳过 COM5 hotd 被动探测（RAM-boot 已成功发送）。" -ForegroundColor Yellow
-            }
+        $hp2 = Invoke-HotQuiet @("ping")
+        if ($hp2.Code -eq 0 -and $hp2.Text -match "status=0") {
+            Write-Host ("[完成] iOS 26 已启动上线: " + $hp2.Text) -ForegroundColor Green
+        } else {
+            Write-Host "[提示] hotd 暂未响应（不影响 RAM-boot 启动，可稍后等待手机进入系统或检查 USB 串口驱动）。" -ForegroundColor Yellow
         }
         Write-Host "[完成] RAM-boot 启动指令已发送。" -ForegroundColor Green
         Save-BootMode "ramboot"

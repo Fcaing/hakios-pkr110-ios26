@@ -1899,7 +1899,8 @@ namespace Pkr110Launcher
                             "has_d=0; has_v=0; apfs_ok=0; opp_ios=0\n" +
                             "test -e /dev/block/by-name/darwin && has_d=1\n" +
                             "test -e /dev/block/by-name/darwin_var && has_v=1\n" +
-                            "if [ \"$has_d\" = \"1\" ]; then sig=$(dd if=/dev/block/by-name/darwin bs=1 skip=32 count=4 2>/dev/null); [ \"$sig\" = \"NXSB\" ] && apfs_ok=1; fi\n" +
+                            "if [ \"$has_d\" = \"1\" ]; then sig=$(dd if=/dev/block/by-name/darwin bs=1 skip=32 count=4 2>/dev/null); [ \"$sig\" = \"NXSB\" ] && apfs_ok=1; " +
+                            "elif command -v sgdisk >/dev/null 2>&1; then sg_out=$(sgdisk --print /dev/block/sda 2>/dev/null); d_lba=$(printf '%s\\n' \"$sg_out\" | awk '$NF==\"darwin\"{print $2; exit}'); v_lba=$(printf '%s\\n' \"$sg_out\" | awk '$NF==\"darwin_var\"{print $2; exit}'); [ -n \"$d_lba\" ] && has_d=1; [ -n \"$v_lba\" ] && has_v=1; if [ -n \"$d_lba\" ]; then sig=$(dd if=/dev/block/sda bs=4096 skip=\"$d_lba\" count=1 2>/dev/null | dd bs=1 skip=32 count=4 2>/dev/null); [ \"$sig\" = \"NXSB\" ] && apfs_ok=1; fi; fi\n" +
                             "if [ -e /dev/block/by-name/boot_" + res.OppositeSlot + " ]; then bmg=$(dd if=/dev/block/by-name/boot_" + res.OppositeSlot + " bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!'); bgz=$(dd if=/dev/block/by-name/boot_" + res.OppositeSlot + " bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \\n'); if [ \"$bmg\" = \"ANDROID!\" ] && [ \"$bgz\" = \"1f8b\" ]; then opp_ios=1; fi; fi\n" +
                             "echo \"D=$has_d V=$has_v APFS=$apfs_ok OPP=$opp_ios\"\n";
                         string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(probeSh));
