@@ -38,6 +38,12 @@ apt_deps_ok() {
     command -v mono >/dev/null 2>&1 && \
     command -v 7z >/dev/null 2>&1 && \
     command -v unzip >/dev/null 2>&1 && \
+    command -v g++ >/dev/null 2>&1 && \
+    command -v perl >/dev/null 2>&1 && \
+    command -v m4 >/dev/null 2>&1 && \
+    command -v patch >/dev/null 2>&1 && \
+    test -f /usr/include/zlib.h && \
+    test -f /usr/include/uuid/uuid.h && \
     command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && \
     test -f /usr/aarch64-linux-gnu/include/bits/wordsize.h && \
     { ldconfig -p 2>/dev/null | grep -q 'libplist-2.0.so.4' || test -e /usr/lib/x86_64-linux-gnu/libplist-2.0.so.4; } && \

@@ -166,9 +166,10 @@ fi
 echo "=== Building PKR110 XNU 12377.121.6 kernel (jobs=$JOBS) ==="
 echo "[PROGRESS] 82 | 内核: 正在并行编译 XNU 目标文件 (JOBS=$JOBS)..."
 set +e
-xnumake -j"$JOBS" "$@" 2>&1 | python3 -u - "$XNUDEPS/build.log" <<'PY'
-import sys, time
+xnumake -j"$JOBS" "$@" 2>&1 | python3 -u -c '
+import os, sys, time
 log_path = sys.argv[1]
+allow_link_fail = os.environ.get("XNU_PASS1_ALLOW_LINK_FAIL", "0") == "1"
 t0 = time.monotonic()
 last_emit = t0
 count = 0
@@ -178,24 +179,22 @@ with open(log_path, "w", encoding="utf-8", errors="replace") as lf:
         lf.write(line)
         lf.flush()
         s = line.strip()
-        is_key = (
-            s.startswith(("CC ", "C++ ", "AS ", "LD ", "MIG ", "GEN ")) or
-            "error:" in s or "ERROR" in s or "Building " in s or
-            "mach.development.bcm2837" in s
-        )
         if s.startswith(("CC ", "C++ ", "AS ", "LD ", "MIG ")):
             count += 1
             parts = s.split()
             last_item = parts[-1] if len(parts) > 1 else s
         now = time.monotonic()
-        if "error:" in s or "ERROR" in s or s.startswith("LD ") or "mach.development.bcm2837" in s:
+        is_err = ("error:" in s or "ERROR" in s or "Undefined symbols" in s or s.startswith("ld:"))
+        if allow_link_fail and is_err and any(k in s for k in ("qcom_usb_debug", "Undefined symbols", "ld:", "linker command failed")):
+            pass
+        elif is_err or "mach.development.bcm2837" in s:
             print(s[:160], flush=True)
         elif now - last_emit >= 4.0:
             pct = min(91, 82 + int(count / 220))
             tail = f": {last_item}" if last_item else ""
             print(f"[PROGRESS] {pct} | 内核: 已编译 {count} 个单元（已耗时 {now - t0:.0f}s）{tail}", flush=True)
             last_emit = now
-PY
+' "$XNUDEPS/build.log"
 mk_rc="${PIPESTATUS[0]}"
 set -e
 if [ "$mk_rc" -ne 0 ]; then
