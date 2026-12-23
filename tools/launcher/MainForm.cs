@@ -1046,6 +1046,17 @@ namespace Pkr110Launcher
             return false;
         }
 
+        private static bool HasValidBuildAbiStamp(string repoRoot)
+        {
+            try
+            {
+                string stampPath = Path.Combine(repoRoot, @"out\build-abi.ver");
+                if (!File.Exists(stampPath)) return false;
+                return File.ReadAllText(stampPath, System.Text.Encoding.UTF8).Trim() == "stage58i-clang24-arm64e-v1";
+            }
+            catch { return false; }
+        }
+
         private bool ExecuteStepPart3(WizardStep st)
         {
             string id = st.Id;
@@ -1069,11 +1080,12 @@ namespace Pkr110Launcher
             if (id == "build")
             {
                 string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
-                if (File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L)
+                bool imgExists = File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L;
+                if (imgExists && HasValidBuildAbiStamp(ctx.RepoRoot))
                 {
                     DialogResult reuse = DialogResult.Yes;
                     Invoke(new Action(delegate {
-                        reuse = MessageBox.Show(this, "检测到本地已存在有效的 96 MiB 启动镜像：\n" + bootImg + "\n\n「是」= 直接复用（秒过本步）\n「否」= 重新编译覆盖", "已存在启动镜像", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+                        reuse = MessageBox.Show(this, "检测到本地已存在有效的 96 MiB 启动镜像（clang-24 完整 arm64e ABI）：\n" + bootImg + "\n\n「是」= 直接复用（秒过本步）\n「否」= 重新编译覆盖", "已存在启动镜像", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
                     }));
                     if (reuse == DialogResult.Yes)
                     {
@@ -1081,6 +1093,10 @@ namespace Pkr110Launcher
                         SetProgress(100, "已沿用本地 96 MiB 启动镜像");
                         return true;
                     }
+                }
+                else if (imgExists)
+                {
+                    AppendLog("[ABI 升级] 检测到旧版镜像（非完整 arm64e clang-24 编译），将自动重新编译用户态并重打包启动镜像...");
                 }
                 SetProgress(2, "正在启动单次全流程构建（UEFI + 用户态 + Ramdisk + 内核 + 96 MiB 镜像）...");
                 if (StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target full", HandleProcessOutput, false) != 0) return false;
@@ -1206,7 +1222,7 @@ namespace Pkr110Launcher
                     if (!string.IsNullOrEmpty(ct)) { twrpDone = true; foundTwrp = ct; }
                     pullDone = StepEngine.CheckPhonePullCache(ctx, null).IsComplete;
                     string bootImg = Path.Combine(ctx.RepoRoot, @"out\boot-ios-pkr110-stage58i.img");
-                    buildDone = File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L;
+                    buildDone = File.Exists(bootImg) && new FileInfo(bootImg).Length == 100663296L && HasValidBuildAbiStamp(ctx.RepoRoot);
                 }
                 catch { }
                 if (IsDisposed) return;

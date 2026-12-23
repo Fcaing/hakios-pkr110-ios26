@@ -20,7 +20,11 @@ PATCH_FILE="$REPO/userland/stage34/apple-auth-pkr110.patch"
 SRC_MM="$REPO/userland/stage34/redwood_anisetted.mm"
 
 if [ -z "${CXX:-}" ]; then
-    if [ -x /opt/unixnu-linux/llvm/bin/clang-24.real ]; then
+    if [ -x "$WORK/clang24/bin/clang-24" ]; then
+        CC="$WORK/clang24/bin/clang-24"
+        CXX="$WORK/clang24/bin/clang-24"
+        CXX_MODE=(--driver-mode=g++)
+    elif [ -x /opt/unixnu-linux/llvm/bin/clang-24.real ]; then
         CC="/opt/unixnu-linux/llvm/bin/clang-24.real"
         CXX="/opt/unixnu-linux/llvm/bin/clang-24.real"
         CXX_MODE=(--driver-mode=g++)
@@ -33,9 +37,14 @@ else
     CC="${CC:-$CXX}"
     CXX_MODE=()
     case "$CXX" in
-        *clang-24.real) CXX_MODE=(--driver-mode=g++) ;;
+        *clang-24|*clang-24.real) CXX_MODE=(--driver-mode=g++) ;;
     esac
 fi
+
+COMPILER_ABI_TAG="clang19-fallback"
+case "$CC" in
+    *clang-24|*clang-24.real) COMPILER_ABI_TAG="clang24-arm64e-v1" ;;
+esac
 
 LD_BIN=""
 for cand in "$CCTOOLS/aarch64-apple-darwin-ld" "$CCTOOLS/ld" "$WORK/cctools-theos/arm64e-tools/bin/aarch64-apple-darwin-ld"; do
@@ -123,6 +132,12 @@ except Exception:
     sys.exit(1)
 PY
 }
+
+LIB_ABI_STAMP="$LIB_DIR/.compiler_abi"
+if [ "$FORCE_FRESH" != "1" ] && [ -s "$LIB_AA" ] && [ "$(cat "$LIB_ABI_STAMP" 2>/dev/null || true)" != "$COMPILER_ABI_TAG" ]; then
+    echo "  [anisetted] 检测到旧版静态库（非 $COMPILER_ABI_TAG），自动重编 apple-auth + mbedtls..."
+    FORCE_FRESH=1
+fi
 
 if [ "$FORCE_FRESH" = "1" ] || [ ! -s "$LIB_AA" ] || [ ! -s "$LIB_MB" ] || [ ! -s "$LIB_X509" ]; then
     if [ -f "$REPO/vendor/ani-deps/ani-deps-src.tar.xz" ] && { [ ! -d "$AA_DIR/include" ] || [ ! -d "$MB_DIR/include" ]; }; then
@@ -224,6 +239,7 @@ if [ "$FORCE_FRESH" = "1" ] || [ ! -s "$LIB_AA" ] || [ ! -s "$LIB_MB" ] || [ ! -
     stamp_arm64e_objs "$OBJ_AA"/*.o
     rm -f "$LIB_AA"
     "$AR_BIN" rcs "$LIB_AA" "$OBJ_AA"/*.o
+    printf '%s\n' "$COMPILER_ABI_TAG" > "$LIB_ABI_STAMP"
 fi
 
 if [ -z "${LD_LIB_PATH:-}" ]; then

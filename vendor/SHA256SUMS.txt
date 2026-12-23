@@ -8,6 +8,7 @@ b94b055e969dc487e4266ceca171d012c61d089c73ba58d6e8de494e5d0d7254  app-metal-shad
 50db92249787fda41812b1779c8267bff8d896489cfdf13dd7dea4c8f35c7163  twrp/TWRP-3.7.1-16-sm87xx-2026-03-22.img.gz
 2c65e0a024534fb478f240a87632d6e53da1cad8c7c1bdaa9ab7f2256d6cb2ee  uefi/mu-silicium-pkr110.tar.xz
 264421a4a704fddf1534dd33ed4d5aad0accad57e904ebd5102143ca6fc7ca30  xnu-deps/arm64e-tools-linux-x86_64.tar.xz
+849a81dc6240673e11fd8c4787f01e540a2bbdcbe33e0b37d2827467ec23960c  xnu-deps/clang24-arm64e-linux-x86_64.tar.xz
 3e0319f624cc4f3e8bca2609d4cc1919a7e88cc0025a0dc9076733f38c09d053  xnu-deps/iPhoneOS16.5.sdk.tar.xz
 91ce545fa0fa8f9835b1a45584bcf0045681d3c2a8eda36ec71edf37865df2e1  xnu-deps/macos-kernel-headers.tar.xz
 4f44bba3bc7396c9541f165083ffb49bd0535e00b73e67d9687aca4b3a55f4b6  xnu-deps/xnu-12377-src-deps.tar.xz

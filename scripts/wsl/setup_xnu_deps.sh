@@ -179,23 +179,26 @@ have_cctools() {
     [ -x "$d/aarch64-apple-darwin-ld" ] || [ -x "$d/ld" ]
 }
 
+CLANG24_DIR="${CLANG24_DIR:-$WORK/clang24}"
+NEED_CCTOOLS=1
 if [ "$FORCE_FRESH" != "1" ]; then
     for cand in "$CCTOOLS" /opt/arm64e-tools/bin "${THEOS:-$HOME/theos}/toolchain/linux/iphone/bin" "$CCTOOLS_DIR/arm64e-tools/bin" "$CCTOOLS_DIR/linux/iphone/bin"; do
         if [ -n "$cand" ] && have_cctools "$cand"; then
             log "复用已有 cctools 工具链: $cand"
-            exit 0
+            NEED_CCTOOLS=0
+            break
         fi
     done
 fi
 
-if ! have_cctools "$CCTOOLS_DIR/arm64e-tools/bin" && [ -f "$VENDOR_XNU/arm64e-tools-linux-x86_64.tar.xz" ]; then
+if [ "$NEED_CCTOOLS" = "1" ] && ! have_cctools "$CCTOOLS_DIR/arm64e-tools/bin" && [ -f "$VENDOR_XNU/arm64e-tools-linux-x86_64.tar.xz" ]; then
     log "从仓库内置 vendor/ 解压 ARM64E Mach-O 工具链 (cctools + ldid)..."
     mkdir -p "$CCTOOLS_DIR"
     tar -xJf "$VENDOR_XNU/arm64e-tools-linux-x86_64.tar.xz" -C "$CCTOOLS_DIR"
     log "已解压 cctools 工具链到 $CCTOOLS_DIR/arm64e-tools/bin"
 fi
 
-if ! have_cctools "$CCTOOLS_DIR/arm64e-tools/bin" && ! have_cctools "$CCTOOLS_DIR/linux/iphone/bin"; then
+if [ "$NEED_CCTOOLS" = "1" ] && ! have_cctools "$CCTOOLS_DIR/arm64e-tools/bin" && ! have_cctools "$CCTOOLS_DIR/linux/iphone/bin"; then
     log "正在从 theos/toolchains 下载预编译 Linux x86_64 ARM64 Mach-O 工具链..."
     mkdir -p "$CCTOOLS_DIR"
     tc_url=$(python3 - <<'PY'
@@ -229,6 +232,14 @@ PY
     esac
     rm -f "$tc_arc"
     log "已解压 cctools 工具链到 $CCTOOLS_DIR"
+fi
+
+if [ ! -x "$CLANG24_DIR/bin/clang-24" ] && [ -f "$VENDOR_XNU/clang24-arm64e-linux-x86_64.tar.xz" ]; then
+    log "从仓库内置 vendor/ 解压 arm64e PAC 用户态编译器 (clang-24)..."
+    mkdir -p "$WORK"
+    tar -xJf "$VENDOR_XNU/clang24-arm64e-linux-x86_64.tar.xz" -C "$WORK"
+    chmod +x "$CLANG24_DIR/bin/clang-24" 2>/dev/null || true
+    log "已解压 clang-24 到 $CLANG24_DIR/bin/clang-24"
 fi
 
 log "全部 XNU 编译依赖已准备就绪。"

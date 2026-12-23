@@ -18,11 +18,18 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || echo 6)}"
 FORCE_FRESH="${FORCE_FRESH:-0}"
 NO_APT="${NO_APT:-0}"
 
+if [ -z "${CC:-}" ] && [ ! -x "$WORK/clang24/bin/clang-24" ] && [ -f "$REPO/vendor/xnu-deps/clang24-arm64e-linux-x86_64.tar.xz" ]; then
+    echo "  [内置依赖] 正在解压 arm64e PAC 编译器 (clang-24) -> $WORK/clang24 ..."
+    mkdir -p "$WORK"
+    tar -xJf "$REPO/vendor/xnu-deps/clang24-arm64e-linux-x86_64.tar.xz" -C "$WORK"
+    chmod +x "$WORK/clang24/bin/clang-24" 2>/dev/null || true
+fi
+
 if [ -n "${CC:-}" ] && [ -x "$CC" ]; then
     CXX="${CXX:-$CC}"
     CXX_MODE=()
     case "$CXX" in
-        *clang-24.real) CXX_MODE=(--driver-mode=g++) ;;
+        *clang-24|*clang-24.real) CXX_MODE=(--driver-mode=g++) ;;
         *clang|*clang-[0-9]*)
             case "$CXX" in
                 *++) ;;
@@ -30,6 +37,10 @@ if [ -n "${CC:-}" ] && [ -x "$CC" ]; then
             esac
             ;;
     esac
+elif [ -x "$WORK/clang24/bin/clang-24" ]; then
+    CC="$WORK/clang24/bin/clang-24"
+    CXX="$WORK/clang24/bin/clang-24"
+    CXX_MODE=(--driver-mode=g++)
 elif [ -x /opt/unixnu-linux/llvm/bin/clang-24.real ]; then
     CC="/opt/unixnu-linux/llvm/bin/clang-24.real"
     CXX="/opt/unixnu-linux/llvm/bin/clang-24.real"
@@ -48,7 +59,13 @@ else
     CXX="$XNU_CLANG_DIR/clang++"
     [ -x "$CXX" ] || CXX="$CC"
     CXX_MODE=()
+    echo "  [警告] 未找到 clang-24，回退到 $CC（可能缺少完整 arm64e ObjC/__interpose PAC 签名！）" >&2
 fi
+
+COMPILER_ABI_TAG="clang19-fallback"
+case "$CC" in
+    *clang-24|*clang-24.real) COMPILER_ABI_TAG="clang24-arm64e-v1" ;;
+esac
 
 LD_BIN=""
 for cand in "$CCTOOLS/aarch64-apple-darwin-ld" "$CCTOOLS/ld" "$WORK/cctools-theos/arm64e-tools/bin/aarch64-apple-darwin-ld" "$TC_HOST/bin/ld64"; do
@@ -186,7 +203,13 @@ except Exception:
 PY
 }
 
-echo "=== 正在编译 pkr110 ARM64E (PAC) iOS 26.6.2 用户态组件 (JOBS=$JOBS, FORCE_FRESH=$FORCE_FRESH) ==="
+ABI_STAMP="$OUT_DIR/.compiler_abi"
+if [ "$FORCE_FRESH" != "1" ] && [ "$(cat "$ABI_STAMP" 2>/dev/null || true)" != "$COMPILER_ABI_TAG" ]; then
+    echo "  [ABI 升级] 检测到旧版用户态产物（非 $COMPILER_ABI_TAG），自动触发全量重编..."
+    FORCE_FRESH=1
+fi
+
+echo "=== 正在编译 pkr110 ARM64E (PAC) iOS 26.6.2 用户态组件 (JOBS=$JOBS, FORCE_FRESH=$FORCE_FRESH, ABI=$COMPILER_ABI_TAG) ==="
 echo "  编译器  : $CC / $CXX${PTRAUTH_FLAGS:+ (已自动启用 -fptrauth-* 与 USR00 ABI 标记)}"
 echo "  链接器  : $LD_BIN (LD_LIBRARY_PATH=$LD_LIB_PATH)"
 echo "  签名工具: $LDID_BIN"
@@ -353,3 +376,4 @@ echo "=== 用户态编译汇总: 成功 ${ok_count} 个，失败 ${fail_count} �
 rm -rf "$TMP_LD_DIR"
 [ "$ok_count" -gt 0 ] || exit 1
 [ "$fail_count" -eq 0 ] || exit 2
+printf '%s\n' "$COMPILER_ABI_TAG" > "$ABI_STAMP"

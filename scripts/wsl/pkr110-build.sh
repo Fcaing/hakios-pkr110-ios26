@@ -313,6 +313,7 @@ step_bootimg() {
         --out-dir "$OUT_DIR" \
         --clang "$XNU_CLANG_DIR/clang" \
         ${EXTRA_CMDLINE:+--extra-cmdline "$EXTRA_CMDLINE"}
+    printf 'stage58i-clang24-arm64e-v1\n' > "$OUT_DIR/build-abi.ver"
 }
 
 step_ramdisk() {
