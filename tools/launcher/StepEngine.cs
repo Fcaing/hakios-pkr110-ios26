@@ -634,7 +634,7 @@ namespace Pkr110Launcher
             StringBuilder sb = new StringBuilder();
             try
             {
-                RunProcess(fileName, arguments, null, delegate(string line) { sb.AppendLine(line); }, false);
+                RunProcess(fileName, arguments, null, delegate(string line) { lock (sb) sb.AppendLine(line); }, false);
             }
             catch { }
             return sb.ToString().Trim();
@@ -1054,8 +1054,8 @@ namespace Pkr110Launcher
             }
 
             string aeaPrefix = string.IsNullOrEmpty(wslState.DefaultDistro)
-                ? "-u root -- python3 -c \"import cryptography, ctypes.util; assert ctypes.util.find_library('lzfse')\""
-                : ("-d " + wslState.DefaultDistro + " -u root -- python3 -c \"import cryptography, ctypes.util; assert ctypes.util.find_library('lzfse')\"");
+                ? "-u root -- python3 -c \"import cryptography, ctypes, ctypes.util; assert hasattr(ctypes.CDLL(ctypes.util.find_library('lzfse') or 'liblzfse.so.1'), 'lzfse_decode_buffer')\""
+                : ("-d " + wslState.DefaultDistro + " -u root -- python3 -c \"import cryptography, ctypes, ctypes.util; assert hasattr(ctypes.CDLL(ctypes.util.find_library('lzfse') or 'liblzfse.so.1'), 'lzfse_decode_buffer')\"");
             int aeaRc = -1;
             try { aeaRc = RunProcess(wslBin, aeaPrefix, ctx.RepoRoot, null, false); } catch { }
             if (aeaRc == 0) onLog("[正常] WSL 高速 AEA 解密依赖: python3-cryptography / liblzfse1");
@@ -1160,29 +1160,38 @@ namespace Pkr110Launcher
             StringBuilder sb = new StringBuilder();
             try
             {
+                string sysWsl = Path.Combine(Environment.SystemDirectory, "wsl.exe");
                 ProcessStartInfo psi = new ProcessStartInfo();
-                psi.FileName = "wsl.exe";
+                psi.FileName = File.Exists(sysWsl) ? sysWsl : "wsl.exe";
                 psi.Arguments = "-u root -e bash -s";
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardInput = true;
                 psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true;
-                psi.StandardOutputEncoding = Encoding.UTF8;
-                psi.StandardErrorEncoding = Encoding.UTF8;
                 try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONUTF8"] = "1"; } catch { }
+                try { psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; } catch { }
                 using (Process proc = new Process())
                 {
                     proc.StartInfo = psi;
-                    proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e) {
-                        if (e.Data != null) sb.AppendLine(e.Data);
-                    };
                     proc.Start();
-                    proc.BeginOutputReadLine();
+                    Thread tOut = new Thread(delegate() {
+                        PumpStreamSmart(proc.StandardOutput.BaseStream, delegate(string ln) { lock (sb) sb.AppendLine(ln); });
+                    });
+                    Thread tErr = new Thread(delegate() {
+                        PumpStreamSmart(proc.StandardError.BaseStream, delegate(string ln) { });
+                    });
+                    tOut.IsBackground = true;
+                    tErr.IsBackground = true;
+                    tOut.Start();
+                    tErr.Start();
                     byte[] bytes = new UTF8Encoding(false).GetBytes(bashScript.Replace("\r\n", "\n"));
                     proc.StandardInput.BaseStream.Write(bytes, 0, bytes.Length);
                     proc.StandardInput.Close();
                     proc.WaitForExit();
+                    tOut.Join(3000);
+                    tErr.Join(3000);
                 }
             }
             catch { }

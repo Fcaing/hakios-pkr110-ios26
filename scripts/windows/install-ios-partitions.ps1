@@ -85,6 +85,18 @@ public static class Pkr110SmartIo {
             p.StandardInput.Close(); p.WaitForExit(); t1.Join(3000); t2.Join(3000); return p.ExitCode;
         }
     }
+    public static int Run(string exe, string args, bool stream, out string output) {
+        var psi = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        try { psi.EnvironmentVariables["WSL_UTF8"] = "1"; psi.EnvironmentVariables["PYTHONUTF8"] = "1"; psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8"; } catch {}
+        var lines = new List<string>(); object lk = new object();
+        Action<string> emit = ln => { if (stream) { Console.Out.WriteLine(ln); Console.Out.Flush(); } lock (lk) { lines.Add(ln); } };
+        using (var p = Process.Start(psi)) {
+            var t1 = new Thread(() => Pump(p.StandardOutput.BaseStream, emit)) { IsBackground = true };
+            var t2 = new Thread(() => Pump(p.StandardError.BaseStream, emit)) { IsBackground = true };
+            t1.Start(); t2.Start(); p.WaitForExit(); t1.Join(3000); t2.Join(3000);
+            output = string.Join("\n", lines.ToArray()); return p.ExitCode;
+        }
+    }
 }
 '@
 }
@@ -153,6 +165,22 @@ function Invoke-WslStream([string]$BashScript) {
     $argStr = (@($wslArgs) | ForEach-Object { Quote-Arg "$_" }) -join ' '
     $clean = ($BashScript -replace "`r`n", "`n").TrimStart([char]0xFEFF) + "`n"
     return [int][Pkr110SmartIo]::RunWithInput("wsl.exe", $argStr, $clean, $true)
+}
+
+function Get-WslFileSize([string]$WslPath) {
+    $wslArgs = @()
+    if (-not [string]::IsNullOrWhiteSpace($Distro)) { $wslArgs += @("-d", $Distro) }
+    $esc = $WslPath -replace "'", "'\''"
+    $wslArgs += @("-u", "root", "--", "bash", "-c", "stat -c %s '$esc'")
+    $argStr = (@($wslArgs) | ForEach-Object { Quote-Arg "$_" }) -join ' '
+    $outTxt = ""
+    $rc = [Pkr110SmartIo]::Run("wsl.exe", $argStr, $false, [ref]$outTxt)
+    if ($rc -ne 0) { throw "无法获取 WSL 文件大小（退出码 $rc）: $WslPath`n$outTxt" }
+    $matches = [regex]::Matches($outTxt, '(?m)^\s*(\d+)\s*$')
+    if ($matches.Count -eq 0) { throw "无法解析 WSL 文件大小: $WslPath`n$outTxt" }
+    $val = [int64]$matches[$matches.Count - 1].Groups[1].Value
+    if ($val -le 0) { throw "WSL 文件为空或无效（$val 字节）: $WslPath" }
+    return $val
 }
 
 $Adb = Find-Tool "adb"
@@ -285,6 +313,7 @@ $wslIpsw = if (-not [string]::IsNullOrWhiteSpace($Ipsw) -and (Test-Path $Ipsw)) 
 Write-Host "[PROGRESS] 5 | 正在检查或准备解密后的 iOS 26 三容器镜像 (os/systemos/appos.dmg)..."
 $prepDmgSh = @"
 set -euo pipefail
+sed -i 's/\x0d$//' "$wslRepo/scripts/wsl/fast_aea_decrypt.py" "$wslRepo/scripts/wsl/mkapfs.py" 2>/dev/null || true
 DMGS_DIR="$WorkDir/ipsw-unpacked/dmgs"
 mkdir -p "`$DMGS_DIR"
 if [ -s "`$DMGS_DIR/os.dmg" ] && [ -s "`$DMGS_DIR/systemos.dmg" ] && [ -s "`$DMGS_DIR/appos.dmg" ]; then
@@ -326,8 +355,12 @@ while read -r name path; do
             ;;
         cryptex/app)
             if [ ! -s "`$DMGS_DIR/appos.dmg" ]; then
-                unzip -o -q -j "`$IPSW_WIN" "`$path" -d "`$TMPW"
-                mv -f "`$TMPW/`$(basename "`$path")" "`$DMGS_DIR/appos.dmg"
+                if [[ "`$path" == *.aea ]]; then
+                    python3 -u "$wslRepo/scripts/wsl/fast_aea_decrypt.py" decrypt --ipsw "`$IPSW_WIN" --member "`$path" -o "`$DMGS_DIR/appos.dmg" --progress-start 38 --progress-end 40 --label "解密 appos.dmg"
+                else
+                    unzip -o -q -j "`$IPSW_WIN" "`$path" -d "`$TMPW"
+                    mv -f "`$TMPW/`$(basename "`$path")" "`$DMGS_DIR/appos.dmg"
+                fi
             fi
             ;;
     esac
@@ -345,9 +378,9 @@ $chunkWsl = Convert-ToWslPath $chunkWin
 $remoteChunk = if ($script:IsTwrpMode) { "/tmp/pkr110_chunk.bin" } else { "/data/local/tmp/pkr110_chunk.bin" }
 New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot "out") | Out-Null
 
-$osBytes  = [int64]((& wsl.exe -u root -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/os.dmg'" 2>$null | Select-Object -Last 1).Trim())
-$sysBytes = [int64]((& wsl.exe -u root -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/systemos.dmg'" 2>$null | Select-Object -Last 1).Trim())
-$appBytes = [int64]((& wsl.exe -u root -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/appos.dmg'" 2>$null | Select-Object -Last 1).Trim())
+$osBytes  = Get-WslFileSize "$WorkDir/ipsw-unpacked/dmgs/os.dmg"
+$sysBytes = Get-WslFileSize "$WorkDir/ipsw-unpacked/dmgs/systemos.dmg"
+$appBytes = Get-WslFileSize "$WorkDir/ipsw-unpacked/dmgs/appos.dmg"
 $osBlks   = [int64][Math]::Ceiling($osBytes / 4096.0)
 $sysBlks  = [int64][Math]::Ceiling($sysBytes / 4096.0)
 $appBlks  = [int64][Math]::Ceiling($appBytes / 4096.0)
@@ -380,7 +413,7 @@ try {
             $padTake = [int64]([Math]::Ceiling($take / 4096.0) * 4096L)
             $slicePy = "import os,sys; s,d,o,t=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4]); fi=open(s,'rb'); fi.seek(o); b=fi.read(t); fi.close(); rem=len(b)%4096; b=(b+b'\0'*(4096-rem)) if rem else b; fo=open(d,'wb'); fo.write(b); fo.close()"
             & wsl.exe -u root -- python3 -c $slicePy $wSrc $chunkWsl $off $take 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "切片读取 $name 偏移 $off 失败！" }
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path $chunkWin)) { throw "切片读取 $name 偏移 $off 失败！" }
 
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"

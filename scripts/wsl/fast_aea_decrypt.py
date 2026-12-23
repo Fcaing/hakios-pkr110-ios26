@@ -27,11 +27,23 @@ import time
 import urllib.request
 import zipfile
 
-from cryptography.hazmat.primitives import hashes, hmac as crypto_hmac, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
+_CRYPTO_CACHE = None
+
+
+def _get_crypto():
+    global _CRYPTO_CACHE
+    if _CRYPTO_CACHE is not None:
+        return _CRYPTO_CACHE
+    try:
+        from cryptography.hazmat.primitives import hashes, hmac as crypto_hmac, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF, HKDFExpand
+    except ImportError:
+        check(False, "缺少 python3-cryptography（请安装: sudo apt install python3-cryptography）")
+    _CRYPTO_CACHE = (hashes, crypto_hmac, serialization, ec, Cipher, algorithms, modes, AESGCM, HKDF, HKDFExpand)
+    return _CRYPTO_CACHE
 
 PROFILE_SYMMETRIC = 1
 LZFSE = ord("e")
@@ -55,12 +67,14 @@ def check(ok, what):
 
 
 def _hpke_extract(salt, ikm):
+    hashes, crypto_hmac = _get_crypto()[:2]
     h = crypto_hmac.HMAC(salt or b"\0" * 32, hashes.SHA256())
     h.update(ikm)
     return h.finalize()
 
 
 def _hpke_expand(prk, info, length):
+    hashes, crypto_hmac = _get_crypto()[:2]
     out, t, i = b"", b"", 1
     while len(out) < length:
         h = crypto_hmac.HMAC(prk, hashes.SHA256())
@@ -99,6 +113,7 @@ def fetch_aea_key_from_auth(auth):
             time.sleep(1.0 * (attempt + 1))
     check(pem is not None, f"无法从 wkms-public.apple.com 获取公钥: {last_err}")
 
+    _, _, serialization, ec, _, _, _, AESGCM, _, _ = _get_crypto()
     sk = serialization.load_pem_private_key(pem, None)
     enc = base64.b64decode(response["enc-request"])
     ct = base64.b64decode(response["wrapped-key"])
@@ -124,6 +139,7 @@ def fetch_aea_key_from_auth(auth):
 
 
 def _hkdf(key, info, length=80, salt=None):
+    hashes, _, _, _, _, _, _, _, HKDF, _ = _get_crypto()
     return HKDF(hashes.SHA256(), length, salt, info).derive(key)
 
 
@@ -132,6 +148,7 @@ def _header_key(material):
 
 
 def _ctr_decrypt(key, iv, data):
+    _, _, _, _, Cipher, algorithms, modes, _, _, _ = _get_crypto()
     decryptor = Cipher(algorithms.AES(key), modes.CTR(iv)).decryptor()
     return decryptor.update(data) + decryptor.finalize()
 
@@ -147,14 +164,30 @@ def _load_lzfse_fn():
     args = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p]
     path = ctypes.util.find_library("compression")
     if path:
-        fn = ctypes.CDLL(path).compression_decode_buffe
+        fn = ctypes.CDLL(path).compression_decode_buffer
         fn.argtypes = args + [ctypes.c_int]
         fn.restype = ctypes.c_size_t
         extra = (0x801,)
     else:
-        path = ctypes.util.find_library("lzfse")
-        check(path is not None, "缺少 LZFSE 解压库（请安装: sudo apt install liblzfse1）")
-        fn = ctypes.CDLL(path).lzfse_decode_buffe
+        lib = None
+        cands = []
+        found = ctypes.util.find_library("lzfse")
+        if found:
+            cands.append(found)
+        cands.extend([
+            "liblzfse.so.1",
+            "liblzfse.so",
+            "/lib/x86_64-linux-gnu/liblzfse.so.1",
+            "/usr/lib/x86_64-linux-gnu/liblzfse.so.1",
+        ])
+        for cand in cands:
+            try:
+                lib = ctypes.CDLL(cand)
+                break
+            except OSError:
+                continue
+        check(lib is not None, "缺少 LZFSE 解压库（请安装: sudo apt install liblzfse1）")
+        fn = lib.lzfse_decode_buffer
         fn.argtypes = args
         fn.restype = ctypes.c_size_t
         extra = ()
@@ -301,6 +334,8 @@ def cmd_decrypt(args):
         cluster = 0
         last_emit = 0.0
         t_dec = time.monotonic()
+
+        hashes, _, _, _, _, _, _, _, _, HKDFExpand = _get_crypto()
 
         def process_segment(task):
             prk_c, index, plain_size, stored_size, data, want_hash, expected_mac = task
@@ -470,18 +505,66 @@ def cmd_run_7z(args):
                 if idx_r < 0 and idx_n < 0:
                     break
                 if idx_r >= 0 and (idx_n < 0 or idx_r < idx_n):
-                    sep = idx_
+                    sep = idx_r
                     skip = 2 if (idx_r + 1 < len(buf) and buf[idx_r + 1 : idx_r + 2] == b"\n") else 1
                 else:
                     sep = idx_n
                     skip = 1
                 line_b = bytes(buf[:sep])
                 del buf[: sep + skip]
-                text = line_b.decode("utf-8", errors="replace").strip()
+                raw_text = line_b.decode("utf-8", errors="replace")
+                # 7-Zip -bsp1 uses \x08 backspaces to erase progress text before final status lines
+                # such as "Everything is Ok" or "ERROR: ...". Emit progress from pre-\x08 segments
+                # and apply backspaces so final status/error lines are never swallowed from logf.
+                if "\x08" in raw_text:
+                    for part in raw_text.split("\x08"):
+                        pm = pct_re.match(part.strip())
+                        if pm:
+                            sub = min(100, int(pm.group(1)))
+                            now = time.monotonic()
+                            if sub != last_pct and (now - last_emit >= 0.35 or sub == 100):
+                                elapsed = now - t0
+                                emit_progress(
+                                    map_pct(p_start, p_end, sub / 100.0),
+                                    f"{label}: 7z 解包 {sub}%（已耗时 {elapsed:.0f}s）",
+                                )
+                                last_emit = now
+                                last_pct = sub
+                    chars = []
+                    cur = 0
+                    for ch in raw_text:
+                        if ch == "\x08":
+                            if cur > 0:
+                                cur -= 1
+                        else:
+                            if cur < len(chars):
+                                chars[cur] = ch
+                            else:
+                                chars.append(ch)
+                            cur += 1
+                    text = "".join(chars).strip()
+                    if not text:
+                        continue
+                    m = pct_re.match(text)
+                    if m and not re.search(r"[A-Za-z]", text[m.end():]):
+                        sub = min(100, int(m.group(1)))
+                        now = time.monotonic()
+                        if sub != last_pct and (now - last_emit >= 0.35 or sub == 100):
+                            elapsed = now - t0
+                            emit_progress(
+                                map_pct(p_start, p_end, sub / 100.0),
+                                f"{label}: 7z 解包 {sub}%（已耗时 {elapsed:.0f}s）",
+                            )
+                            last_emit = now
+                            last_pct = sub
+                        continue
+                    logf.write((text + "\n").encode("utf-8"))
+                    continue
+                text = raw_text.strip()
                 if not text:
                     continue
                 m = pct_re.match(text)
-                if m:
+                if m and not re.search(r"[A-Za-z]", text[m.end():]):
                     sub = min(100, int(m.group(1)))
                     now = time.monotonic()
                     if sub != last_pct and (now - last_emit >= 0.35 or sub == 100):

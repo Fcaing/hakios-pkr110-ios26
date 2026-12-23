@@ -138,7 +138,7 @@ fi
 # 检测高速 Python 多线程 AEA 解密路径（python3-cryptography + liblzfse1）
 FAST_AEA=0
 if [ -f "$HERE/fast_aea_decrypt.py" ] && \
-   python3 -c 'import cryptography, ctypes.util; assert ctypes.util.find_library("lzfse")' >/dev/null 2>&1; then
+   python3 -c 'import cryptography, ctypes, ctypes.util; lib = ctypes.CDLL(ctypes.util.find_library("lzfse") or "liblzfse.so.1"); assert hasattr(lib, "lzfse_decode_buffer")' >/dev/null 2>&1; then
     FAST_AEA=1
     echo "  解密引擎  : fast_aea_decrypt.py（多线程 · 零拷贝直读）"
 else
@@ -270,10 +270,11 @@ unpack_payload() {
     [ -s "$img" ] || { echo "ERROR: 解密/提取后镜像为空: $rel" >&2; return 1; }
 
     local logf="$WORK/7z-${name//\//_}.log"
+    local zrc=0
     python3 -u "$HERE/fast_aea_decrypt.py" run-7z \
         --archive "$img" --out "$dest" --log "$logf" \
         --progress-start "$p_ex0" --progress-end "$p_ex1" \
-        --label "解包 $name" || true
+        --label "解包 $name" || zrc=$?
 
     if [ "$KEEP_DMG" = "1" ]; then
         mkdir -p "$STAGE_DIR/dmgs"
@@ -287,10 +288,20 @@ unpack_payload() {
         rm -f "$img"
     fi
 
+    if [ ! -s "$logf" ]; then
+        echo "ERROR: 7z 解包未生成日志（run-7z 退出码 $zrc），请检查 fast_aea_decrypt.py 与 7z 环境。" >&2
+        exit 1
+    fi
     if ! grep -q '^Everything is Ok' "$logf"; then
         if grep -E '^ERROR' "$logf" | grep -v -e 'link .*was ignored' -e 'Unsupported Method' | grep -q .; then
-            echo "ERROR: 7z 解包失败（请确认 7z 版本 ≥23 支持 APFS）：" >&2
+            echo "ERROR: 7z 解包失败（退出码 $zrc，请确认 7z 版本 ≥23 支持 APFS）：" >&2
             grep -E '^ERROR' "$logf" | head -n 20 >&2
+            exit 1
+        fi
+        if { [ "$zrc" -ne 0 ] && ! grep -q -e 'link .*was ignored' -e 'Unsupported Method' "$logf"; } \
+           || [ -z "$(ls -A "$dest" 2>/dev/null)" ]; then
+            echo "ERROR: 7z 解包异常终止（退出码 $zrc），日志末尾：" >&2
+            tail -n 20 "$logf" >&2
             exit 1
         fi
     fi

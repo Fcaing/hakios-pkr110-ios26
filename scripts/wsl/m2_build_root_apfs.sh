@@ -1,5 +1,5 @@
 set -euo pipefail
-H=<WORKSPACE_DIR>
+H="${WORKSPACE_DIR:-/root/pkr110-oneclick}"
 REL=/root/k90-port/release-v026/hackios-k90-v0.2.6
 IPSW=/root/k90-port/ipsw-v57
 FW="$H/phone/fw-pkr110"
