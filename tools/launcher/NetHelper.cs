@@ -1,5 +1,7 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Text;
@@ -18,8 +20,32 @@ namespace Pkr110Launcher
         public string Note;
     }
 
+    public class GitHubUpdateInfo
+    {
+        public bool Success;
+        public bool HasUpdate;
+        public string Reason;
+        public string LocalTag;
+        public string LocalBuildUtc;
+        public string RemoteTag;
+        public string RemoteReleaseUrl;
+        public string RemoteAssetName;
+        public string RemoteAssetUrl;
+        public long RemoteAssetSize;
+        public string RemoteUpdatedUtc;
+        public string RemoteCommitShort;
+        public string RemoteCommitMessage;
+        public string ReleaseHighlights;
+        public string ErrorMessage;
+    }
+
     public static class NetHelper
     {
+        public const string GitHubRepo = "Fcaing/hakios-pkr110-ios26";
+        public const string GitHubReleasesPage = "https://github.com/Fcaing/hakios-pkr110-ios26/releases";
+        public const string AppCurrentTag = "v1.0.0-stage58i";
+        public const string AppBuildUtc = "2026-12-23T18:29:15Z";
+
         static NetHelper()
         {
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
@@ -29,11 +55,16 @@ namespace Pkr110Launcher
 
         private static string HttpGet(string url)
         {
+            return HttpGet(url, 20000);
+        }
+
+        private static string HttpGet(string url, int timeoutMs)
+        {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
             req.UserAgent = "hakios-pkr110-ios26-launcher/1.0";
-            req.Timeout = 20000;
-            req.ReadWriteTimeout = 20000;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
             using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
             using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
             {
@@ -119,6 +150,216 @@ namespace Pkr110Launcher
                 catch { }
             }
             return null;
+        }
+
+        private static bool TryParseUtcIso(string iso, out DateTime dtUtc)
+        {
+            dtUtc = DateTime.MinValue;
+            if (string.IsNullOrEmpty(iso)) return false;
+            return DateTime.TryParse(
+                iso.Trim(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,
+                out dtUtc);
+        }
+
+        private static string GetDictString(Dictionary<string, object> d, string key)
+        {
+            if (d == null || !d.ContainsKey(key) || d[key] == null) return "";
+            return Convert.ToString(d[key]);
+        }
+
+        public static bool EvaluateUpdate(
+            string localTag,
+            string localBuildUtc,
+            string remoteTag,
+            string remoteReleaseUtc,
+            string remoteCommitUtc,
+            string remoteCommitShort,
+            out string reason)
+        {
+            string lt = (localTag ?? "").Trim();
+            string rt = (remoteTag ?? "").Trim();
+            if (!string.IsNullOrEmpty(rt) && !string.Equals(rt, lt, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "发现新发行版 " + rt;
+                return true;
+            }
+
+            DateTime localDt;
+            if (!TryParseUtcIso(localBuildUtc, out localDt))
+            {
+                reason = "当前已是最新版本";
+                return false;
+            }
+            DateTime threshold = localDt.AddMinutes(20);
+
+            DateTime relDt;
+            if (TryParseUtcIso(remoteReleaseUtc, out relDt) && relDt > threshold)
+            {
+                reason = "发行版资源包已更新";
+                return true;
+            }
+
+            DateTime commitDt;
+            if (TryParseUtcIso(remoteCommitUtc, out commitDt) && commitDt > threshold)
+            {
+                reason = string.IsNullOrEmpty(remoteCommitShort)
+                    ? "GitHub 主分支有新提交"
+                    : ("GitHub 主分支有新修复 (" + remoteCommitShort + ")");
+                return true;
+            }
+
+            reason = "当前已是最新版本";
+            return false;
+        }
+
+        private static string ExtractReleaseHighlights(string body)
+        {
+            if (string.IsNullOrEmpty(body)) return "";
+            string[] lines = body.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            List<string> picked = new List<string>();
+            bool inSection = false;
+            bool sawSection = false;
+            foreach (string raw in lines)
+            {
+                string ln = raw.Trim();
+                if (ln.StartsWith("## ", StringComparison.Ordinal))
+                {
+                    if (ln.IndexOf("更新重点", StringComparison.Ordinal) >= 0)
+                    {
+                        inSection = true;
+                        sawSection = true;
+                        continue;
+                    }
+                    if (inSection) break;
+                    continue;
+                }
+                if (inSection && (ln.StartsWith("- ", StringComparison.Ordinal) || ln.StartsWith("* ", StringComparison.Ordinal) || ln.StartsWith("• ", StringComparison.Ordinal)))
+                {
+                    string item = ln.Substring(2).Replace("**", "").Replace("`", "").Trim();
+                    if (item.Length > 90) item = item.Substring(0, 87) + "...";
+                    picked.Add("• " + item);
+                    if (picked.Count >= 4) break;
+                }
+            }
+            if (!sawSection || picked.Count == 0)
+            {
+                foreach (string raw in lines)
+                {
+                    string ln = raw.Trim();
+                    if (ln.StartsWith("#", StringComparison.Ordinal) || ln.StartsWith("---", StringComparison.Ordinal)) continue;
+                    string item = ln.TrimStart('-', '*', '•', ' ').Replace("**", "").Replace("`", "").Trim();
+                    if (item.Length == 0) continue;
+                    if (item.Length > 90) item = item.Substring(0, 87) + "...";
+                    picked.Add("• " + item);
+                    if (picked.Count >= 4) break;
+                }
+            }
+            return string.Join("\n", picked.ToArray());
+        }
+
+        public static GitHubUpdateInfo QueryGitHubUpdate()
+        {
+            GitHubUpdateInfo info = new GitHubUpdateInfo();
+            info.LocalTag = AppCurrentTag;
+            info.LocalBuildUtc = AppBuildUtc;
+            info.RemoteReleaseUrl = GitHubReleasesPage;
+
+            JavaScriptSerializer ser = new JavaScriptSerializer();
+            string relUtc = "";
+            string commitUtc = "";
+            bool gotRelease = false;
+            bool gotCommit = false;
+            string lastErr = "";
+
+            try
+            {
+                string json = HttpGet("https://api.github.com/repos/" + GitHubRepo + "/releases/latest", 8000);
+                Dictionary<string, object> rel = ser.Deserialize<Dictionary<string, object>>(json);
+                if (rel != null)
+                {
+                    gotRelease = true;
+                    info.RemoteTag = GetDictString(rel, "tag_name");
+                    string htmlUrl = GetDictString(rel, "html_url");
+                    if (!string.IsNullOrEmpty(htmlUrl)) info.RemoteReleaseUrl = htmlUrl;
+                    relUtc = GetDictString(rel, "published_at");
+                    info.ReleaseHighlights = ExtractReleaseHighlights(GetDictString(rel, "body"));
+
+                    DateTime bestRelDt;
+                    bool hasBestRel = TryParseUtcIso(relUtc, out bestRelDt);
+                    if (rel.ContainsKey("assets") && rel["assets"] is IList)
+                    {
+                        foreach (object aObj in (IList)rel["assets"])
+                        {
+                            Dictionary<string, object> a = aObj as Dictionary<string, object>;
+                            if (a == null) continue;
+                            string name = GetDictString(a, "name");
+                            if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+                            info.RemoteAssetName = name;
+                            info.RemoteAssetUrl = GetDictString(a, "browser_download_url");
+                            try { if (a.ContainsKey("size") && a["size"] != null) info.RemoteAssetSize = Convert.ToInt64(a["size"]); } catch { }
+                            string aUpd = GetDictString(a, "updated_at");
+                            DateTime aDt;
+                            if (TryParseUtcIso(aUpd, out aDt) && (!hasBestRel || aDt > bestRelDt))
+                            {
+                                relUtc = aUpd;
+                                bestRelDt = aDt;
+                                hasBestRel = true;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            catch (WebException wex)
+            {
+                HttpWebResponse resp = wex.Response as HttpWebResponse;
+                if (resp != null && (int)resp.StatusCode == 403) lastErr = "GitHub API 访问受限（403 限流）";
+                else if (wex.Status == WebExceptionStatus.Timeout) lastErr = "连接 GitHub 超时";
+                else lastErr = "无法连接 GitHub（" + wex.Message + "）";
+            }
+            catch (Exception ex) { lastErr = "解析发行版信息失败：" + ex.Message; }
+
+            try
+            {
+                string json = HttpGet("https://api.github.com/repos/" + GitHubRepo + "/commits/main", 8000);
+                Dictionary<string, object> cObj = ser.Deserialize<Dictionary<string, object>>(json);
+                if (cObj != null)
+                {
+                    gotCommit = true;
+                    string sha = GetDictString(cObj, "sha");
+                    if (sha.Length > 7) sha = sha.Substring(0, 7);
+                    info.RemoteCommitShort = sha;
+                    if (cObj.ContainsKey("commit") && cObj["commit"] is Dictionary<string, object>)
+                    {
+                        Dictionary<string, object> commit = (Dictionary<string, object>)cObj["commit"];
+                        string msg = GetDictString(commit, "message");
+                        int nl = msg.IndexOfAny(new char[] { '\r', '\n' });
+                        info.RemoteCommitMessage = (nl >= 0 ? msg.Substring(0, nl) : msg).Trim();
+                        if (commit.ContainsKey("committer") && commit["committer"] is Dictionary<string, object>)
+                            commitUtc = GetDictString((Dictionary<string, object>)commit["committer"], "date");
+                    }
+                }
+            }
+            catch (Exception ex) { if (string.IsNullOrEmpty(lastErr)) lastErr = "无法读取主分支提交：" + ex.Message; }
+
+            if (!gotRelease && !gotCommit)
+            {
+                info.Success = false;
+                info.ErrorMessage = string.IsNullOrEmpty(lastErr) ? "无法连接 GitHub 检查更新" : lastErr;
+                return info;
+            }
+
+            info.Success = true;
+            DateTime rDt, cDt;
+            bool hasR = TryParseUtcIso(relUtc, out rDt);
+            bool hasC = TryParseUtcIso(commitUtc, out cDt);
+            info.RemoteUpdatedUtc = (hasC && (!hasR || cDt > rDt)) ? commitUtc : relUtc;
+            string reason;
+            info.HasUpdate = EvaluateUpdate(info.LocalTag, info.LocalBuildUtc, info.RemoteTag, relUtc, commitUtc, info.RemoteCommitShort, out reason);
+            info.Reason = reason;
+            return info;
         }
 
         public static long ParseContentRangeTotal(string contentRange)
@@ -510,6 +751,25 @@ namespace Pkr110Launcher
                 try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { }
             }
             Console.WriteLine("NETHELPER MULTITHREAD SELF-TEST OK");
+
+            string r;
+            if (!EvaluateUpdate("v1.0.0-stage58i", "2026-12-23T18:00:00Z", "v1.0.1-stage59", "2026-12-23T18:00:00Z", "", "", out r))
+            {
+                Console.WriteLine("NETHELPER FAIL: update check new tag"); return 11;
+            }
+            if (!EvaluateUpdate("v1.0.0-stage58i", "2026-12-23T18:00:00Z", "v1.0.0-stage58i", "2026-12-23T18:30:00Z", "", "abc1234", out r))
+            {
+                Console.WriteLine("NETHELPER FAIL: update check newer timestamp"); return 11;
+            }
+            if (EvaluateUpdate("v1.0.0-stage58i", "2026-12-23T18:00:00Z", "v1.0.0-stage58i", "2026-12-23T18:05:00Z", "2026-12-23T18:10:00Z", "abc1234", out r))
+            {
+                Console.WriteLine("NETHELPER FAIL: update check grace window false positive"); return 11;
+            }
+            if (EvaluateUpdate("v1.0.0-stage58i", "2026-12-23T18:00:00Z", "v1.0.0-stage58i", "2026-12-23T17:50:00Z", "2026-12-23T18:00:00Z", "abc1234", out r))
+            {
+                Console.WriteLine("NETHELPER FAIL: update check older/equal false positive"); return 11;
+            }
+            Console.WriteLine("NETHELPER GITHUB UPDATE SELF-TEST OK (4/4)");
             return 0;
         }
     }

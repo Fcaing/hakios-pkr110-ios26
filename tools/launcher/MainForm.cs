@@ -36,15 +36,20 @@ namespace Pkr110Launcher
         private ModernButton btnRebootIos;
         private ModernButton btnSwitchAndroid;
         private ModernButton btnRefreshStatus;
+        private ModernButton btnUpdatePill;
         private ModernButton btnRun;
         private ModernButton btnSkip;
         private ModernButton btnPrev;
         private ModernButton btnNext;
         private ModernButton btnRestoreStock;
         private ModernButton btnCleanAll;
+        private ModernButton btnCheckUpdate;
         private ModernButton btnOpenPdf;
         private ModernButton btnOpenDisclaimer;
         private ModernButton btnClearLog;
+
+        private GitHubUpdateInfo latestUpdateInfo = null;
+        private bool checkingUpdate = false;
 
         public MainForm(string repoRoot) : this(repoRoot, false)
         {
@@ -85,6 +90,7 @@ namespace Pkr110Launcher
                 Shown += delegate {
                     RefreshDeviceStatusAsync(false);
                     DetectInitialStepStatesAsync();
+                    CheckGitHubUpdateAsync(false);
                 };
             }
         }
@@ -154,6 +160,14 @@ namespace Pkr110Launcher
             };
             btnRefreshStatus.Click += delegate { RefreshDeviceStatusAsync(true); };
 
+            btnUpdatePill = new ModernButton {
+                Text = "发现新版本 · 点击查看", Size = new Size(240, 22), Visible = false,
+                FillColor = Color.FromArgb(217, 119, 6), HoverColor = Color.FromArgb(245, 158, 11),
+                BorderColor = Color.FromArgb(253, 224, 71), ForeColor = Color.White,
+                CornerRadius = 10, Font = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Bold)
+            };
+            btnUpdatePill.Click += delegate { ShowUpdateDialog(latestUpdateInfo); };
+
             Action layoutHeaderButtons = delegate {
                 int right = header.ClientSize.Width - 16;
                 int y = (header.ClientSize.Height - 3 - btnRebootIos.Height) / 2;
@@ -161,9 +175,13 @@ namespace Pkr110Launcher
                 btnSwitchAndroid.Location = new Point(btnRefreshStatus.Left - 6 - btnSwitchAndroid.Width, y);
                 btnRebootIos.Location = new Point(btnSwitchAndroid.Left - 6 - btnRebootIos.Width, y);
                 btnInstallIpa.Location = new Point(btnRebootIos.Left - 6 - btnInstallIpa.Width, y);
+                int pillX = lblDeviceBadge.Right + 8;
+                int maxPillW = Math.Max(140, btnInstallIpa.Left - 10 - pillX);
+                btnUpdatePill.Location = new Point(pillX, 62);
+                btnUpdatePill.Size = new Size(Math.Min(290, maxPillW), 22);
             };
             header.Resize += delegate { layoutHeaderButtons(); };
-            header.Controls.AddRange(new Control[] { hTitle, lblSlotBanner, lblDeviceBadge, btnInstallIpa, btnRebootIos, btnSwitchAndroid, btnRefreshStatus });
+            header.Controls.AddRange(new Control[] { hTitle, lblSlotBanner, lblDeviceBadge, btnUpdatePill, btnInstallIpa, btnRebootIos, btnSwitchAndroid, btnRefreshStatus });
             Controls.Add(header);
             layoutHeaderButtons();
 
@@ -214,7 +232,27 @@ namespace Pkr110Launcher
                 if (!busy && stepList.SelectedIndex >= 0 && stepList.SelectedIndex != currentIdx)
                     SelectStep(stepList.SelectedIndex);
             };
+            Panel sideFooter = new Panel { Dock = DockStyle.Bottom, Height = 62, BackColor = Color.White };
+            sideFooter.Paint += delegate(object s, PaintEventArgs pe) {
+                using (Pen p = new Pen(UiTheme.CardBorder, 1f))
+                    pe.Graphics.DrawLine(p, 0, 0, sideFooter.Width, 0);
+            };
+            Label lblVer = new Label {
+                Text = "当前版本\n" + NetHelper.AppCurrentTag,
+                Location = new Point(14, 13), Size = new Size(160, 36),
+                BackColor = Color.White, ForeColor = UiTheme.TextSecondary,
+                Font = new Font("Microsoft YaHei UI", 7.9f, FontStyle.Regular)
+            };
+            btnCheckUpdate = new ModernButton {
+                Text = "检查更新", Location = new Point(190, 14), Size = new Size(94, 34),
+                FillColor = Color.FromArgb(241, 245, 249), ForeColor = UiTheme.TextPrimary, BorderColor = UiTheme.CardBorder,
+                Font = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Regular)
+            };
+            btnCheckUpdate.Click += delegate { CheckGitHubUpdateAsync(true); };
+            sideFooter.Controls.AddRange(new Control[] { lblVer, btnCheckUpdate });
+
             panel.Controls.Add(stepList);
+            panel.Controls.Add(sideFooter);
             panel.Controls.Add(sideHeader);
         }
 
@@ -587,8 +625,8 @@ namespace Pkr110Launcher
             }
             else if (id == "shrink")
             {
-                Label l = new Label { Text = "分配给 iOS 的总容量 (GiB，保留 ≥32 GiB 安卓空间):", Location = new Point(14, 16), AutoSize = true, BackColor = optBg };
-                NumericUpDown num = new NumericUpDown { Minimum = 32, Maximum = 512, Value = ctx.IosGib, Location = new Point(328, 13), Size = new Size(76, 24) };
+                Label l = new Label { Text = "分配给 iOS 的总容量 (GiB，支持任意容量，保留 ≥32 GiB 安卓空间):", Location = new Point(14, 16), AutoSize = true, BackColor = optBg };
+                NumericUpDown num = new NumericUpDown { Minimum = 32, Maximum = 900, Value = Math.Max(32, Math.Min(900, ctx.IosGib)), Location = new Point(408, 13), Size = new Size(76, 24) };
                 num.ValueChanged += delegate { ctx.IosGib = (int)num.Value; };
                 optPanel.Controls.Add(l); optPanel.Controls.Add(num);
             }
@@ -1481,6 +1519,114 @@ namespace Pkr110Launcher
             });
             th.IsBackground = true;
             th.Start();
+        }
+
+        private void CheckGitHubUpdateAsync(bool manual)
+        {
+            if (checkingUpdate) return;
+            checkingUpdate = true;
+            if (manual && btnCheckUpdate != null)
+            {
+                btnCheckUpdate.Enabled = false;
+                btnCheckUpdate.Text = "检测中...";
+            }
+            Thread th = new Thread(delegate() {
+                GitHubUpdateInfo info = NetHelper.QueryGitHubUpdate();
+                try
+                {
+                    BeginInvoke(new Action(delegate() {
+                        checkingUpdate = false;
+                        if (btnCheckUpdate != null) btnCheckUpdate.Enabled = true;
+
+                        if (info != null && info.Success && info.HasUpdate)
+                        {
+                            latestUpdateInfo = info;
+                            string labelVer = !string.IsNullOrEmpty(info.RemoteTag)
+                                ? info.RemoteTag
+                                : (string.IsNullOrEmpty(info.RemoteCommitShort) ? "最新" : info.RemoteCommitShort);
+                            if (btnUpdatePill != null)
+                            {
+                                btnUpdatePill.Text = "发现新版本: " + labelVer + " · 点击更新";
+                                btnUpdatePill.Visible = true;
+                            }
+                            if (btnCheckUpdate != null)
+                            {
+                                btnCheckUpdate.Text = "有新版本";
+                                btnCheckUpdate.FillColor = Color.FromArgb(255, 247, 237);
+                                btnCheckUpdate.ForeColor = Color.FromArgb(194, 65, 12);
+                                btnCheckUpdate.BorderColor = Color.FromArgb(251, 146, 60);
+                                btnCheckUpdate.Invalidate();
+                            }
+                            AppendLog("[更新提示] GitHub 发现新版本（" + info.Reason + "）— 点击顶部橙色提示或底部「有新版本」查看下载链接。");
+                            if (manual) ShowUpdateDialog(info);
+                        }
+                        else if (info != null && info.Success)
+                        {
+                            latestUpdateInfo = info;
+                            if (btnUpdatePill != null) btnUpdatePill.Visible = false;
+                            if (btnCheckUpdate != null) btnCheckUpdate.Text = "检查更新";
+                            if (manual)
+                            {
+                                string verLine = "当前版本：" + info.LocalTag + "（构建时间 " + info.LocalBuildUtc + "）\n"
+                                    + "GitHub 最新：" + (string.IsNullOrEmpty(info.RemoteTag) ? info.LocalTag : info.RemoteTag)
+                                    + (string.IsNullOrEmpty(info.RemoteCommitShort) ? "" : ("（提交 " + info.RemoteCommitShort + "）")) + "\n"
+                                    + (string.IsNullOrEmpty(info.RemoteUpdatedUtc) ? "" : ("远端更新时间：" + info.RemoteUpdatedUtc + "\n"))
+                                    + "\n当前已是最新版本！是否仍要打开 GitHub 发行版页面查看？";
+                                if (MessageBox.Show(this, verLine, "检查更新 — 已是最新", MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                                {
+                                    OpenUrlInBrowser(string.IsNullOrEmpty(info.RemoteReleaseUrl) ? NetHelper.GitHubReleasesPage : info.RemoteReleaseUrl);
+                                }
+                            }
+                        }
+                        else
+                        {
+                            if (btnCheckUpdate != null) btnCheckUpdate.Text = (latestUpdateInfo != null && latestUpdateInfo.HasUpdate) ? "有新版本" : "检查更新";
+                            string errMsg = (info == null || string.IsNullOrEmpty(info.ErrorMessage)) ? "无法连接 GitHub" : info.ErrorMessage;
+                            if (manual)
+                            {
+                                if (MessageBox.Show(this, "检查 GitHub 更新失败：\n" + errMsg + "\n\n是否直接在浏览器中打开发行版页面查看？", "检查更新失败", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                                    OpenUrlInBrowser(NetHelper.GitHubReleasesPage);
+                            }
+                            else
+                            {
+                                AppendLog("[提示] 自动检查 GitHub 更新跳过：" + errMsg);
+                            }
+                        }
+                    }));
+                }
+                catch { checkingUpdate = false; }
+            });
+            th.IsBackground = true;
+            th.Start();
+        }
+
+        private void ShowUpdateDialog(GitHubUpdateInfo info)
+        {
+            if (info == null) { CheckGitHubUpdateAsync(true); return; }
+            string sizeLine = "";
+            if (info.RemoteAssetSize > 0)
+                sizeLine = string.Format("资源包：{0}（{1:0.0} MiB）\n", info.RemoteAssetName, info.RemoteAssetSize / 1048576.0);
+            string commitLine = "";
+            if (!string.IsNullOrEmpty(info.RemoteCommitShort))
+                commitLine = "最新提交：" + info.RemoteCommitShort + (string.IsNullOrEmpty(info.RemoteCommitMessage) ? "" : (" - " + info.RemoteCommitMessage)) + "\n";
+            string body = "检测到 GitHub 仓库有更新！\n\n"
+                + "原因：" + info.Reason + "\n"
+                + "本地版本：" + info.LocalTag + "（" + info.LocalBuildUtc + "）\n"
+                + "GitHub 最新：" + (string.IsNullOrEmpty(info.RemoteTag) ? info.LocalTag : info.RemoteTag)
+                + (string.IsNullOrEmpty(info.RemoteUpdatedUtc) ? "" : ("（" + info.RemoteUpdatedUtc + "）")) + "\n"
+                + commitLine + sizeLine;
+            if (!string.IsNullOrEmpty(info.ReleaseHighlights))
+                body += "\n更新重点：\n" + info.ReleaseHighlights + "\n";
+            body += "\n是否立即在浏览器中打开 GitHub 发行版页面下载最新版本？";
+            string targetUrl = string.IsNullOrEmpty(info.RemoteReleaseUrl) ? NetHelper.GitHubReleasesPage : info.RemoteReleaseUrl;
+            if (MessageBox.Show(this, body, "发现 GitHub 新版本", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                OpenUrlInBrowser(targetUrl);
+        }
+
+        private void OpenUrlInBrowser(string url)
+        {
+            try { Process.Start(url); }
+            catch (Exception ex) { MessageBox.Show(this, "无法打开浏览器: " + ex.Message + "\n地址: " + url, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
         private void OpenRepoFile(string relPath)
