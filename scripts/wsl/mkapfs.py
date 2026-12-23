@@ -31,6 +31,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import os
+import shutil
 import stat
 import struct
 import sys
@@ -906,50 +907,92 @@ class Container:
         t_write = time.monotonic()
         last_emit = 0.0
         prange = getattr(self, 'progress_range', None)
+        cur_src = path
+        needed_bytes = total_bytes + len(blocks) * BS + (256 << 20)
+        if total_bytes > (256 << 20):
+            out_dir = os.path.dirname(os.path.abspath(path)) or '.'
+            try:
+                usage = shutil.disk_usage(out_dir)
+                if usage.free < needed_bytes:
+                    raise SystemExit(
+                        'ERROR: mkapfs.py: 磁盘可用空间不足，无法组装 APFS 镜像！\n'
+                        '  目标路径: %s\n'
+                        '  预计需要: %.2f GiB（含 256 MiB 安全余量）\n'
+                        '  当前可用: %.2f GiB\n'
+                        '  建议: 清理 Windows/WSL2 磁盘空间后重试，或在步骤 4 取消勾选「额外组装单容器 APFS」。'
+                        % (path, needed_bytes / 1073741824.0, usage.free / 1073741824.0)
+                    )
+            except OSError:
+                pass
         if prange:
             _emit_progress(prange, 0.35, 'APFS 组装: 开始写入数据区 (%.0f MB)' % (total_bytes / 1048576.0))
-        with open(path, 'wb', buffering=8 << 20) as f:
-            f.truncate(bc * BS)
-            for bno in sorted(blocks):
-                f.seek(bno * BS)
-                f.write(blocks[bno])
-            for v in self.vols:
-                for sid, (start, n) in sorted(v.extents.items(), key=lambda e: e[1][0]):
-                    kind, where, size = v.data[sid]
-                    f.seek(start * BS)
-                    if kind == 'file':
-                        with open(where, 'rb') as src:
-                            left = size
-                            while left > 0:
-                                chunk = src.read(min(left, 1 << 22))
-                                if not chunk:
-                                    raise RuntimeError('%s is shorter than it was' % where)
-                                f.write(chunk)
-                                left -= len(chunk)
-                                written_bytes += len(chunk)
-                                if prange:
-                                    now = time.monotonic()
-                                    if now - last_emit >= 0.4:
-                                        el = max(now - t_write, 0.001)
-                                        mb = written_bytes / 1048576.0
-                                        tmb = total_bytes / 1048576.0
-                                        frac = 0.35 + 0.65 * (written_bytes / float(total_bytes) if total_bytes else 1.0)
-                                        _emit_progress(prange, frac, 'APFS 组装: 写入 %.0f/%.0f MB (%.1f MB/s)' % (mb, tmb, mb / el))
-                                        last_emit = now
-                    else:
-                        v.spool.seek(where)
-                        buf = v.spool.read(size)
-                        f.write(buf)
-                        written_bytes += len(buf)
-                        if prange:
-                            now = time.monotonic()
-                            if now - last_emit >= 0.4:
-                                el = max(now - t_write, 0.001)
-                                mb = written_bytes / 1048576.0
-                                tmb = total_bytes / 1048576.0
-                                frac = 0.35 + 0.65 * (written_bytes / float(total_bytes) if total_bytes else 1.0)
-                                _emit_progress(prange, frac, 'APFS 组装: 写入 %.0f/%.0f MB (%.1f MB/s)' % (mb, tmb, mb / el))
-                                last_emit = now
+        try:
+            with open(path, 'wb', buffering=8 << 20) as f:
+                f.truncate(bc * BS)
+                for bno in sorted(blocks):
+                    f.seek(bno * BS)
+                    f.write(blocks[bno])
+                for v in self.vols:
+                    for sid, (start, n) in sorted(v.extents.items(), key=lambda e: e[1][0]):
+                        kind, where, size = v.data[sid]
+                        f.seek(start * BS)
+                        if kind == 'file':
+                            cur_src = where
+                            with open(where, 'rb') as src:
+                                left = size
+                                while left > 0:
+                                    chunk = src.read(min(left, 1 << 22))
+                                    if not chunk:
+                                        raise RuntimeError('%s is shorter than it was' % where)
+                                    f.write(chunk)
+                                    left -= len(chunk)
+                                    written_bytes += len(chunk)
+                                    if prange:
+                                        now = time.monotonic()
+                                        if now - last_emit >= 0.4:
+                                            el = max(now - t_write, 0.001)
+                                            mb = written_bytes / 1048576.0
+                                            tmb = total_bytes / 1048576.0
+                                            frac = 0.35 + 0.65 * (written_bytes / float(total_bytes) if total_bytes else 1.0)
+                                            _emit_progress(prange, frac, 'APFS 组装: 写入 %.0f/%.0f MB (%.1f MB/s)' % (mb, tmb, mb / el))
+                                            last_emit = now
+                        else:
+                            cur_src = '<spool>'
+                            v.spool.seek(where)
+                            buf = v.spool.read(size)
+                            f.write(buf)
+                            written_bytes += len(buf)
+                            if prange:
+                                now = time.monotonic()
+                                if now - last_emit >= 0.4:
+                                    el = max(now - t_write, 0.001)
+                                    mb = written_bytes / 1048576.0
+                                    tmb = total_bytes / 1048576.0
+                                    frac = 0.35 + 0.65 * (written_bytes / float(total_bytes) if total_bytes else 1.0)
+                                    _emit_progress(prange, frac, 'APFS 组装: 写入 %.0f/%.0f MB (%.1f MB/s)' % (mb, tmb, mb / el))
+                                    last_emit = now
+        except OSError as e:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            free_gb_txt = '未知'
+            try:
+                out_dir = os.path.dirname(os.path.abspath(path)) or '.'
+                free_gb_txt = '%.2f GiB' % (shutil.disk_usage(out_dir).free / 1073741824.0)
+            except OSError:
+                pass
+            sys.stderr.write(
+                'ERROR: mkapfs.py: 写入/读取时发生 I/O 错误 [Errno %s] %s\n'
+                '  出错文件: %s\n'
+                '  已写入  : %.2f MiB / %.2f MiB\n'
+                '  当前可用: %s\n'
+                '  排查建议: 该错误通常由 WSL2 虚拟磁盘 (ext4.vhdx) 或 Windows 宿主机磁盘剩余空间耗尽引起；\n'
+                '            请释放至少 35–45 GiB 空间，或在步骤 4 保持默认模式（不勾选「额外组装单容器 APFS」）。\n'
+                % (e.errno, e.strerror, cur_src, written_bytes / 1048576.0, total_bytes / 1048576.0, free_gb_txt)
+            )
+            sys.stderr.flush()
+            sys.exit(1)
         if prange:
             _emit_progress(prange, 1.0, 'APFS 组装完成: %.0f MB' % (total_bytes / 1048576.0))
         return free_total

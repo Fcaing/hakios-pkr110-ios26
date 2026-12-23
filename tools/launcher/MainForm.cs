@@ -483,13 +483,13 @@ namespace Pkr110Launcher
                 Button bPick = new Button { Text = "选择本地 .ipsw", Location = new Point(12, 11), Size = new Size(124, 30) };
                 Label lInfo = new Label {
                     Text = string.IsNullOrEmpty(ctx.IpswPath)
-                        ? (hasLocalUnpackMeta ? "检测到本地解包缓存（将自动复用）" : "未选（优先沿用本地缓存）")
+                        ? (hasLocalUnpackMeta ? "检测到本地缓存（将自动复用）" : "未选（优先沿用本地缓存）")
                         : (hasLocalUnpackMeta ? ("有缓存 | " + Path.GetFileName(ctx.IpswPath)) : ("IPSW: " + Path.GetFileName(ctx.IpswPath))),
-                    Location = new Point(144, 16), Size = new Size(276, 20), AutoEllipsis = true, BackColor = optBg,
+                    Location = new Point(144, 16), Size = new Size(240, 20), AutoEllipsis = true, BackColor = optBg,
                     ForeColor = hasLocalUnpackMeta ? Color.FromArgb(22, 101, 52) : UiTheme.TextPrimary
                 };
-                CheckBox cbApfs = new CheckBox { Text = "同时组装 APFS 镜像", Checked = ctx.MakeApfs, Location = new Point(428, 15), AutoSize = true, BackColor = optBg };
-                CheckBox cbForce = new CheckBox { Text = "强制重解（忽略缓存）", Checked = ctx.ForceUnpackIpsw, Location = new Point(588, 15), AutoSize = true, BackColor = optBg };
+                CheckBox cbApfs = new CheckBox { Text = "额外组装单容器 APFS（可选，需 45G+）", Checked = ctx.MakeApfs, Location = new Point(392, 15), AutoSize = true, BackColor = optBg };
+                CheckBox cbForce = new CheckBox { Text = "强制重解（忽略缓存）", Checked = ctx.ForceUnpackIpsw, Location = new Point(646, 15), AutoSize = true, BackColor = optBg };
                 cbApfs.CheckedChanged += delegate { ctx.MakeApfs = cbApfs.Checked; };
                 cbForce.CheckedChanged += delegate { ctx.ForceUnpackIpsw = cbForce.Checked; };
                 bPick.Click += delegate {
@@ -904,10 +904,13 @@ namespace Pkr110Launcher
                 {
                     SetProgress(5, "正在检查本地是否已有解密解包过的 IPSW 缓存...");
                     UnpackedIpswCacheInfo cache = StepEngine.CheckUnpackedIpswCache(ctx, AppendLog);
-                    if (cache.HasUnpackedTree && cache.MatchesSelectedIpsw && (!ctx.MakeApfs || cache.HasWinApfs))
+                    if ((cache.HasDmgs || cache.HasUnpackedTree) && cache.MatchesSelectedIpsw && (!ctx.MakeApfs || cache.HasWinApfs))
                     {
-                        AppendLog(string.Format("[沿用缓存] 已检测到本地完整解包缓存（版本: {0}），跳过重复解包！", string.IsNullOrEmpty(cache.IosVersion) ? "未知" : cache.IosVersion));
-                        SetProgress(100, "已沿用本地解密解包缓存");
+                        AppendLog(string.Format("[沿用缓存] 已检测到本地完整缓存（DMG={0}，目录树={1}，版本={2}），跳过重复解密！",
+                            cache.HasDmgs ? "有" : "无",
+                            cache.HasUnpackedTree ? "完整" : "无",
+                            string.IsNullOrEmpty(cache.IosVersion) ? "未知" : cache.IosVersion));
+                        SetProgress(100, "已沿用本地 IPSW 缓存");
                         return true;
                     }
                 }

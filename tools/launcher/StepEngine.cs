@@ -32,7 +32,7 @@ namespace Pkr110Launcher
         public string TwrpPath = "";
         public string TwrpUrl = "";
         public bool TwrpBootOnly = false;
-        public bool MakeApfs = true;
+        public bool MakeApfs = false;
         public bool ForceUnpackIpsw = false;
         public bool ForceDownloadTwrp = false;
         public bool ForcePullPhone = false;
@@ -63,6 +63,7 @@ namespace Pkr110Launcher
 
     public class UnpackedIpswCacheInfo
     {
+        public bool HasDmgs = false;
         public bool HasUnpackedTree = false;
         public bool HasWinApfs = false;
         public bool HasWslApfs = false;
@@ -162,10 +163,10 @@ namespace Pkr110Launcher
                 Risks = "文件体积约 10.7 GB，请确保硬盘空间充足；本工具仅从官方地址下载，仓库本身不分发任何 Apple 专有文件。"
             });
             list.Add(new WizardStep {
-                Index = 4, Id = "unpack", Title = "4. 解密并解包 IPSW（组装 APFS）",
+                Index = 4, Id = "unpack", Title = "4. 解密 IPSW 镜像（高速 DMG 模式）",
                 RiskLabel = "无风险（离线处理）", RiskColorHex = "#0284c7",
-                WhatItDoes = "先检查本地是否已有完整解密解包过的 IPSW 缓存（含 rootfs/cryptex/BuildManifest/APFS），若有则直接沿用跳过重复解包；否则调用 scripts\\windows\\unpack-ipsw.ps1 多线程零拷贝解密解包并在需要时组装 root-pkr110.apfs。",
-                Risks = "仅在电脑硬盘操作，不碰手机。解密 .aea 时需要联网访问 Apple 公钥接口 wkms-public.apple.com，请预留至少 35 GB 临时空间。"
+                WhatItDoes = "先检查本地是否已有完整的三容器 DMG 缓存（dmgs/os,systemos,appos.dmg）或旧版解包目录树，若有则直接沿用跳过；否则调用 scripts\\windows\\unpack-ipsw.ps1 多线程零拷贝解密出 3 个 DMG 与 DeviceTree.bin（约 15 GiB，第 9 步写入分区和第 10 步编译 ramdisk 均直接复用）。可选的「额外组装单容器 APFS」正常安装无需勾选。",
+                Risks = "仅在电脑硬盘操作，不碰手机。解密 .aea 时需要联网访问 Apple 公钥接口 wkms-public.apple.com；默认模式需预留 ≥16 GiB 空间，若勾选「额外组装单容器 APFS」需预留 ≥40 GiB。"
             });
             list.Add(new WizardStep {
                 Index = 5, Id = "dl_twrp", Title = "5. 准备匹配当前安卓版本的 TWRP（已内置）",
@@ -1246,6 +1247,11 @@ namespace Pkr110Launcher
                 : ("'" + info.WslStageDir.Replace("'", "'\\''") + "'");
             string bashScript = "D=" + stageExpr + "\n"
                 + "echo \"STAGE_DIR=$D\"\n"
+                + "if [ -s \"$D/dmgs/os.dmg\" ] && [ -s \"$D/dmgs/systemos.dmg\" ] && [ -s \"$D/dmgs/appos.dmg\" ] && [ -f \"$D/BuildManifest.plist\" ]; then\n"
+                + "  echo DMGS_OK=1\n"
+                + "else\n"
+                + "  echo DMGS_OK=0\n"
+                + "fi\n"
                 + "if [ -f \"$D/.done-rootfs\" ] && [ -f \"$D/.done-cryptex_os\" ] && [ -f \"$D/.done-cryptex_app\" ] && [ -f \"$D/BuildManifest.plist\" ] && [ -d \"$D/rootfs\" ] && [ -d \"$D/cryptex/os\" ] && [ -d \"$D/cryptex/app\" ]; then\n"
                 + "  echo TREE_OK=1\n"
                 + "else\n"
@@ -1264,6 +1270,7 @@ namespace Pkr110Launcher
             {
                 string line = raw.Trim();
                 if (line.StartsWith("STAGE_DIR=", StringComparison.Ordinal)) info.WslStageDir = line.Substring(10);
+                else if (line == "DMGS_OK=1") info.HasDmgs = true;
                 else if (line == "TREE_OK=1") info.HasUnpackedTree = true;
                 else if (line.StartsWith("WSL_APFS_BYTES=", StringComparison.Ordinal))
                 {
@@ -1279,7 +1286,7 @@ namespace Pkr110Launcher
 
             if (string.IsNullOrEmpty(ctx.IpswPath))
             {
-                info.MatchesSelectedIpsw = info.HasUnpackedTree;
+                info.MatchesSelectedIpsw = (info.HasDmgs || info.HasUnpackedTree);
             }
             else if (File.Exists(ctx.IpswPath) && !string.IsNullOrEmpty(info.CachedIpswId))
             {
@@ -1289,9 +1296,10 @@ namespace Pkr110Launcher
 
             if (onLog != null)
             {
-                onLog(string.Format("[缓存检测] 目录={0} | 解包完整={1} | WSL APFS={2} | Windows APFS={3} | 版本={4} | 匹配所选IPSW={5}",
+                onLog(string.Format("[缓存检测] 目录={0} | DMG缓存={1} | 目录树={2} | WSL APFS={3} | Windows APFS={4} | 版本={5} | 匹配所选IPSW={6}",
                     info.WslStageDir,
-                    info.HasUnpackedTree ? "是" : "否",
+                    info.HasDmgs ? "有" : "无",
+                    info.HasUnpackedTree ? "完整" : "无",
                     info.HasWslApfs ? "有" : "无",
                     info.HasWinApfs ? "有" : "无",
                     string.IsNullOrEmpty(info.IosVersion) ? "未知" : info.IosVersion,

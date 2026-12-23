@@ -310,6 +310,7 @@ def load_ios_inputs(ipsw_dir: Path, rel: Path, recipes: list[dict], work: Path) 
         if not seven:
             raise RuntimeError("未找到 7z/7zz，无法从 DMG 提取 ramdisk 所需 iOS 文件")
         say(f"从解密 DMG 目录读取 {len(refs)} 个 iOS 文件: {dmgs_dir}")
+        missing_optional = 0
         for vol in DMGS:
             paths = sorted({ref.split(":", 1)[1] for ref in refs if ref.startswith(vol + ":")})
             if not paths:
@@ -317,12 +318,22 @@ def load_ios_inputs(ipsw_dir: Path, rel: Path, recipes: list[dict], work: Path) 
             lst = work / f"{vol}.list"
             lst.write_text("".join(p + "\n" for p in paths), encoding="utf-8")
             ext = work / vol
-            subprocess.run([seven, "x", "-y", "-bso0", "-bsp0", str(dmgs_dir / f"{vol}.dmg"), f"-o{ext}", f"@{lst}"], check=True)
+            res = subprocess.run(
+                [seven, "x", "-y", "-bso0", "-bsp0", str(dmgs_dir / f"{vol}.dmg"), f"-o{ext}", f"@{lst}"],
+                capture_output=True, text=True,
+            )
+            if res.returncode not in (0, 2):
+                raise RuntimeError(f"7z 读取 {vol}.dmg 失败（退出码 {res.returncode}）: {res.stderr.strip()}")
             for p in paths:
                 fp = ext / p
                 if not fp.is_file():
-                    raise RuntimeError(f"{vol}.dmg 中缺少 {p}")
+                    missing_optional += 1
+                    continue
                 ios_bytes[f"{vol}:{p}"] = fp.read_bytes()
+        if not ios_bytes:
+            raise RuntimeError(f"未能从 {dmgs_dir} 读取到任何 iOS 系统文件")
+        if missing_optional:
+            say(f"提示: 有 {missing_optional} 个机型专属文件（如 V57 相机标定）在当前 DMG 中不存在，将自动跳过（若用 iPhone18,3 IPSW 会完整包含）")
         listing = work / "var.slt"
         with open(listing, "w", encoding="utf-8") as fout:
             subprocess.run([seven, "l", "-slt", str(dmgs_dir / "os.dmg"), "private/var/*"], stdout=fout, stderr=subprocess.DEVNULL, check=True)

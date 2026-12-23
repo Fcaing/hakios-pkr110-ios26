@@ -15,6 +15,7 @@ IPSW=""
 OUT_DIR=""
 WSL_WORK="${WSL_WORK:-$HOME/pkr110-oneclick/ipsw-unpacked}"
 MAKE_APFS=0
+UNPACK_TREE=0
 KEEP_DMG=0
 DRY_RUN=0
 FORCE=0
@@ -30,14 +31,15 @@ progress() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --ipsw)      IPSW="$2"; shift 2 ;;
-        --out)       OUT_DIR="$2"; shift 2 ;;
-        --wsl-work)  WSL_WORK="$2"; shift 2 ;;
-        --make-apfs) MAKE_APFS=1; shift ;;
-        --apfs-out)  APFS_OUT="$2"; shift 2 ;;
-        --keep-dmg)  KEEP_DMG=1; shift ;;
-        --force)     FORCE=1; shift ;;
-        --dry-run)   DRY_RUN=1; shift ;;
+        --ipsw)        IPSW="$2"; shift 2 ;;
+        --out)         OUT_DIR="$2"; shift 2 ;;
+        --wsl-work)    WSL_WORK="$2"; shift 2 ;;
+        --make-apfs)   MAKE_APFS=1; shift ;;
+        --unpack-tree) UNPACK_TREE=1; shift ;;
+        --apfs-out)    APFS_OUT="$2"; shift 2 ;;
+        --keep-dmg)    KEEP_DMG=1; shift ;;
+        --force)       FORCE=1; shift ;;
+        --dry-run)     DRY_RUN=1; shift ;;
         -h|--help)
             sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
@@ -48,6 +50,12 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
+
+DMG_ONLY=0
+if [ "$MAKE_APFS" = "0" ] && [ "$UNPACK_TREE" = "0" ]; then
+    DMG_ONLY=1
+    KEEP_DMG=1
+fi
 
 if [ -z "$OUT_DIR" ]; then
     if [ -n "$IPSW" ]; then
@@ -60,6 +68,7 @@ fi
 echo "=== pkr110 IPSW 高速解密与解包 ==="
 echo "  IPSW 文件 : ${IPSW:-（未指定，尝试沿用本地缓存）}"
 echo "  输出目录  : $OUT_DIR"
+echo "  运行模式  : $([ "$DMG_ONLY" = "1" ] && echo "高速 DMG 解密模式（推荐，省 ~35 GiB 空间，第 9/10 步直接复用）" || echo "完整目录树解包模式")"
 echo "  生成 APFS : $MAKE_APFS"
 echo "  保留 DMG  : $KEEP_DMG"
 echo "  强制重解  : $FORCE"
@@ -68,11 +77,16 @@ echo "  干跑模式  : $DRY_RUN"
 if [ "$DRY_RUN" = "1" ]; then
     echo "=== 干跑预览模式（不会下载或解压任何文件） ==="
     echo "  1. 优先使用 fast_aea_decrypt.py（ZIP_STORED 零拷贝直读 + 多线程 AEA 解密 + liblzfse）"
-    echo "  2. 若输出位于 /mnt/*，自动在 WSL2 原生 ext4 目录 ($WSL_WORK) 高速解包与组装"
-    echo "  3. 使用 7z x -y -snl -mmt=on -bsp1 多线程解包 DMG/APFS 并实时输出进度"
-    echo "  4. 直接解析 IM4P 提取 DeviceTree.bin（无需下载外部 ipsw CLI）"
-    if [ "$MAKE_APFS" = "1" ]; then
-        echo "  5. 调用 mkapfs.py 组装 root-pkr110.apfs 并导出到 Windows 输出目录"
+    echo "  2. 若输出位于 /mnt/*，自动在 WSL2 原生 ext4 目录 ($WSL_WORK) 中处理"
+    if [ "$DMG_ONLY" = "1" ]; then
+        echo "  3. 高速直解 dmgs/{os,systemos,appos}.dmg 并校验 APFS NXSB 魔数（跳过 21 GiB 目录树解包与 14 GiB 单容器 APFS）"
+        echo "  4. 直接解析 IM4P 提取 DeviceTree.bin 与 BuildManifest.plist"
+    else
+        echo "  3. 使用 7z x -y -snl -mmt=on -bsp1 多线程解包 DMG/APFS 并实时输出进度"
+        echo "  4. 直接解析 IM4P 提取 DeviceTree.bin（无需下载外部 ipsw CLI）"
+        if [ "$MAKE_APFS" = "1" ]; then
+            echo "  5. 调用 mkapfs.py 组装 root-pkr110.apfs 并导出到 Windows 输出目录（导出后清理 WSL 重复副本）"
+        fi
     fi
     exit 0
 fi
@@ -101,17 +115,34 @@ if [ -z "$APFS_OUT" ]; then
     APFS_OUT="$STAGE_DIR/root-pkr110.apfs"
 fi
 
-CACHE_COMPLETE=0
+CACHE_DMGS=0
+if [ -s "$STAGE_DIR/dmgs/os.dmg" ] && [ -s "$STAGE_DIR/dmgs/systemos.dmg" ] && [ -s "$STAGE_DIR/dmgs/appos.dmg" ] \
+   && [ -f "$STAGE_DIR/BuildManifest.plist" ]; then
+    CACHE_DMGS=1
+fi
+
+CACHE_TREE=0
 if [ -f "$STAGE_DIR/.done-rootfs" ] && [ -f "$STAGE_DIR/.done-cryptex_os" ] && [ -f "$STAGE_DIR/.done-cryptex_app" ] \
    && [ -f "$STAGE_DIR/BuildManifest.plist" ] && [ -d "$STAGE_DIR/rootfs" ] \
    && [ -d "$STAGE_DIR/cryptex/os" ] && [ -d "$STAGE_DIR/cryptex/app" ]; then
+    CACHE_TREE=1
+fi
+
+CACHE_COMPLETE=0
+if [ "$DMG_ONLY" = "1" ]; then
+    if [ "$CACHE_DMGS" = "1" ] || [ "$CACHE_TREE" = "1" ]; then
+        CACHE_COMPLETE=1
+    fi
+elif [ "$CACHE_TREE" = "1" ]; then
     CACHE_COMPLETE=1
 fi
 
 if [ "$FORCE" = "1" ]; then
-    echo "  [强制] 正在清理旧解包缓存并重新解密解包..."
-    rm -rf "$STAGE_DIR/rootfs" "$STAGE_DIR/cryptex" "$STAGE_DIR/DeviceTree.bin" \
+    echo "  [强制] 正在清理旧解包与 DMG 缓存并重新解密..."
+    rm -rf "$STAGE_DIR/rootfs" "$STAGE_DIR/cryptex" "$STAGE_DIR/dmgs" "$STAGE_DIR/DeviceTree.bin" \
            "$STAGE_DIR/BuildManifest.plist" "$STAGE_DIR/.done-"* "$STAGE_DIR/root-pkr110.apfs"
+    CACHE_DMGS=0
+    CACHE_TREE=0
     CACHE_COMPLETE=0
 fi
 
@@ -122,17 +153,42 @@ if [ -n "$IPSW" ]; then
     IPSW_SIZE="$(stat -c '%s' "$IPSW")"
     IPSW_ID="$(basename "$IPSW")|${IPSW_SIZE}"
     if [ -f "$ID_FILE" ] && [ "$(cat "$ID_FILE" 2>/dev/null || true)" != "$IPSW_ID" ]; then
-        echo "  [提示] 检测到 IPSW 文件已变更，清理旧解包缓存..."
-        rm -rf "$STAGE_DIR/rootfs" "$STAGE_DIR/cryptex" "$STAGE_DIR/DeviceTree.bin" \
+        echo "  [提示] 检测到 IPSW 文件已变更，清理旧解包与 DMG 缓存..."
+        rm -rf "$STAGE_DIR/rootfs" "$STAGE_DIR/cryptex" "$STAGE_DIR/dmgs" "$STAGE_DIR/DeviceTree.bin" \
                "$STAGE_DIR/BuildManifest.plist" "$STAGE_DIR/.done-"* "$STAGE_DIR/root-pkr110.apfs"
+        CACHE_DMGS=0
+        CACHE_TREE=0
         CACHE_COMPLETE=0
     fi
     printf '%s\n' "$IPSW_ID" > "$ID_FILE"
 elif [ "$CACHE_COMPLETE" != "1" ]; then
-    echo "ERROR: 必须传入 --ipsw <IPSW 文件路径>（且本地未检测到完整的已解包缓存）" >&2
+    echo "ERROR: 必须传入 --ipsw <IPSW 文件路径>（且本地未检测到完整的 DMG 或已解包缓存）" >&2
     exit 1
 else
-    echo "  [沿用] 未指定新 .ipsw，检测到本地已有完整解包缓存: $STAGE_DIR"
+    echo "  [沿用] 未指定新 .ipsw，检测到本地已有完整缓存: $STAGE_DIR"
+fi
+
+# 磁盘可用空间预检（避免 WSL2 写满导致 Errno 5 Input/output error / SIGSEGV）
+check_free_space_gib() {
+    local target_dir="$1" need_gib="$2" reason="$3"
+    local avail_bytes
+    avail_bytes="$(df -B1 --output=avail "$target_dir" 2>/dev/null | tail -n 1 | tr -d ' \r\n')"
+    if [[ "$avail_bytes" =~ ^[0-9]+$ ]]; then
+        local avail_gib=$((avail_bytes / 1073741824))
+        echo "  磁盘预检  : $target_dir 当前可用约 ${avail_gib} GiB（${reason}建议 ≥${need_gib} GiB）"
+        if [ "$avail_gib" -lt "$need_gib" ]; then
+            echo "ERROR: 磁盘可用空间不足（可用 ${avail_gib} GiB < 需要 ${need_gib} GiB，原因: ${reason}）！" >&2
+            echo "  建议: 清理 Windows/WSL2 空间后重试，或取消勾选「额外组装单容器 APFS」。" >&2
+            exit 1
+        fi
+    fi
+}
+if [ "$DMG_ONLY" = "1" ] && [ "$CACHE_DMGS" = "0" ] && [ "$CACHE_TREE" = "0" ]; then
+    check_free_space_gib "$STAGE_DIR" 16 "解密三容器 DMG"
+elif [ "$MAKE_APFS" = "1" ] && { [ "$CACHE_TREE" = "0" ] || [ ! -s "$APFS_OUT" ]; }; then
+    check_free_space_gib "$STAGE_DIR" 40 "完整解包并组装单容器 APFS"
+elif [ "$UNPACK_TREE" = "1" ] && [ "$CACHE_TREE" = "0" ]; then
+    check_free_space_gib "$STAGE_DIR" 28 "完整解包目录树"
 fi
 
 # 检测高速 Python 多线程 AEA 解密路径（python3-cryptography + liblzfse1）
@@ -224,10 +280,74 @@ if made:
 PY
 }
 
+is_apfs_dmg() {
+    local f="$1"
+    [ -s "$f" ] || return 1
+    local sig
+    sig="$(dd if="$f" bs=1 skip=32 count=4 2>/dev/null || true)"
+    [ "$sig" = "NXSB" ]
+}
+
+dmg_name_for_payload() {
+    case "$1" in
+        rootfs)      echo "os.dmg" ;;
+        cryptex/os)  echo "systemos.dmg" ;;
+        cryptex/app) echo "appos.dmg" ;;
+        *)           echo "$(basename "$2" .aea)" ;;
+    esac
+}
+
 unpack_payload() {
     local name="$1" rel="$2" p_dec0="$3" p_dec1="$4" p_ex0="$5" p_ex1="$6"
     local done_tag="$STAGE_DIR/.done-${name//\//_}"
     local dest="$STAGE_DIR/$name"
+
+    if [ "$DMG_ONLY" = "1" ]; then
+        local out_dmg_name out_dmg base
+        out_dmg_name="$(dmg_name_for_payload "$name" "$rel")"
+        mkdir -p "$STAGE_DIR/dmgs"
+        out_dmg="$STAGE_DIR/dmgs/$out_dmg_name"
+        if [ "$FORCE" = "0" ] && is_apfs_dmg "$out_dmg"; then
+            echo "  [跳过] $out_dmg_name 已就绪且通过 APFS NXSB 校验"
+            progress "$p_dec1" "$out_dmg_name 已缓存，跳过解密"
+            return 0
+        fi
+        rm -f "$out_dmg"
+        echo "  正在准备 $name -> dmgs/$out_dmg_name <- $rel"
+        REUNPACKED=1
+        base="$(basename "$rel")"
+        if [[ "$rel" == *.aea ]]; then
+            if [ "$FAST_AEA" = "1" ]; then
+                python3 -u "$HERE/fast_aea_decrypt.py" decrypt \
+                    --ipsw "$IPSW" --member "$rel" -o "$out_dmg" \
+                    --progress-start "$p_dec0" --progress-end "$p_dec1" \
+                    --label "解密 $out_dmg_name"
+            else
+                progress "$p_dec0" "提取 $base ..."
+                unzip -o -q -j "$IPSW" "$rel" -d "$WORK"
+                progress "$(( (p_dec0 + p_dec1) / 2 ))" "调用 ipsw fw aea 解密 $base ..."
+                (cd "$WORK" && "$IPSW_BIN" fw aea "$WORK/$base" -o "$WORK" >/dev/null 2>&1) || {
+                    echo "ERROR: AEA 解密失败。请安装 liblzfse1 python3-cryptography 或检查 wkms-public.apple.com 连通性。" >&2
+                    return 1
+                }
+                rm -f "$WORK/$base"
+                mv -f "$WORK/${base%.aea}" "$out_dmg"
+                progress "$p_dec1" "解密 $out_dmg_name 完成"
+            fi
+        else
+            progress "$p_dec0" "提取 $base ..."
+            unzip -o -q -j "$IPSW" "$rel" -d "$WORK"
+            mv -f "$WORK/$base" "$out_dmg"
+            progress "$p_dec1" "提取 $out_dmg_name 完成"
+        fi
+        if ! is_apfs_dmg "$out_dmg"; then
+            echo "ERROR: $out_dmg_name 校验失败（偏移 32 未检测到 APFS NXSB 魔数）！" >&2
+            rm -f "$out_dmg"
+            return 1
+        fi
+        echo "  完成 dmgs/$out_dmg_name（体积 $(du -sh "$out_dmg" | cut -f1)，NXSB 校验通过）"
+        return 0
+    fi
 
     if [ -f "$done_tag" ] && [ -d "$dest" ]; then
         echo "  [跳过] $name 已解包（存在 $(basename "$done_tag")）"
@@ -312,7 +432,13 @@ unpack_payload() {
 }
 
 # 进度区间分配（确保全局单调递增 0..100）
-if [ "$MAKE_APFS" = "1" ]; then
+if [ "$DMG_ONLY" = "1" ]; then
+    R_D0=2;  R_D1=62; R_E0=62; R_E1=62
+    S_D0=62; S_D1=94; S_E0=94; S_E1=94
+    A_D0=94; A_D1=97; A_E0=97; A_E1=97
+    APFS_P0=99; APFS_P1=99
+    EXP_P0=99; EXP_P1=100
+elif [ "$MAKE_APFS" = "1" ]; then
     R_D0=2;  R_D1=32; R_E0=32; R_E1=56
     S_D0=56; S_D1=64; S_E0=64; S_E1=70
     A_D0=70; A_D1=71; A_E0=71; A_E1=72
@@ -328,6 +454,20 @@ fi
 
 T_ALL_START="$(date +%s)"
 
+if [ "$DMG_ONLY" = "1" ] && [ "$CACHE_DMGS" = "0" ] && [ "$CACHE_TREE" = "1" ] && [ "$FORCE" = "0" ]; then
+    echo "  [沿用] 检测到本地已有完整解包目录树（无需重复解包）"
+    if [ ! -s "$STAGE_DIR/DeviceTree.bin" ] && [ -n "$IPSW" ]; then
+        dt_path="$(awk '$1=="devicetree"{print $2; exit}' "$WORK/parts")"
+        if [ -n "$dt_path" ]; then
+            if [ "$FAST_AEA" = "1" ]; then
+                python3 -u "$HERE/fast_aea_decrypt.py" extract-im4p --ipsw "$IPSW" --member "$dt_path" -o "$STAGE_DIR/DeviceTree.bin"
+            else
+                unzip -o -q -j "$IPSW" "$dt_path" -d "$WORK"
+                "$IPSW_BIN" img4 im4p extract "$WORK/$(basename "$dt_path")" -o "$STAGE_DIR/DeviceTree.bin" >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
+else
 while read -r name path; do
     case "$name" in
         rootfs)
@@ -355,12 +495,19 @@ while read -r name path; do
             ;;
     esac
 done < "$WORK/parts"
+fi
 
-ln -sfn cryptex/os/System/Library/Caches/com.apple.dyld "$STAGE_DIR/dyld"
+if [ "$DMG_ONLY" = "0" ] && [ -d "$STAGE_DIR/cryptex/os" ]; then
+    ln -sfn cryptex/os/System/Library/Caches/com.apple.dyld "$STAGE_DIR/dyld"
+fi
 if [ -s "$STAGE_DIR/dmgs/os.dmg" ] && [ -s "$STAGE_DIR/dmgs/systemos.dmg" ] && [ -s "$STAGE_DIR/dmgs/appos.dmg" ]; then
     touch "$STAGE_DIR/.done-dmgs"
 fi
-echo "=== IPSW 解包完成（WSL 原生目录）: $STAGE_DIR ==="
+if [ "$DMG_ONLY" = "1" ]; then
+    echo "=== IPSW 高速 DMG 解密完成（WSL 原生目录）: $STAGE_DIR/dmgs ==="
+else
+    echo "=== IPSW 解包完成（WSL 原生目录）: $STAGE_DIR ==="
+fi
 
 if [ "$MAKE_APFS" = "1" ]; then
     if [ "$FORCE" = "0" ] && [ "$REUNPACKED" = "0" ] && [ -s "$APFS_OUT" ]; then
@@ -368,7 +515,10 @@ if [ "$MAKE_APFS" = "1" ]; then
         progress "$APFS_P1" "已沿用本地 APFS 镜像"
     else
         echo "=== 正在调用 mkapfs.py 组装 APFS 镜像 -> $APFS_OUT ==="
-        python3 -u "$HERE/mkapfs.py" --progress-range "$APFS_P0" "$APFS_P1" -o "$APFS_OUT" "iOS26Root=$STAGE_DIR/rootfs"
+        if ! python3 -u "$HERE/mkapfs.py" --progress-range "$APFS_P0" "$APFS_P1" -o "$APFS_OUT" "iOS26Root=$STAGE_DIR/rootfs"; then
+            rm -f "$APFS_OUT"
+            exit 1
+        fi
     fi
     ls -lh "$APFS_OUT"
 fi
@@ -384,6 +534,7 @@ if [ -n "$WIN_EXPORT_DIR" ]; then
 wsl_stage_dir=$STAGE_DIR
 ipsw=${IPSW:-cached}
 ios_version=$ver ($build)
+dmg_only=$DMG_ONLY
 apfs_generated=$MAKE_APFS
 EOF
     if [ "$MAKE_APFS" = "1" ] && [ -f "$APFS_OUT" ]; then
@@ -396,12 +547,26 @@ EOF
         else
             python3 -u "$HERE/fast_aea_decrypt.py" copy-file "$APFS_OUT" "$WIN_EXPORT_DIR/root-pkr110.apfs" \
                 --progress-start "$EXP_P0" --progress-end "$EXP_P1" --label "导出 root-pkr110.apfs"
+            if [ -s "$WIN_EXPORT_DIR/root-pkr110.apfs" ] && [ "$(stat -c '%s' "$WIN_EXPORT_DIR/root-pkr110.apfs")" = "$SRC_SZ" ]; then
+                echo "  [清理] 已成功导出至 Windows，删除 WSL 侧重复副本以释放约 $((SRC_SZ / 1048576)) MiB 空间"
+                rm -f "$APFS_OUT"
+            fi
         fi
+    elif [ "$DMG_ONLY" = "1" ] && [ "$CACHE_DMGS" = "0" ] && [ "$CACHE_TREE" = "1" ] && [ "$FORCE" = "0" ]; then
+        progress 100 "已沿用本地解包缓存"
+    elif [ "$DMG_ONLY" = "1" ]; then
+        progress 100 "解密完成（dmgs/os,systemos,appos.dmg 已就绪，第 9/10 步将直接复用）"
     else
         progress 100 "全部解包完成（高速目录: $STAGE_DIR）"
     fi
 else
-    progress 100 "全部解包完成（输出目录: $STAGE_DIR）"
+    if [ "$DMG_ONLY" = "1" ] && [ "$CACHE_DMGS" = "0" ] && [ "$CACHE_TREE" = "1" ] && [ "$FORCE" = "0" ]; then
+        progress 100 "已沿用本地解包缓存"
+    elif [ "$DMG_ONLY" = "1" ]; then
+        progress 100 "解密完成（dmgs/os,systemos,appos.dmg 已就绪，第 9/10 步将直接复用）"
+    else
+        progress 100 "全部解包完成（输出目录: $STAGE_DIR）"
+    fi
 fi
 
 T_ALL_END="$(date +%s)"

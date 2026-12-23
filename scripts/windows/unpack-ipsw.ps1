@@ -3,6 +3,7 @@
     [string]$OutDir = "",
     [string]$Distro = "",
     [switch]$MakeApfs,
+    [switch]$UnpackTree,
     [switch]$Force,
     [switch]$DryRun,
     [switch]$Help
@@ -120,7 +121,7 @@ if ([string]::IsNullOrWhiteSpace($Ipsw)) {
     } elseif (-not $Force) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        $wslCheck = (& wsl.exe -u root -- bash -lc "test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-rootfs`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_os`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_app`\" && echo CACHE_OK" 2>$null | Out-String).Trim()
+        $wslCheck = (& wsl.exe -u root -- bash -lc "D=`\"`$HOME/pkr110-oneclick/ipsw-unpacked`\"; if [ -s `\"`$D/dmgs/os.dmg`\" ] && [ -s `\"`$D/dmgs/systemos.dmg`\" ] && [ -s `\"`$D/dmgs/appos.dmg`\" ] && [ -f `\"`$D/BuildManifest.plist`\" ]; then echo CACHE_OK; elif [ -f `\"`$D/.done-rootfs`\" ] && [ -f `\"`$D/.done-cryptex_os`\" ] && [ -f `\"`$D/.done-cryptex_app`\" ]; then echo CACHE_OK; fi" 2>$null | Out-String).Trim()
         $ErrorActionPreference = $prevEap
         if ($wslCheck -match "CACHE_OK" -or (Test-Path (Join-Path $OutDir "UNPACK_LOCATION.txt"))) {
             Write-Host "[沿用] 未指定新 .ipsw，检测到本地已有解密解包缓存，直接沿用。" -ForegroundColor Cyan
@@ -163,9 +164,10 @@ if (-not $UseLocalCacheOnly -and -not [string]::IsNullOrWhiteSpace($Ipsw)) {
     $ipswArg = "--ipsw '$wslIpsw' "
 }
 $extraArgs = ""
-if ($MakeApfs) { $extraArgs += " --make-apfs" }
-if ($Force)    { $extraArgs += " --force" }
-if ($DryRun)   { $extraArgs += " --dry-run" }
+if ($MakeApfs)   { $extraArgs += " --make-apfs" }
+if ($UnpackTree) { $extraArgs += " --unpack-tree" }
+if ($Force)      { $extraArgs += " --force" }
+if ($DryRun)     { $extraArgs += " --dry-run" }
 
 Write-Host "=== hakios-pkr110-ios26 IPSW 解密解包工具 ==="
 Write-Host "IPSW 文件 : $(if ($UseLocalCacheOnly) { '（沿用本地缓存）' } else { $Ipsw })"
