@@ -126,40 +126,120 @@ if (-not $Force) {
     }
 }
 
-$state = (& $Adb @SelArgs get-state 2>&1 | Out-String).Trim()
+function Quote-Arg([string]$a) {
+    if ($null -eq $a -or $a.Length -eq 0) { return '""' }
+    if ($a -notmatch '[\s"]') { return $a }
+    return '"' + ($a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
+function Invoke-AdbClean([string[]]$ArgList) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $raw = & $Adb @($SelArgs + $ArgList) 2>&1
+        $clean = @($raw | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\*\s' })
+        return ($clean -join "`n").Trim()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+$state = Invoke-AdbClean @("get-state")
 if ($state -ne "device") {
     throw "未检测到在线安卓设备（状态='$state'）。请开启 USB 调试并在手机弹窗中点击允许。"
 }
-$uid = (& $Adb @SelArgs shell "su -c 'id -u'" 2>&1 | Out-String).Trim()
-if ($uid -ne "0") {
-    throw "未获得 Root ADB 权限（返回 '$uid'）。请在 Magisk/KernelSU/APatch 中为 Shell 授予 Root 权限。"
+$directUid = Invoke-AdbClean @("shell", "id -u")
+$script:IsDirectRoot = ($directUid -eq "0")
+if (-not $script:IsDirectRoot) {
+    $suUid = Invoke-AdbClean @("shell", "su -c 'id -u'")
+    if ($suUid -ne "0") {
+        throw "未获得 Root ADB 权限（直接 uid='$directUid', su='$suUid'）。请在 Magisk/KernelSU/APatch 中为 Shell 授予 Root 权限。"
+    }
 }
 
-$dev = (& $Adb @SelArgs shell "getprop ro.product.device" 2>&1 | Out-String).Trim()
-$slot = (& $Adb @SelArgs shell "getprop ro.boot.slot_suffix" 2>&1 | Out-String).Trim()
+function Invoke-RootCmd([string]$Cmd) {
+    if ($script:IsDirectRoot) {
+        return Invoke-AdbClean @("shell", $Cmd)
+    }
+    return Invoke-AdbClean @("shell", "su -c '$Cmd'")
+}
+
+function Invoke-AdbPullWithTimeout([string]$RemotePath, [string]$DestPath, [int]$TimeoutSec = 60) {
+    $argParts = @()
+    foreach ($a in @($SelArgs + @("pull", $RemotePath, $DestPath))) { $argParts += (Quote-Arg "$a") }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Adb
+    $psi.Arguments = ($argParts -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    try {
+        [void]$p.Start()
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+            try { $p.Kill() } catch {}
+            return @{ ExitCode = -1; TimedOut = $true; Output = "adb pull timed out after ${TimeoutSec}s" }
+        }
+        $combined = ($outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult()).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($combined)) { Write-Host $combined }
+        return @{ ExitCode = [int]$p.ExitCode; TimedOut = $false; Output = $combined }
+    } finally {
+        $p.Dispose()
+    }
+}
+
+$dev = Invoke-AdbClean @("shell", "getprop ro.product.device")
+$slot = Invoke-AdbClean @("shell", "getprop ro.boot.slot_suffix")
 if ($slot -notin @("_a", "_b")) { throw "检测到异常活动槽位后缀: '$slot'" }
-Write-Host "目标设备 : $dev（当前活动槽位: $slot）"
+Write-Host "目标设备 : $dev（当前活动槽位: $slot | Root模式: $(if ($script:IsDirectRoot) { 'direct' } else { 'su' })）"
 
 New-Item -ItemType Directory -Force -Path $InputsDir | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "partitions") | Out-Null
 
 function Pull-RootFile([string]$RemoteExpr, [string]$DestPath) {
     $tmp = "/data/local/tmp/pkr110_pull_tmp.bin"
-    & $Adb @SelArgs shell "su -c '$RemoteExpr > $tmp && chmod 644 $tmp'" | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "手机端只读读取失败: $RemoteExpr" }
-    & $Adb @SelArgs pull $tmp $DestPath | Out-Host
-    $rc = $LASTEXITCODE
-    & $Adb @SelArgs shell "rm -f $tmp" | Out-Null
-    if ($rc -ne 0) { throw "adb pull 拉取失败: $DestPath" }
+    try {
+        $null = Invoke-RootCmd "$RemoteExpr > $tmp && chmod 644 $tmp"
+        if ($LASTEXITCODE -ne 0) { throw "手机端只读读取失败: $RemoteExpr" }
+        $remoteSzStr = Invoke-RootCmd "stat -c %s $tmp"
+        $remoteSz = if ($remoteSzStr -match '^\d+$') { [int64]$remoteSzStr } else { -1L }
+        $ok = $false
+        $lastErr = ""
+        for ($att = 1; $att -le 3; $att++) {
+            $res = Invoke-AdbPullWithTimeout $tmp $DestPath 60
+            if (-not $res.TimedOut -and $res.ExitCode -eq 0 -and (Test-Path -LiteralPath $DestPath)) {
+                $localSz = (Get-Item -LiteralPath $DestPath).Length
+                if ($remoteSz -lt 0 -or $localSz -eq $remoteSz) { $ok = $true; break }
+                $lastErr = "大小不一致 (本地=$localSz, 手机=$remoteSz)"
+            } elseif ($res.TimedOut) {
+                $lastErr = "adb pull 超时（60 秒无响应）"
+            } else {
+                $lastErr = "adb pull 退出码 $($res.ExitCode): $($res.Output)"
+            }
+            if ($att -lt 3) {
+                Write-Host "  [重试 $att/3] $lastErr，正在重试拉取..." -ForegroundColor Yellow
+                Start-Sleep -Seconds 2
+            }
+        }
+        if (-not $ok) { throw "adb pull 拉取失败 ($DestPath): $lastErr" }
+    } finally {
+        $null = Invoke-RootCmd "rm -f $tmp"
+    }
 }
 
+Write-Host "[PROGRESS] 10 | 正在拉取设备树 /sys/firmware/fdt ..."
 Write-Host "=== 正在拉取 /sys/firmware/fdt -> inputs\pkr110.fdt ==="
 Pull-RootFile "cat /sys/firmware/fdt" (Join-Path $InputsDir "pkr110.fdt")
 
+Write-Host "[PROGRESS] 25 | 正在只读拉取当前槽位 boot / uefi / xbl 分区..."
 Write-Host "=== 正在只读拉取当前活动槽位关键分区 ==="
 foreach ($base in @("boot", "uefi", "xbl")) {
     $part = "$base$slot"
-    $exists = (& $Adb @SelArgs shell "su -c 'test -e /dev/block/by-name/$part && echo OK || echo NO'" | Out-String).Trim()
+    $exists = Invoke-RootCmd "test -e /dev/block/by-name/$part && echo OK || echo NO"
     if ($exists -eq "OK") {
         Write-Host "  正在导出 $part ..."
         Pull-RootFile "cat /dev/block/by-name/$part" (Join-Path $OutDir "partitions\$part.img")
@@ -180,9 +260,13 @@ if (-not $SkipFirmware) {
         "/odm/etc/acdbdata"
     )
     Write-Host "=== 正在只读打包拉取固件目录 ==="
+    $fwIdx = 0
     foreach ($d in $fwDirs) {
+        $fwIdx++
+        $fwPct = 40 + [int](($fwIdx / [double]$fwDirs.Count) * 50)
+        Write-Host "[PROGRESS] $fwPct | 正在打包拉取 $d ..."
         $rel = $d.TrimStart("/")
-        $exists = (& $Adb @SelArgs shell "su -c 'test -d $d && echo OK || echo NO'" | Out-String).Trim()
+        $exists = Invoke-RootCmd "test -d $d && echo OK || echo NO"
         if ($exists -ne "OK") {
             Write-Host "  [跳过] $d"
             continue
@@ -196,7 +280,7 @@ if (-not $SkipFirmware) {
     $camFile = "com.qti.sensormodule.hummerFront.bin"
     $camSrc = ""
     foreach ($cand in @("/odm/lib64/camera/$camFile", "/vendor/lib64/camera/$camFile")) {
-        $exists = (& $Adb @SelArgs shell "su -c 'test -f $cand && echo OK || echo NO'" | Out-String).Trim()
+        $exists = Invoke-RootCmd "test -f $cand && echo OK || echo NO"
         if ($exists -eq "OK") { $camSrc = $cand; break }
     }
     if ($camSrc) {
@@ -207,6 +291,7 @@ if (-not $SkipFirmware) {
         Write-Host "  [跳过] 未在 /odm/lib64/camera 或 /vendor/lib64/camera 找到 $camFile"
     }
 }
+Write-Host "[PROGRESS] 100 | 手机固件与设备树拉取完成"
 
 "device=$dev`nslot=$slot`npulled=$(Get-Date -Format o)" | Set-Content -Path (Join-Path $OutDir "SOURCE.txt") -Encoding ASCII
 Write-Host "[完成] 只读拉取结束: $OutDir" -ForegroundColor Green

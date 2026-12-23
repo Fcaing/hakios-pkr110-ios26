@@ -175,7 +175,7 @@ function Backup-StockRecovery([string]$Slot) {
         "su -c "
     }
     Write-Host "=== 正在只读备份原厂 recovery_$Slot -> $dst ===" -ForegroundColor Cyan
-    $tmp = if ($directUid -eq "0") { "/tmp/recovery_$Slot.stock.img" } else { "/data/local/tmp/recovery_$Slot.stock.img" }
+    $tmp = if ($st -eq "recovery") { "/tmp/recovery_$Slot.stock.img" } else { "/data/local/tmp/recovery_$Slot.stock.img" }
     $dumpCmd = if ($prefix) { "su -c 'dd if=/dev/block/by-name/recovery_$Slot of=$tmp bs=4194304 && chmod 644 $tmp'" } else { "dd if=/dev/block/by-name/recovery_$Slot of=$tmp bs=4194304 && chmod 644 $tmp" }
     $r1 = Invoke-Native $Adb ($SelArgs + @("shell", $dumpCmd)) -Stream
     if ($r1.ExitCode -eq 0) {
@@ -216,7 +216,7 @@ function Backup-StockOppositeBoot([string]$Slot) {
         return
     }
     Write-Host "=== 正在只读备份对侧原厂 boot_$Slot -> $dst ===" -ForegroundColor Cyan
-    $tmp = if ($isRoot) { "/tmp/boot_$Slot.stock.img" } else { "/data/local/tmp/boot_$Slot.stock.img" }
+    $tmp = if ($st -eq "recovery") { "/tmp/boot_$Slot.stock.img" } else { "/data/local/tmp/boot_$Slot.stock.img" }
     $dumpCmd = if ($isRoot) { "dd if=/dev/block/by-name/boot_$Slot of=$tmp bs=4194304 && chmod 644 $tmp" } else { "su -c 'dd if=/dev/block/by-name/boot_$Slot of=$tmp bs=4194304 && chmod 644 $tmp'" }
     $r1 = Invoke-Native $Adb ($SelArgs + @("shell", $dumpCmd)) -Stream
     if ($r1.ExitCode -eq 0) {

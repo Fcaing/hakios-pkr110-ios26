@@ -197,6 +197,7 @@ if ($state -notin @("device", "recovery")) {
     throw "未检测到在线 ADB 设备（状态='$state'）。请保持手机在 TWRP Recovery 或已授权 Root ADB 的安卓系统中。"
 }
 $directUid = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "id -u"))
+$script:IsTwrpMode   = ($state -eq "recovery")
 $script:IsDirectRoot = ($directUid -eq "0")
 if (-not $script:IsDirectRoot) {
     $suUid = Invoke-NativeQuiet $Adb ($SelArgs + @("shell", "su -c 'id -u'"))
@@ -341,12 +342,12 @@ if ($rc -ne 0) { throw "准备 iOS 26 三容器 DMG 失败（退出码 $rc）。
 # 5. 分块 adb push 写入 darwin（三容器 APFS，100% 比特精确，手机仅需 256 MiB 临时空间）
 $chunkWin = Join-Path $RepoRoot "out\.ios-chunk.tmp"
 $chunkWsl = Convert-ToWslPath $chunkWin
-$remoteChunk = if ($script:IsDirectRoot) { "/tmp/pkr110_chunk.bin" } else { "/data/local/tmp/pkr110_chunk.bin" }
+$remoteChunk = if ($script:IsTwrpMode) { "/tmp/pkr110_chunk.bin" } else { "/data/local/tmp/pkr110_chunk.bin" }
 New-Item -ItemType Directory -Force -Path (Join-Path $RepoRoot "out") | Out-Null
 
-$osBytes  = [int64](& wsl.exe -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/os.dmg'" | Select-Object -Last 1).Trim()
-$sysBytes = [int64](& wsl.exe -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/systemos.dmg'" | Select-Object -Last 1).Trim()
-$appBytes = [int64](& wsl.exe -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/appos.dmg'" | Select-Object -Last 1).Trim()
+$osBytes  = [int64]((& wsl.exe -u root -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/os.dmg'" 2>$null | Select-Object -Last 1).Trim())
+$sysBytes = [int64]((& wsl.exe -u root -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/systemos.dmg'" 2>$null | Select-Object -Last 1).Trim())
+$appBytes = [int64]((& wsl.exe -u root -- bash -c "stat -c %s '$WorkDir/ipsw-unpacked/dmgs/appos.dmg'" 2>$null | Select-Object -Last 1).Trim())
 $osBlks   = [int64][Math]::Ceiling($osBytes / 4096.0)
 $sysBlks  = [int64][Math]::Ceiling($sysBytes / 4096.0)
 $appBlks  = [int64][Math]::Ceiling($appBytes / 4096.0)
@@ -378,7 +379,7 @@ try {
             $take = [Math]::Min($chunkSize, $sz - $off)
             $padTake = [int64]([Math]::Ceiling($take / 4096.0) * 4096L)
             $slicePy = "import os,sys; s,d,o,t=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4]); fi=open(s,'rb'); fi.seek(o); b=fi.read(t); fi.close(); rem=len(b)%4096; b=(b+b'\0'*(4096-rem)) if rem else b; fo=open(d,'wb'); fo.write(b); fo.close()"
-            & wsl.exe -- python3 -c $slicePy $wSrc $chunkWsl $off $take | Out-Null
+            & wsl.exe -u root -- python3 -c $slicePy $wSrc $chunkWsl $off $take 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "切片读取 $name 偏移 $off 失败！" }
 
             $prevEap = $ErrorActionPreference
@@ -472,7 +473,7 @@ $rc = Invoke-WslStream $mkVarSh
 if ($rc -ne 0 -or -not (Test-Path $varTmpWin)) { throw "生成 darwin_var 空 APFS 容器失败！" }
 
 try {
-    $remoteVar = if ($script:IsDirectRoot) { "/tmp/darwin_var-head.img" } else { "/data/local/tmp/darwin_var-head.img" }
+    $remoteVar = if ($script:IsTwrpMode) { "/tmp/darwin_var-head.img" } else { "/data/local/tmp/darwin_var-head.img" }
     [void](Invoke-NativeQuiet $Adb ($SelArgs + @("push", $varTmpWin, $remoteVar)))
     [void](Invoke-RootCmd "dd if=$remoteVar of=/dev/block/sda bs=4096 seek=$vLba conv=notrunc,fsync && rm -f $remoteVar")
 } finally {

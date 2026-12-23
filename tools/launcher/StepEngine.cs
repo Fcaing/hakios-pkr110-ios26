@@ -157,7 +157,7 @@ namespace Pkr110Launcher
             list.Add(new WizardStep {
                 Index = 3, Id = "dl_ipsw", Title = "3. 下载 iOS 26.6.2 (23G90) IPSW",
                 RiskLabel = "无风险（仅下载）", RiskColorHex = "#16a34a",
-                WhatItDoes = "查询官方 Apple CDN 获取 iOS 26.6.2 (23G90) IPSW 链接，并支持断点续传下载到 inputs\\ 目录；如果你本地已有 .ipsw，也可直接点「选择本地文件」跳过下载。",
+                WhatItDoes = "查询官方 Apple CDN 获取 iOS 26.6.2 (23G90) IPSW 链接，默认使用 8 线程 HTTP Range 分片并发下载并支持断点续传与实时速率/ETA 显示（若 inputs\\ 已有完整匹配包则自动复用）；如果你本地已有 .ipsw，也可直接点「选择本地文件」跳过下载。",
                 Risks = "文件体积约 10.7 GB，请确保硬盘空间充足；本工具仅从官方地址下载，仓库本身不分发任何 Apple 专有文件。"
             });
             list.Add(new WizardStep {
@@ -1908,6 +1908,9 @@ namespace Pkr110Launcher
                 Console.WriteLine("ADB DAEMON FILTER FAIL"); return 9;
             }
             Console.WriteLine("ADB DAEMON FILTER SELF-TEST OK");
+
+            int nhRc = NetHelper.RunSelfTest();
+            if (nhRc != 0) return nhRc;
 
             if (ParseWslListOutput("").NeedsInstall != true)
             {

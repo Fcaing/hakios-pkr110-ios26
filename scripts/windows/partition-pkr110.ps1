@@ -904,7 +904,7 @@ function Flash-TempTwrpForExpand([string]$AndroidSlotName) {
         Write-Host "  [警告] TWRP 镜像无效或超出 recovery_$AndroidSlotName 容量，已跳过临时刷入。" -ForegroundColor Yellow
         return $false
     }
-    $tmp = if ($script:IsRootShell) { "/tmp/pkr110_twrp_tmp.img" } else { "/data/local/tmp/pkr110_twrp_tmp.img" }
+    $tmp = if ($script:IsTwrpMode) { "/tmp/pkr110_twrp_tmp.img" } else { "/data/local/tmp/pkr110_twrp_tmp.img" }
     Write-Host "  [自动准备] 正在临时刷入 TWRP 到 recovery_$AndroidSlotName（步骤 6 将自动还原原厂 Recovery）..." -ForegroundColor Cyan
     & $Adb @SelArgs push $twrpPath $tmp | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "推送 TWRP 镜像失败！" }
@@ -967,6 +967,7 @@ function Invoke-SafeTwrpF2fsExpand([string]$AndroidSlotName, [bool]$GptJustChang
             throw "未能自动进入 TWRP Recovery！请检查手机屏幕（原厂 GPT 已还原，安卓数据完好）。"
         }
         $script:IsRootShell = $true
+        $script:IsTwrpMode  = $true
         Write-Host "  已进入 TWRP Recovery: $curTwrp" -ForegroundColor Green
     }
 
@@ -1064,7 +1065,7 @@ function Restore-OppositeBoot([string]$AndroidSlotName, [string]$OppSlotName) {
             Write-Host "  [跳过] boot_$OppSlotName 已与原厂备份逐字节一致（$($want.Sha256.Substring(0,12))...）。" -ForegroundColor Green
             return $false
         }
-        $tmp = if ($script:IsRootShell) { "/tmp/boot_$OppSlotName.restore.img" } else { "/data/local/tmp/boot_$OppSlotName.restore.img" }
+        $tmp = if ($script:IsTwrpMode) { "/tmp/boot_$OppSlotName.restore.img" } else { "/data/local/tmp/boot_$OppSlotName.restore.img" }
         Write-Host "  正在从本地备份还原 boot_$OppSlotName <- $bkBoot ..." -ForegroundColor Cyan
         & $Adb @SelArgs push $bkBoot $tmp | Out-Host
         $wr = Invoke-RootQuiet "dd if=$tmp of=/dev/block/by-name/boot_$OppSlotName bs=4194304 conv=notrunc && sync && rm -f $tmp"
@@ -1121,7 +1122,7 @@ function Restore-StockRecovery([string]$AndroidSlotName, [string]$OppSlotName) {
             Write-Host "  [跳过] recovery_$AndroidSlotName 已与原厂备份逐字节一致（$($want.Sha256.Substring(0,12))...）。" -ForegroundColor Green
             return $false
         }
-        $tmp = if ($script:IsRootShell) { "/tmp/recovery_$AndroidSlotName.restore.img" } else { "/data/local/tmp/recovery_$AndroidSlotName.restore.img" }
+        $tmp = if ($script:IsTwrpMode) { "/tmp/recovery_$AndroidSlotName.restore.img" } else { "/data/local/tmp/recovery_$AndroidSlotName.restore.img" }
         Write-Host "  正在从本地备份还原原厂 recovery_$AndroidSlotName <- $bkRec ..." -ForegroundColor Cyan
         & $Adb @SelArgs push $bkRec $tmp | Out-Host
         $wr = Invoke-RootQuiet "dd if=$tmp of=/dev/block/by-name/recovery_$AndroidSlotName bs=4194304 conv=notrunc && sync && rm -f $tmp"
@@ -1507,8 +1508,8 @@ rm -f /tmp/pkr110_disable_mtp.sh
             $primCnt  = [int64]((Get-Item $writePrim).Length / 4096L)
             $backCnt  = [int64]((Get-Item $writeBack).Length / 4096L)
             $backSeek = $totalBlocks4k - $backCnt
-            $tmpP = if ($script:IsRootShell) { "/tmp/gpt-primary.restore" } else { "/data/local/tmp/gpt-primary.restore" }
-            $tmpB = if ($script:IsRootShell) { "/tmp/gpt-backup.restore" } else { "/data/local/tmp/gpt-backup.restore" }
+            $tmpP = if ($script:IsTwrpMode) { "/tmp/gpt-primary.restore" } else { "/data/local/tmp/gpt-primary.restore" }
+            $tmpB = if ($script:IsTwrpMode) { "/tmp/gpt-backup.restore" } else { "/data/local/tmp/gpt-backup.restore" }
             & $Adb @SelArgs push $writePrim $tmpP | Out-Host
             & $Adb @SelArgs push $writeBack $tmpB | Out-Host
             Invoke-RootShell "dd if=$tmpP of=/dev/block/sda bs=4096 count=$primCnt conv=notrunc && dd if=$tmpB of=/dev/block/sda bs=4096 seek=$backSeek count=$backCnt conv=notrunc && sync && rm -f $tmpP $tmpB" | Out-Host

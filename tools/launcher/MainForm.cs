@@ -864,8 +864,28 @@ namespace Pkr110Launcher
                 RemoteAssetInfo info = NetHelper.QueryIpswInfo();
                 if (info == null) { AppendLog("[错误] 无法从 api.ipsw.me 查询 23G90，请手动下载后点「选择本地 .ipsw」。"); return false; }
                 string dest = Path.Combine(ctx.RepoRoot, @"inputs\" + info.Name);
-                AppendLog(string.Format("已找到: {0} ({1:0.00} GiB) -> {2}", info.Name, info.SizeBytes / 1073741824.0, dest));
-                NetHelper.DownloadFile(info.Url, dest, delegate(long d, long t) { if (t > 0) SetProgress((int)(d * 100 / t), string.Format("正在下载 {0}: {1:0.0}/{2:0.0} MB", info.Name, d / 1048576.0, t / 1048576.0)); }, AppendLog);
+                if (File.Exists(dest) && new FileInfo(dest).Length > 0 && (info.SizeBytes <= 0 || new FileInfo(dest).Length == info.SizeBytes))
+                {
+                    AppendLog("[沿用缓存] 检测到 inputs\\ 已有完整 IPSW，跳过重复下载: " + dest);
+                    ctx.IpswPath = dest;
+                    SetProgress(100, "已沿用本地完整 IPSW");
+                    return true;
+                }
+                AppendLog(string.Format("已找到: {0} ({1:0.00} GiB) -> {2}（8 线程并发下载 + 断点续传）", info.Name, info.SizeBytes / 1073741824.0, dest));
+                NetHelper.DownloadFile(info.Url, dest, delegate(long d, long t, double spd) {
+                    if (t > 0)
+                    {
+                        int pct = (int)Math.Min(100L, d * 100L / t);
+                        string spdTxt = spd > 1024 ? string.Format("{0:0.0} MB/s", spd / 1048576.0) : "测速中";
+                        string etaTxt = "";
+                        if (spd > 10240 && t > d)
+                        {
+                            int etaSec = (int)Math.Ceiling((t - d) / spd);
+                            etaTxt = string.Format(", 预计剩余 {0}分{1:00}秒", etaSec / 60, etaSec % 60);
+                        }
+                        SetProgress(pct, string.Format("正在 8 线程下载 {0}: {1:0.0}/{2:0.0} MB ({3}{4})", info.Name, d / 1048576.0, t / 1048576.0, spdTxt, etaTxt));
+                    }
+                }, AppendLog, 8);
                 ctx.IpswPath = dest;
                 return true;
             }
@@ -931,7 +951,7 @@ namespace Pkr110Launcher
                     PhonePullCacheInfo pc = StepEngine.CheckPhonePullCache(ctx, AppendLog);
                     if (pc.IsComplete) { AppendLog("[沿用缓存] 已检测到本地完整手机固件与设备树，直接复用！"); SetProgress(100, "已沿用本地固件缓存"); return true; }
                 }
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools" + (ctx.ForcePullPhone ? " -Force" : ""), AppendLog, false) == 0;
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools" + (ctx.ForcePullPhone ? " -Force" : ""), HandleProcessOutput, false) == 0;
             }
             if (id == "twrp")
             {
