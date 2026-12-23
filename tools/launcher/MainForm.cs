@@ -30,6 +30,7 @@ namespace Pkr110Launcher
         private ModernProgressBar progressBar;
         private string lastProgressStage = "";
         private int lastLoggedPct = -10;
+        private DateTime lastProgressLogTime = DateTime.MinValue;
 
         private ModernButton btnRebootIos;
         private ModernButton btnSwitchAndroid;
@@ -654,10 +655,12 @@ namespace Pkr110Launcher
                 SetProgress(pct, detail);
                 int colon = detail.IndexOf(':');
                 string stage = colon > 0 ? detail.Substring(0, colon).Trim() : detail;
-                if (stage != lastProgressStage || pct - lastLoggedPct >= 10 || pct == 100)
+                DateTime nowUtc = DateTime.UtcNow;
+                if (stage != lastProgressStage || pct - lastLoggedPct >= 2 || (nowUtc - lastProgressLogTime).TotalSeconds >= 3.0 || pct == 100)
                 {
                     lastProgressStage = stage;
                     lastLoggedPct = pct;
+                    lastProgressLogTime = nowUtc;
                     AppendLog(string.Format("[进度 {0}%] {1}", pct, detail));
                 }
                 return;
@@ -728,7 +731,7 @@ namespace Pkr110Launcher
             SetBusy(true);
             st.Status = StepStatus.Running;
             RefreshStepList();
-            lastProgressStage = ""; lastLoggedPct = -10;
+            lastProgressStage = ""; lastLoggedPct = -10; lastProgressLogTime = DateTime.MinValue;
             SetProgress(0, "正在初始化: " + st.Title + " ...");
             Thread th = new Thread(delegate() {
                 bool ok = false;

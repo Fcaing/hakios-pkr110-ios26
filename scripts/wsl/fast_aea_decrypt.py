@@ -12,6 +12,7 @@ Progress protocol (stdout, unbuffered):
 """
 import argparse
 import base64
+import codecs
 import concurrent.futures
 import ctypes
 import ctypes.util
@@ -20,6 +21,7 @@ import hmac
 import json
 import os
 import re
+import select
 import struct
 import subprocess
 import sys
@@ -482,9 +484,95 @@ def cmd_run_7z(args):
     cmd = ["7z", "x", "-y", "-snl", "-mmt=on", "-bsp1", args.archive, f"-o{args.out}"]
     t0 = time.monotonic()
     emit_progress(p_start, f"{label}: 正在启动 7z 多线程解包...")
-    pct_re = re.compile(r"^\s*(\d{1,3})%")
-    last_emit = 0.0
-    last_pct = -1
+    pct_re = re.compile(r"^\s*(\d{1,3})%(?:\s+(\d+))?(?:\s+[-A-Za-z]\s+(.*)|\s*-\s*(.*))?$")
+    pct_head_re = re.compile(r"^\s*(\d{1,3})%(?:\s+(\d+))?")
+    pure_pct_re = re.compile(r"^\d{1,3}%(?:\s+\d+)?(?:\s+[-+TU.=]\s+.*)?$")
+
+    chars = []
+    cur = 0
+    last_sub = -1
+    last_files = ""
+    last_item = ""
+    last_emit = t0
+    last_emitted_sub = -1
+
+    def capture_progress_from_line():
+        nonlocal last_sub, last_files, last_item
+        if not chars:
+            return False
+        text = "".join(chars).strip()
+        if not text:
+            return False
+        if "Everything is Ok" in text or "ERROR" in text or "WARNING" in text:
+            return False
+        m = pct_re.match(text)
+        if m:
+            last_sub = min(100, int(m.group(1)))
+            if m.group(2):
+                last_files = m.group(2)
+            item = (m.group(3) or m.group(4) or "").strip()
+            if item:
+                last_item = ("..." + item[-39:]) if len(item) > 42 else item
+            return True
+        mh = pct_head_re.match(text)
+        if mh and not re.search(r"[A-Za-z]{4,}", text[mh.end():]):
+            last_sub = min(100, int(mh.group(1)))
+            if mh.group(2):
+                last_files = mh.group(2)
+            return True
+        return False
+
+    def maybe_emit(force=False):
+        nonlocal last_emit, last_emitted_sub
+        now = time.monotonic()
+        elapsed = max(now - t0, 0.001)
+        pct_changed = (last_sub >= 0 and last_sub != last_emitted_sub and (now - last_emit >= 0.5))
+        heartbeat = (now - last_emit >= 2.0)
+        if not (force or pct_changed or heartbeat):
+            return
+        if last_sub >= 0:
+            eta_txt = f"，预计剩余 {elapsed * (100 - last_sub) / last_sub:.0f}s" if (0 < last_sub < 100 and elapsed >= 2.0) else ""
+            files_txt = f" · {last_files} 项" if last_files else ""
+            item_txt = f" [{last_item}]" if last_item else ""
+            msg = f"{label}: 7z 解包 {last_sub}%{files_txt}（已耗时 {elapsed:.0f}s{eta_txt}）{item_txt}"
+            emit_progress(map_pct(p_start, p_end, last_sub / 100.0), msg)
+            last_emitted_sub = last_sub
+        else:
+            emit_progress(p_start, f"{label}: 7z 扫描与解包中（已耗时 {elapsed:.0f}s）")
+        last_emit = now
+
+    def flush_log_line(logf):
+        nonlocal cur
+        text = "".join(chars).strip()
+        chars.clear()
+        cur = 0
+        if not text:
+            return
+        is_status = ("Everything is Ok" in text or "ERROR" in text or "WARNING" in text or "link" in text and "was ignored" in text)
+        if not is_status and pure_pct_re.match(text):
+            return
+        logf.write((text + "\n").encode("utf-8"))
+
+    def feed_text(s, logf):
+        nonlocal cur
+        for ch in s:
+            if ch == "\x08":
+                capture_progress_from_line()
+                if cur > 0:
+                    cur -= 1
+            elif ch == "\r":
+                if capture_progress_from_line():
+                    chars.clear()
+                cur = 0
+            elif ch == "\n":
+                capture_progress_from_line()
+                flush_log_line(logf)
+            else:
+                if cur < len(chars):
+                    chars[cur] = ch
+                else:
+                    chars.append(ch)
+                cur += 1
 
     with open(args.log, "wb") as logf:
         proc = subprocess.Popen(
@@ -493,94 +581,21 @@ def cmd_run_7z(args):
             stderr=subprocess.STDOUT,
             bufsize=0,
         )
-        buf = bytearray()
+        fd = proc.stdout.fileno()
+        dec = codecs.getincrementaldecoder("utf-8")("replace")
         while True:
-            chunk = proc.stdout.read(4096)
-            if not chunk:
-                break
-            buf.extend(chunk)
-            while True:
-                idx_r = buf.find(b"\r")
-                idx_n = buf.find(b"\n")
-                if idx_r < 0 and idx_n < 0:
+            ready, _, _ = select.select([fd], [], [], 1.5)
+            if ready:
+                chunk = os.read(fd, 4096)
+                if not chunk:
                     break
-                if idx_r >= 0 and (idx_n < 0 or idx_r < idx_n):
-                    sep = idx_r
-                    skip = 2 if (idx_r + 1 < len(buf) and buf[idx_r + 1 : idx_r + 2] == b"\n") else 1
-                else:
-                    sep = idx_n
-                    skip = 1
-                line_b = bytes(buf[:sep])
-                del buf[: sep + skip]
-                raw_text = line_b.decode("utf-8", errors="replace")
-                # 7-Zip -bsp1 uses \x08 backspaces to erase progress text before final status lines
-                # such as "Everything is Ok" or "ERROR: ...". Emit progress from pre-\x08 segments
-                # and apply backspaces so final status/error lines are never swallowed from logf.
-                if "\x08" in raw_text:
-                    for part in raw_text.split("\x08"):
-                        pm = pct_re.match(part.strip())
-                        if pm:
-                            sub = min(100, int(pm.group(1)))
-                            now = time.monotonic()
-                            if sub != last_pct and (now - last_emit >= 0.35 or sub == 100):
-                                elapsed = now - t0
-                                emit_progress(
-                                    map_pct(p_start, p_end, sub / 100.0),
-                                    f"{label}: 7z 解包 {sub}%（已耗时 {elapsed:.0f}s）",
-                                )
-                                last_emit = now
-                                last_pct = sub
-                    chars = []
-                    cur = 0
-                    for ch in raw_text:
-                        if ch == "\x08":
-                            if cur > 0:
-                                cur -= 1
-                        else:
-                            if cur < len(chars):
-                                chars[cur] = ch
-                            else:
-                                chars.append(ch)
-                            cur += 1
-                    text = "".join(chars).strip()
-                    if not text:
-                        continue
-                    m = pct_re.match(text)
-                    if m and not re.search(r"[A-Za-z]", text[m.end():]):
-                        sub = min(100, int(m.group(1)))
-                        now = time.monotonic()
-                        if sub != last_pct and (now - last_emit >= 0.35 or sub == 100):
-                            elapsed = now - t0
-                            emit_progress(
-                                map_pct(p_start, p_end, sub / 100.0),
-                                f"{label}: 7z 解包 {sub}%（已耗时 {elapsed:.0f}s）",
-                            )
-                            last_emit = now
-                            last_pct = sub
-                        continue
-                    logf.write((text + "\n").encode("utf-8"))
-                    continue
-                text = raw_text.strip()
-                if not text:
-                    continue
-                m = pct_re.match(text)
-                if m and not re.search(r"[A-Za-z]", text[m.end():]):
-                    sub = min(100, int(m.group(1)))
-                    now = time.monotonic()
-                    if sub != last_pct and (now - last_emit >= 0.35 or sub == 100):
-                        elapsed = now - t0
-                        emit_progress(
-                            map_pct(p_start, p_end, sub / 100.0),
-                            f"{label}: 7z 解包 {sub}%（已耗时 {elapsed:.0f}s）",
-                        )
-                        last_emit = now
-                        last_pct = sub
-                    continue
-                logf.write(line_b + b"\n")
-        if buf:
-            text = bytes(buf).decode("utf-8", errors="replace").strip()
-            if text and not pct_re.match(text):
-                logf.write(bytes(buf) + b"\n")
+                feed_text(dec.decode(chunk), logf)
+            maybe_emit()
+        tail = dec.decode(b"", final=True)
+        if tail:
+            feed_text(tail, logf)
+        capture_progress_from_line()
+        flush_log_line(logf)
         rc = proc.wait()
 
     elapsed = time.monotonic() - t0
