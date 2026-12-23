@@ -70,7 +70,7 @@ function Invoke-Wsl([string]$Command) {
     $Command = ($Command -replace "`r`n", "`n") -replace "`r", ""
     $wslArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($Distro)) { $wslArgs += @("-d", $Distro) }
-    $wslArgs += @("--", "bash", "-lc", $Command)
+    $wslArgs += @("-u", "root", "--", "bash", "-lc", $Command)
     & wsl.exe @wslArgs | Out-Host
     return [int]$LASTEXITCODE
 }
@@ -128,6 +128,13 @@ if (-not [string]::IsNullOrWhiteSpace($BackupDir)) {
 Write-Host "安全原则 : 正常流程保留安卓数据无需格式化；永不修改原厂安卓 boot 分区。" -ForegroundColor Cyan
 
 function Find-Python {
+    $localPy = Join-Path $RepoRoot "tools\python\python.exe"
+    if (Test-Path -LiteralPath $localPy) {
+        $lfi = Get-Item -LiteralPath $localPy -ErrorAction SilentlyContinue
+        if ($lfi -and $lfi.Length -gt 0) {
+            return @{ Exe = $localPy; Prefix = @() }
+        }
+    }
     foreach ($cand in @("python", "py")) {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
         if ($cmd -and $cmd.Source) {
@@ -359,7 +366,7 @@ function Find-StockGptBackup {
         $prev = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $null = & wsl.exe -- bash -lc "python3 '$wslTool' verify-backup --primary '$wslPrim' --backup '$wslBack' --require-stock" 2>&1
+            $null = & wsl.exe -u root -- bash -lc "python3 '$wslTool' verify-backup --primary '$wslPrim' --backup '$wslBack' --require-stock" 2>&1
             $rc = [int]$LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prev

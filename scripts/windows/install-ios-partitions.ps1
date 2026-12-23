@@ -67,7 +67,7 @@ function Invoke-NativeQuiet([string]$Exe, [string[]]$ArgList) {
 function Invoke-WslStream([string]$BashScript) {
     $wslArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($Distro)) { $wslArgs += @("-d", $Distro) }
-    $wslArgs += @("--", "bash", "-c", "tr -d '\r' | bash -s")
+    $wslArgs += @("-u", "root", "--", "bash", "-c", "tr -d '\r' | bash -s")
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {

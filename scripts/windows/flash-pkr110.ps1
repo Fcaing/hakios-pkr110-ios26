@@ -345,11 +345,21 @@ rm -f /tmp/pkr110_disable_mtp.sh
 }
 
 function Find-Python {
+    $localPy = Join-Path $RepoRoot "tools\python\python.exe"
+    if (Test-Path -LiteralPath $localPy) {
+        $lfi = Get-Item -LiteralPath $localPy -ErrorAction SilentlyContinue
+        if ($lfi -and $lfi.Length -gt 0) {
+            return @{ Exe = $localPy; Prefix = @() }
+        }
+    }
     foreach ($cand in @("python", "py")) {
         $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-        if ($cmd) {
-            if ($cand -eq "py") { return @{ Exe = $cmd.Source; Prefix = @("-3") } }
-            return @{ Exe = $cmd.Source; Prefix = @() }
+        if ($cmd -and $cmd.Source) {
+            $fi = Get-Item -LiteralPath $cmd.Source -ErrorAction SilentlyContinue
+            if ($fi -and $fi.Length -gt 0) {
+                if ($cand -eq "py") { return @{ Exe = $cmd.Source; Prefix = @("-3") } }
+                return @{ Exe = $cmd.Source; Prefix = @() }
+            }
         }
     }
     return $null

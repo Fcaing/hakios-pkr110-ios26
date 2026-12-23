@@ -54,6 +54,9 @@ function Invoke-Wsl {
     if (-not [string]::IsNullOrWhiteSpace($Distro)) {
         $wslArgs += @("-d", $Distro)
     }
+    if ($WorkDir -match '^/root(/|$)') {
+        $wslArgs += @("-u", "root")
+    }
     $wslArgs += @("--", "bash", "-lc", $Command)
     & wsl.exe @wslArgs | Out-Host
     return [int]$LASTEXITCODE

@@ -41,3 +41,5 @@ inputs/*.fdt
 inputs/*.dtb
 inputs/*.fd
 tools/platform-tools/
+tools/python/
+tools/usb_driver/

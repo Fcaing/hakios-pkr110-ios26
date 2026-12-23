@@ -29,14 +29,27 @@ if (-not (Test-Path -LiteralPath $HotPy)) {
 }
 
 $PyExe = $null
-foreach ($cand in @("python", "py")) {
-    if (Get-Command $cand -ErrorAction SilentlyContinue) { $PyExe = $cand; break }
+$PyPrefix = @()
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$LocalPy = Join-Path $RepoRoot "tools\python\python.exe"
+if ((Test-Path -LiteralPath $LocalPy) -and ((Get-Item -LiteralPath $LocalPy).Length -gt 0)) {
+    $PyExe = $LocalPy
+} else {
+    foreach ($cand in @("python", "py")) {
+        $cmd = Get-Command $cand -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) {
+            $fi = Get-Item -LiteralPath $cmd.Source -ErrorAction SilentlyContinue
+            if ($fi -and $fi.Length -gt 0) {
+                $PyExe = $cmd.Source
+                if ($cand -eq "py") { $PyPrefix = @("-3") }
+                break
+            }
+        }
+    }
 }
 if (-not $PyExe) {
-    throw "未找到 Python 3（请安装 Python 3 并勾选 Add to PATH）"
+    throw "未找到 Python 3（请先运行 PKR110-iOS26-Tool.exe 第 1 步自动下载免安装 Python 3，或手动安装并勾选 Add to PATH）"
 }
-$PyPrefix = @()
-if ($PyExe -eq "py") { $PyPrefix = @("-3") }
 
 function Invoke-Hot {
     param([string[]]$HotArgs)

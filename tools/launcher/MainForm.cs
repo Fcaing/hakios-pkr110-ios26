@@ -755,22 +755,83 @@ namespace Pkr110Launcher
             if (id == "env")
             {
                 List<string> missing;
-                StepEngine.CheckEnvironment(ctx, AppendLog, out missing);
+                WslCheckResult wslState;
+                StepEngine.CheckEnvironment(ctx, AppendLog, out missing, out wslState);
                 if (missing.Count == 0) { AppendLog("[OK] 所有基础环境已就绪！"); return true; }
-                string mText = "检测到以下缺失项：\n- " + string.Join("\n- ", missing.ToArray()) + "\n\n是否同意自动联网下载/安装缺失组件（platform-tools / WSL 依赖）？";
+                bool onlyDiskLow = (missing.Count == 1 && missing[0].StartsWith("磁盘剩余空间不足", StringComparison.Ordinal));
+                if (onlyDiskLow)
+                {
+                    Invoke(new Action(delegate { MessageBox.Show(this, missing[0] + "\n请先清理磁盘空间后再继续。", "磁盘空间不足", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
+                    return false;
+                }
+                bool needWslAction = (wslState.NeedsInstall || wslState.NeedsUpgradeToV2 || wslState.NeedsEnableOrReboot);
+                bool needDrv = missing.Contains("Google Fastboot USB 驱动 (android_winusb.inf)");
+                bool needPy = missing.Contains("Windows Python 3 (hot.py 通信)");
+                bool needWslDeps = needWslAction;
+                foreach (string m in missing) { if (m.StartsWith("WSL 工具:", StringComparison.Ordinal)) needWslDeps = true; }
+                string extraHint = (needWslAction || needDrv) ? "\n\n注意：自动安装 WSL2 或 Fastboot USB 驱动将请求 UAC 管理员提权；首次启用虚拟化组件后可能需要重启电脑一次。" : "";
+                string mText = "检测到以下缺失项：\n- " + string.Join("\n- ", missing.ToArray()) + "\n\n是否同意自动联网下载/安装缺失组件（platform-tools / Python / 驱动 / WSL2 / 编译依赖）？" + extraHint;
                 DialogResult dr = DialogResult.No;
                 Invoke(new Action(delegate { dr = MessageBox.Show(this, mText, "安装缺失环境确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question); }));
                 if (dr != DialogResult.Yes) { AppendLog("[提示] 用户拒绝自动安装。"); return false; }
-                if (StepEngine.FindTool(ctx.RepoRoot, "adb.exe") == null)
-                    StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools -DryRun", AppendLog, false);
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target deps", AppendLog, false) == 0;
+
+                if (StepEngine.FindTool(ctx.RepoRoot, "adb.exe") == null || StepEngine.FindTool(ctx.RepoRoot, "fastboot.exe") == null)
+                {
+                    if (!StepEngine.EnsurePlatformTools(ctx, AppendLog, SetProgress))
+                    {
+                        AppendLog("[错误] Android platform-tools 下载或解压失败。");
+                        return false;
+                    }
+                }
+                if (needPy)
+                {
+                    SetProgress(18, "正在自动下载免安装 Windows Python 3 ...");
+                    if (!StepEngine.EnsureWindowsPython(ctx, AppendLog, SetProgress))
+                    {
+                        AppendLog("[错误] Windows 免安装 Python 3 下载或解压失败。");
+                        return false;
+                    }
+                }
+                if (needDrv)
+                {
+                    SetProgress(28, "正在自动安装 Google Fastboot USB 驱动 ...");
+                    int drvRc = StepEngine.InstallFastbootDriver(ctx, AppendLog);
+                    if (drvRc != 0)
+                    {
+                        AppendLog(string.Format("[警告] Fastboot USB 驱动安装未完成（退出码 {0}），可稍后重新执行第 1 步重试。", drvRc));
+                    }
+                }
+                if (needWslAction)
+                {
+                    SetProgress(42, "正在自动安装/修复 WSL2 (Ubuntu-24.04) ...");
+                    int wslRc = StepEngine.InstallOrRepairWsl(ctx, AppendLog);
+                    if (wslRc == 3010)
+                    {
+                        string rbMsg = "WSL2 组件/发行版已启用或安装完成，但系统尚需重启一次才能生效。\n\n请先重启电脑，重新打开本程序后再执行第 1 步以完成 Ubuntu 编译依赖安装。\n（若重启后仍报错，请进 BIOS 开启 CPU 虚拟化 VT-x / AMD SVM。）";
+                        AppendLog("[提示] " + rbMsg.Replace("\n", " "));
+                        Invoke(new Action(delegate { MessageBox.Show(this, rbMsg, "需要重启电脑以启用 WSL2", MessageBoxButtons.OK, MessageBoxIcon.Information); }));
+                        return false;
+                    }
+                    if (wslRc != 0)
+                    {
+                        AppendLog(string.Format("[错误] WSL2 自动安装/修复未完成（退出码 {0}）。", wslRc));
+                        return false;
+                    }
+                }
+                if (needWslDeps)
+                {
+                    SetProgress(68, "正在安装 WSL2 Ubuntu 编译依赖与内置工具链...");
+                    return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\build-pkr110.ps1", "-Target deps", AppendLog, false) == 0;
+                }
+                AppendLog("[OK] 所有缺失环境已安装完成！");
+                return true;
             }
             if (id == "backup")
             {
                 if (StepEngine.FindTool(ctx.RepoRoot, "adb.exe") == null)
                 {
                     AppendLog("[提示] 未检测到 adb.exe，正在自动下载 platform-tools ...");
-                    StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\pull-phone.ps1", "-AutoDownloadPlatformTools -DryRun", AppendLog, false);
+                    StepEngine.EnsurePlatformTools(ctx, AppendLog, SetProgress);
                 }
                 SetProgress(15, "正在检测 ADB 连接与 Root 权限...");
                 AdbRootCheckResult rootCheck = StepEngine.CheckAdbRoot(ctx, AppendLog);

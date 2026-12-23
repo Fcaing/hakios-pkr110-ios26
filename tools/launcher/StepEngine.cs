@@ -97,6 +97,20 @@ namespace Pkr110Launcher
         public bool CleanWslApt = false;
     }
 
+    public class WslCheckResult
+    {
+        public bool WslExeFound = false;
+        public bool HasDistro = false;
+        public string DefaultDistro = "";
+        public int DefaultVersion = 0;
+        public bool CanRunBash = false;
+        public bool HasApt = false;
+        public bool NeedsInstall = false;
+        public bool NeedsUpgradeToV2 = false;
+        public bool NeedsEnableOrReboot = false;
+        public string Summary = "";
+    }
+
     public class IosDeviceProbeResult
     {
         public string ConnState = "none";       // android | twrp | abl_fastboot | xnuloader_fastboot | ios_running | none
@@ -131,8 +145,8 @@ namespace Pkr110Launcher
             list.Add(new WizardStep {
                 Index = 1, Id = "env", Title = "1. 检查环境与下载缺失依赖",
                 RiskLabel = "低风险（联网安装）", RiskColorHex = "#0284c7",
-                WhatItDoes = "自动检测 WSL2 (Ubuntu-24.04, VERSION 2)、adb/fastboot (platform-tools)、WSL 内 clang-19 / 7z(≥23) / gcc-aarch64-linux-gnu / unzip 以及剩余磁盘空间（建议 ≥40 GB）。若缺失会在征得你同意后自动联网下载安装。",
-                Risks = "仅修改电脑开发环境，不接触手机任何分区。下载依赖需要访问 Google / GitHub / Ubuntu 源，建议保持网络畅通。"
+                WhatItDoes = "自动检测 WSL2 (Ubuntu-24.04, VERSION 2)、adb/fastboot (platform-tools)、Windows 免安装 Python 3（用于 iOS 26 状态检测/切回安卓/装 IPA）、Google Fastboot USB 驱动 (android_winusb.inf)、WSL 内 clang-19 / 7z(≥23) / gcc-aarch64-linux-gnu / unzip / python3-cryptography / liblzfse1 以及剩余磁盘空间（建议 ≥40 GB）。若缺失会在征得你同意后自动下载与提权安装。",
+                Risks = "仅修改电脑开发环境，不接触手机任何分区。自动安装 WSL2 与 Fastboot USB 驱动会触发 UAC 管理员提权，首次启用虚拟化组件后可能需要重启电脑一次；下载依赖需保持网络畅通。"
             });
             list.Add(new WizardStep {
                 Index = 2, Id = "backup", Title = "2. 识别安卓槽位并只读备份原厂 GPT",
@@ -490,22 +504,344 @@ namespace Pkr110Launcher
             return "a";
         }
 
+        public static WslCheckResult ParseWslListOutput(string raw)
+        {
+            WslCheckResult res = new WslCheckResult();
+            res.WslExeFound = true;
+            if (string.IsNullOrEmpty(raw))
+            {
+                res.NeedsInstall = true;
+                res.Summary = "未检测到已安装的 WSL 发行版";
+                return res;
+            }
+            string clean = raw.Replace("\0", "");
+            string[] lines = clean.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            string bestName = "";
+            int bestVer = 0;
+            bool bestIsDefault = false;
+            bool bestIsUbuntu = false;
+
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                if (line.IndexOf("NAME", StringComparison.OrdinalIgnoreCase) == 0 && line.IndexOf("VERSION", StringComparison.OrdinalIgnoreCase) > 0) continue;
+                if (line.IndexOf("no installed distributions", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                if (line.IndexOf("没有已安装的分发", StringComparison.Ordinal) >= 0) continue;
+                if (line.IndexOf("WSL_E_NO_INSTALLED", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+
+                bool isDef = false;
+                if (line.StartsWith("*", StringComparison.Ordinal))
+                {
+                    isDef = true;
+                    line = line.Substring(1).Trim();
+                }
+                string[] parts = line.Split(new char[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 3) continue;
+                int ver = 0;
+                if (!int.TryParse(parts[parts.Length - 1], out ver)) continue;
+                string name = parts[0].Trim();
+                if (name.StartsWith("docker-desktop", StringComparison.OrdinalIgnoreCase)) continue;
+                if (name.StartsWith("rancher-desktop", StringComparison.OrdinalIgnoreCase)) continue;
+
+                bool isUbuntu = name.StartsWith("Ubuntu", StringComparison.OrdinalIgnoreCase);
+                bool take = false;
+                if (string.IsNullOrEmpty(bestName)) take = true;
+                else if (isUbuntu && !bestIsUbuntu) take = true;
+                else if (isUbuntu == bestIsUbuntu && isDef && !bestIsDefault) take = true;
+                else if (isUbuntu == bestIsUbuntu && isDef == bestIsDefault && ver > bestVer) take = true;
+                if (take)
+                {
+                    bestName = name;
+                    bestVer = ver;
+                    bestIsDefault = isDef;
+                    bestIsUbuntu = isUbuntu;
+                }
+            }
+
+            if (string.IsNullOrEmpty(bestName))
+            {
+                res.NeedsInstall = true;
+                res.Summary = "未检测到已安装的 Linux 发行版";
+                return res;
+            }
+            res.HasDistro = true;
+            res.DefaultDistro = bestName;
+            res.DefaultVersion = bestVer;
+            if (bestVer < 2)
+            {
+                res.NeedsUpgradeToV2 = true;
+                res.Summary = string.Format("检测到 {0}，但当前为 WSL{1}（需升级为 WSL2）", bestName, bestVer);
+            }
+            else
+            {
+                res.Summary = string.Format("检测到 {0} (VERSION {1})", bestName, bestVer);
+            }
+            return res;
+        }
+
+        public static WslCheckResult CheckWslState(Action<string> onLog)
+        {
+            string sysWsl = Path.Combine(Environment.SystemDirectory, "wsl.exe");
+            string wslBin = File.Exists(sysWsl) ? sysWsl : "wsl.exe";
+            WslCheckResult res;
+            try
+            {
+                string raw = CaptureCommand(wslBin, "-l -v");
+                res = ParseWslListOutput(raw);
+            }
+            catch (Exception ex)
+            {
+                res = new WslCheckResult();
+                res.WslExeFound = false;
+                res.NeedsInstall = true;
+                res.Summary = "无法调用 wsl.exe: " + ex.Message;
+                return res;
+            }
+
+            if (res.HasDistro && res.DefaultVersion >= 2)
+            {
+                string probeArgs = "-d " + res.DefaultDistro + " -u root -- bash -lc \"command -v apt-get >/dev/null && echo WSL_READY_APT || echo WSL_READY_NOAPT\"";
+                string probe = CaptureCommand(wslBin, probeArgs);
+                if (probe.IndexOf("WSL_READY_APT", StringComparison.Ordinal) >= 0)
+                {
+                    res.CanRunBash = true;
+                    res.HasApt = true;
+                    res.Summary = string.Format("WSL2 就绪：{0} (VERSION {1}, apt 可用)", res.DefaultDistro, res.DefaultVersion);
+                }
+                else if (probe.IndexOf("WSL_READY_NOAPT", StringComparison.Ordinal) >= 0)
+                {
+                    res.CanRunBash = true;
+                    res.HasApt = false;
+                    res.Summary = string.Format("WSL2 就绪：{0} (VERSION {1})", res.DefaultDistro, res.DefaultVersion);
+                }
+                else
+                {
+                    res.CanRunBash = false;
+                    res.NeedsEnableOrReboot = true;
+                    res.Summary = string.Format("检测到 {0}，但无法启动（虚拟化未启用或尚未重启生效）", res.DefaultDistro);
+                }
+            }
+            return res;
+        }
+
+        public static bool IsAdministrator()
+        {
+            try
+            {
+                System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent();
+                System.Security.Principal.WindowsPrincipal wp = new System.Security.Principal.WindowsPrincipal(id);
+                return wp.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+            }
+            catch { return false; }
+        }
+
+        public static bool EnsurePlatformTools(WizardContext ctx, Action<string> onLog, Action<int, string> onProgress)
+        {
+            if (FindTool(ctx.RepoRoot, "adb.exe") != null && FindTool(ctx.RepoRoot, "fastboot.exe") != null)
+                return true;
+            string toolsDir = Path.Combine(ctx.RepoRoot, "tools");
+            string zipPath = Path.Combine(toolsDir, "platform-tools-latest-windows.zip");
+            try
+            {
+                if (!Directory.Exists(toolsDir)) Directory.CreateDirectory(toolsDir);
+                if (onLog != null) onLog("[下载] 正在从 Google 官方下载 Android platform-tools ...");
+                NetHelper.DownloadFile(
+                    "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
+                    zipPath,
+                    delegate(long d, long t) {
+                        if (onProgress != null && t > 0)
+                            onProgress((int)(d * 100 / t), string.Format("正在下载 platform-tools: {0:0.0}/{1:0.0} MB", d / 1048576.0, t / 1048576.0));
+                    },
+                    onLog);
+                if (onLog != null) onLog("[解压] 正在解压 platform-tools 到 tools\\platform-tools\\ ...");
+                string psCmd = string.Format("-NoProfile -Command \"Expand-Archive -LiteralPath '{0}' -DestinationPath '{1}' -Force\"", zipPath.Replace("'", "''"), toolsDir.Replace("'", "''"));
+                int rc = RunProcess("powershell.exe", psCmd, ctx.RepoRoot, onLog, false);
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                bool ok = (rc == 0 && FindTool(ctx.RepoRoot, "adb.exe") != null && FindTool(ctx.RepoRoot, "fastboot.exe") != null);
+                if (ok && onLog != null) onLog("[完成] Android platform-tools (adb/fastboot) 已就绪！");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                if (onLog != null) onLog("[错误] 下载或解压 platform-tools 失败: " + ex.Message);
+                return false;
+            }
+        }
+
+        public static bool EnsureWindowsPython(WizardContext ctx, Action<string> onLog, Action<int, string> onProgress)
+        {
+            string prefix;
+            string existing = FindPythonExe(ctx.RepoRoot, out prefix);
+            if (!string.IsNullOrEmpty(existing)) return true;
+
+            string toolsDir = Path.Combine(ctx.RepoRoot, "tools");
+            string pyDir = Path.Combine(toolsDir, "python");
+            string zipPath = Path.Combine(toolsDir, "python-embed.zip");
+            try
+            {
+                if (!Directory.Exists(pyDir)) Directory.CreateDirectory(pyDir);
+                if (onLog != null) onLog("[下载] 正在从 python.org 下载官方免安装 Python 3.12.9 (embed amd64) ...");
+                NetHelper.DownloadFile(
+                    "https://www.python.org/ftp/python/3.12.9/python-3.12.9-embed-amd64.zip",
+                    zipPath,
+                    delegate(long d, long t) {
+                        if (onProgress != null && t > 0)
+                            onProgress((int)(d * 100 / t), string.Format("正在下载 Python 3: {0:0.0}/{1:0.0} MB", d / 1048576.0, t / 1048576.0));
+                    },
+                    onLog);
+                if (onLog != null) onLog("[解压] 正在解压免安装 Python 3 到 tools\\python\\ ...");
+                string psCmd = string.Format("-NoProfile -Command \"Expand-Archive -LiteralPath '{0}' -DestinationPath '{1}' -Force\"", zipPath.Replace("'", "''"), pyDir.Replace("'", "''"));
+                int rc = RunProcess("powershell.exe", psCmd, ctx.RepoRoot, onLog, false);
+                try { if (File.Exists(zipPath)) File.Delete(zipPath); } catch { }
+                string pyExe = Path.Combine(pyDir, "python.exe");
+                if (rc == 0 && File.Exists(pyExe) && new FileInfo(pyExe).Length > 0)
+                {
+                    string ver = CaptureCommand(pyExe, "--version");
+                    if (onLog != null) onLog("[完成] Windows 免安装 Python 已就绪: " + ver);
+                    return true;
+                }
+                if (onLog != null) onLog("[错误] 解压免安装 Python 失败或缺少 python.exe。");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                if (onLog != null) onLog("[错误] 下载或解压 Python 3 失败: " + ex.Message);
+                return false;
+            }
+        }
+
+        public static bool CheckFastbootDriver(Action<string> onLog)
+        {
+            try
+            {
+                string sysPnp = Path.Combine(Environment.SystemDirectory, "pnputil.exe");
+                string pnpBin = File.Exists(sysPnp) ? sysPnp : "pnputil.exe";
+                string raw = RunQuickCapture(pnpBin, "/enum-drivers", 12000);
+                bool ok = (raw.IndexOf("android_winusb.inf", StringComparison.OrdinalIgnoreCase) >= 0);
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                if (onLog != null) onLog("[提示] 检测 Fastboot USB 驱动异常: " + ex.Message);
+                return false;
+            }
+        }
+
+        public static int InstallFastbootDriver(WizardContext ctx, Action<string> onLog)
+        {
+            string scriptPath = Path.Combine(ctx.RepoRoot, @"scripts\windows\setup-usb-driver.ps1");
+            if (!File.Exists(scriptPath))
+            {
+                if (onLog != null) onLog("[错误] 找不到驱动安装脚本: " + scriptPath);
+                return 2;
+            }
+            if (IsAdministrator())
+            {
+                if (onLog != null) onLog("[驱动] 当前已具备管理员权限，正在执行 setup-usb-driver.ps1 ...");
+                return RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\setup-usb-driver.ps1", "", onLog, false);
+            }
+            if (onLog != null) onLog("[驱动] 安装 Google Fastboot USB 驱动需要管理员权限，正在请求 UAC 提权弹窗...");
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"";
+                psi.WorkingDirectory = ctx.RepoRoot;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                using (Process proc = Process.Start(psi))
+                {
+                    proc.WaitForExit();
+                    int rc = proc.ExitCode;
+                    if (onLog != null) onLog(string.Format("[驱动] setup-usb-driver.ps1 已结束，退出码: {0}", rc));
+                    return rc;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (ex.NativeErrorCode == 1223)
+                {
+                    if (onLog != null) onLog("[已取消] 用户拒绝了 Fastboot 驱动安装 UAC 提权请求。");
+                    return -1;
+                }
+                if (onLog != null) onLog("[错误] 无法启动提权驱动安装进程: " + ex.Message);
+                return -2;
+            }
+        }
+
+        public static int InstallOrRepairWsl(WizardContext ctx, Action<string> onLog)
+        {
+            string scriptPath = Path.Combine(ctx.RepoRoot, @"scripts\windows\setup-wsl.ps1");
+            if (!File.Exists(scriptPath))
+            {
+                if (onLog != null) onLog("[错误] 找不到 WSL 安装脚本: " + scriptPath);
+                return 2;
+            }
+            if (IsAdministrator())
+            {
+                if (onLog != null) onLog("[WSL2] 当前已具备管理员权限，正在执行 setup-wsl.ps1 ...");
+                return RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\setup-wsl.ps1", "", onLog, false);
+            }
+            if (onLog != null) onLog("[WSL2] 需要管理员权限启用虚拟化与安装 WSL2，正在请求 UAC 提权弹窗...");
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "powershell.exe";
+                psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"";
+                psi.WorkingDirectory = ctx.RepoRoot;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                using (Process proc = Process.Start(psi))
+                {
+                    proc.WaitForExit();
+                    int rc = proc.ExitCode;
+                    if (onLog != null) onLog(string.Format("[WSL2] setup-wsl.ps1 已结束，退出码: {0}", rc));
+                    return rc;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                if (ex.NativeErrorCode == 1223)
+                {
+                    if (onLog != null) onLog("[已取消] 用户拒绝了 UAC 管理员提权请求。");
+                    return -1;
+                }
+                if (onLog != null) onLog("[错误] 无法启动提权安装进程: " + ex.Message);
+                return -2;
+            }
+        }
+
         public static void CheckEnvironment(WizardContext ctx, Action<string> onLog, out List<string> missing)
+        {
+            WslCheckResult wslState;
+            CheckEnvironment(ctx, onLog, out missing, out wslState);
+        }
+
+        public static void CheckEnvironment(WizardContext ctx, Action<string> onLog, out List<string> missing, out WslCheckResult wslState)
         {
             missing = new List<string>();
             onLog("=== 开始检查本地开发环境 ===");
 
-            string wslOut = CaptureCommand("wsl.exe", "-l -v").Replace("\0", "");
-            if (string.IsNullOrEmpty(wslOut))
+            wslState = CheckWslState(onLog);
+            if (wslState.CanRunBash)
             {
-                missing.Add("WSL2 (Ubuntu-24.04)");
-                onLog("[缺失] 未检测到 WSL2。");
+                onLog("[正常] " + wslState.Summary);
+            }
+            else if (wslState.NeedsUpgradeToV2)
+            {
+                missing.Add("WSL2 版本升级（当前 " + wslState.DefaultDistro + " 为 WSL" + wslState.DefaultVersion + "）");
+                onLog("[缺失] " + wslState.Summary);
+            }
+            else if (wslState.NeedsEnableOrReboot)
+            {
+                missing.Add("WSL2 虚拟化未启用或尚未重启生效（" + wslState.DefaultDistro + "）");
+                onLog("[缺失] " + wslState.Summary);
             }
             else
             {
-                onLog("[正常] 已检测到 WSL 发行版列表。");
-                if (wslOut.IndexOf("2", StringComparison.Ordinal) < 0)
-                    missing.Add("WSL2 版本升级（当前疑似为 WSL1）");
+                missing.Add("WSL2 (Ubuntu-24.04)");
+                onLog("[缺失] " + wslState.Summary);
             }
 
             string adb = FindTool(ctx.RepoRoot, "adb.exe");
@@ -521,6 +857,28 @@ namespace Pkr110Launcher
                 onLog("[正常] Fastboot: " + fb);
             }
 
+            string pyPrefix;
+            string winPy = FindPythonExe(ctx.RepoRoot, out pyPrefix);
+            if (string.IsNullOrEmpty(winPy))
+            {
+                missing.Add("Windows Python 3 (hot.py 通信)");
+                onLog("[缺失] 未检测到 Windows Python 3（将自动下载免安装版至 tools\\python\\）。");
+            }
+            else
+            {
+                onLog("[正常] Windows Python: " + winPy);
+            }
+
+            if (CheckFastbootDriver(onLog))
+            {
+                onLog("[正常] Google Fastboot USB 驱动: android_winusb.inf");
+            }
+            else
+            {
+                missing.Add("Google Fastboot USB 驱动 (android_winusb.inf)");
+                onLog("[缺失] 未检测到 Google Fastboot USB 驱动 (android_winusb.inf)。");
+            }
+
             try
             {
                 DriveInfo di = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(ctx.RepoRoot)));
@@ -530,14 +888,31 @@ namespace Pkr110Launcher
             }
             catch { }
 
+            if (!wslState.CanRunBash)
+            {
+                onLog("[待安装] WSL2 就绪后将自动安装 Ubuntu 编译工具链 (clang-19 / 7z / gcc-aarch64-linux-gnu / unzip / python3 / gcc)。");
+                return;
+            }
+
+            string sysWsl = Path.Combine(Environment.SystemDirectory, "wsl.exe");
+            string wslBin = File.Exists(sysWsl) ? sysWsl : "wsl.exe";
+            string wslPrefix = string.IsNullOrEmpty(wslState.DefaultDistro) ? "-u root -- which " : ("-d " + wslState.DefaultDistro + " -u root -- which ");
             string[] wslTools = new string[] { "clang-19", "7z", "aarch64-linux-gnu-gcc", "unzip", "python3", "gcc" };
             foreach (string t in wslTools)
             {
                 int rc = -1;
-                try { rc = RunProcess("wsl.exe", "-- which " + t, ctx.RepoRoot, null, false); } catch { }
+                try { rc = RunProcess(wslBin, wslPrefix + t, ctx.RepoRoot, null, false); } catch { }
                 if (rc == 0) onLog("[正常] WSL 工具: " + t);
                 else { missing.Add("WSL 工具: " + t); onLog("[缺失] WSL 工具: " + t); }
             }
+
+            string aeaPrefix = string.IsNullOrEmpty(wslState.DefaultDistro)
+                ? "-u root -- python3 -c \"import cryptography, ctypes.util; assert ctypes.util.find_library('lzfse')\""
+                : ("-d " + wslState.DefaultDistro + " -u root -- python3 -c \"import cryptography, ctypes.util; assert ctypes.util.find_library('lzfse')\"");
+            int aeaRc = -1;
+            try { aeaRc = RunProcess(wslBin, aeaPrefix, ctx.RepoRoot, null, false); } catch { }
+            if (aeaRc == 0) onLog("[正常] WSL 高速 AEA 解密依赖: python3-cryptography / liblzfse1");
+            else { missing.Add("WSL 工具: python3-cryptography / liblzfse1（高速 AEA 解密）"); onLog("[缺失] WSL 高速 AEA 解密依赖: python3-cryptography / liblzfse1"); }
         }
 
         public static string GetAdbRootGuideText()
@@ -626,7 +1001,7 @@ namespace Pkr110Launcher
             {
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = "wsl.exe";
-                psi.Arguments = "-e bash -s";
+                psi.Arguments = "-u root -e bash -s";
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardInput = true;
@@ -932,6 +1307,18 @@ namespace Pkr110Launcher
                     if (ForceDeleteFile(conf, onLog)) cleaned++;
                     else allOk = false;
                 }
+                string pyDir = Path.Combine(repoRoot, @"tools\python");
+                if (Directory.Exists(pyDir))
+                {
+                    if (ForceDeleteDirectory(pyDir, onLog)) cleaned++;
+                    else allOk = false;
+                }
+                string drvDir = Path.Combine(repoRoot, @"tools\usb_driver");
+                if (Directory.Exists(drvDir))
+                {
+                    if (ForceDeleteDirectory(drvDir, onLog)) cleaned++;
+                    else allOk = false;
+                }
             }
 
             if (opts.CleanWslWork)
@@ -939,7 +1326,7 @@ namespace Pkr110Launcher
                 if (onProgress != null) onProgress(88, "正在清理 WSL2 构建与解包缓存（$HOME/pkr110-oneclick）...");
                 try
                 {
-                    int rc = RunProcess("wsl.exe", "-- bash -lc \"rm -rf \\\"\\$HOME/pkr110-oneclick\\\" && echo WSL_WORK_CLEANED\"", repoRoot, onLog, false);
+                    int rc = RunProcess("wsl.exe", "-u root -- bash -lc \"rm -rf \\\"\\$HOME/pkr110-oneclick\\\" && echo WSL_WORK_CLEANED\"", repoRoot, onLog, false);
                     if (rc == 0) cleaned++;
                     else { allOk = false; if (onLog != null) onLog("[警告] WSL 缓存清理返回退出码 " + rc); }
                 }
@@ -954,7 +1341,7 @@ namespace Pkr110Launcher
                 if (onProgress != null) onProgress(95, "正在卸载 WSL2 中由本工具安装的 apt 编译依赖...");
                 try
                 {
-                    string cmd = "-- bash -lc \"sudo -n apt-get remove --purge -y liblzfse1 7zip unzip gcc-aarch64-linux-gnu clang-19 lld-19 llvm-19 2>&1 || apt-get remove --purge -y liblzfse1 7zip unzip gcc-aarch64-linux-gnu clang-19 lld-19 llvm-19 2>&1; apt-get autoremove -y 2>&1 || true\"";
+                    string cmd = "-u root -- bash -lc \"apt-get remove --purge -y liblzfse1 7zip unzip gcc-aarch64-linux-gnu clang-19 lld-19 llvm-19 2>&1; apt-get autoremove -y 2>&1 || true\"";
                     int rc = RunProcess("wsl.exe", cmd, repoRoot, onLog, false);
                     if (rc == 0) cleaned++;
                     else if (onLog != null) onLog("[提示] apt 依赖卸载完成（退出码 " + rc + "，部分包可能本就未安装或需要 sudo 密码）");
@@ -1078,9 +1465,17 @@ namespace Pkr110Launcher
             catch { return ""; }
         }
 
-        private static string FindPythonExe(out string prefix)
+        private static string FindPythonExe(string repoRoot, out string prefix)
         {
             prefix = "";
+            if (!string.IsNullOrEmpty(repoRoot))
+            {
+                string localPy = Path.Combine(repoRoot, @"tools\python\python.exe");
+                if (File.Exists(localPy))
+                {
+                    try { if (new FileInfo(localPy).Length > 0) return localPy; } catch { }
+                }
+            }
             foreach (string cand in new string[] { "python.exe", "py.exe" })
             {
                 string full = FindExeInPath(cand);
@@ -1091,6 +1486,11 @@ namespace Pkr110Launcher
                 }
             }
             return null;
+        }
+
+        private static string FindPythonExe(out string prefix)
+        {
+            return FindPythonExe(null, out prefix);
         }
 
         private static string FindExeInPath(string name)
@@ -1301,7 +1701,7 @@ namespace Pkr110Launcher
 
             string hotPy = Path.Combine(ctx.RepoRoot, @"scripts\windows\hot.py");
             string pyPrefix;
-            string pyExe = FindPythonExe(out pyPrefix);
+            string pyExe = FindPythonExe(ctx.RepoRoot, out pyPrefix);
             if (File.Exists(hotPy) && !string.IsNullOrEmpty(pyExe))
             {
                 string hp = RunQuickCapture(pyExe, pyPrefix + "\"" + hotPy + "\" ping", 6000);
@@ -1326,6 +1726,30 @@ namespace Pkr110Launcher
 
         public static int RunSelfTest(string repoRoot)
         {
+            if (ParseWslListOutput("").NeedsInstall != true)
+            {
+                Console.WriteLine("WSL PARSE FAIL: empty"); return 7;
+            }
+            if (ParseWslListOutput("适用于 Linux 的 Windows 子系统没有已安装的分发。").NeedsInstall != true)
+            {
+                Console.WriteLine("WSL PARSE FAIL: zh empty"); return 7;
+            }
+            WslCheckResult w1 = ParseWslListOutput("  NAME STATE VERSION\n* Ubuntu-24.04 Stopped 1");
+            if (!w1.HasDistro || !w1.NeedsUpgradeToV2 || w1.DefaultDistro != "Ubuntu-24.04")
+            {
+                Console.WriteLine("WSL PARSE FAIL: wsl1"); return 7;
+            }
+            if (!ParseWslListOutput("  NAME STATE VERSION\n* docker-desktop Running 2").NeedsInstall)
+            {
+                Console.WriteLine("WSL PARSE FAIL: docker-only"); return 7;
+            }
+            WslCheckResult w2 = ParseWslListOutput("  NAME STATE VERSION\n* Ubuntu-24.04 Stopped 2");
+            if (!w2.HasDistro || w2.NeedsInstall || w2.NeedsUpgradeToV2 || w2.DefaultVersion != 2)
+            {
+                Console.WriteLine("WSL PARSE FAIL: ubuntu24 v2"); return 7;
+            }
+            Console.WriteLine("WSL PARSE SELF-TEST OK (5/5)");
+
             List<WizardStep> steps = CreateSteps();
             if (steps.Count != 11)
             {
@@ -1349,7 +1773,14 @@ namespace Pkr110Launcher
             Console.WriteLine("  a -> " + GetOppositeSlot("a") + " | b -> " + GetOppositeSlot("b"));
             Console.WriteLine("  saved AndroidSlot = " + ctx.AndroidSlot + ", opposite = " + ctx.OppositeSlot());
             List<string> missing;
-            CheckEnvironment(ctx, delegate(string m) { Console.WriteLine("  " + m); }, out missing);
+            WslCheckResult wslCheck;
+            CheckEnvironment(ctx, delegate(string m) { Console.WriteLine("  " + m); }, out missing, out wslCheck);
+            Console.WriteLine(string.Format("  wsl_check distro={0} ver={1} can_bash={2} apt={3} needs_install={4} needs_v2={5} needs_reboot={6}",
+                wslCheck.DefaultDistro, wslCheck.DefaultVersion, wslCheck.CanRunBash, wslCheck.HasApt,
+                wslCheck.NeedsInstall, wslCheck.NeedsUpgradeToV2, wslCheck.NeedsEnableOrReboot));
+            string stPyPrefix;
+            string stPy = FindPythonExe(repoRoot, out stPyPrefix);
+            Console.WriteLine(string.Format("  win_python={0} fastboot_driver={1}", string.IsNullOrEmpty(stPy) ? "<missing>" : stPy, CheckFastbootDriver(null)));
             Console.WriteLine("  missing items count = " + missing.Count);
             string guide = GetAdbRootGuideText();
             if (guide.IndexOf("KernelSU", StringComparison.Ordinal) < 0

@@ -39,7 +39,7 @@ if ([string]::IsNullOrWhiteSpace($Ipsw)) {
     } elseif (-not $Force) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
-        $wslCheck = (& wsl.exe -- bash -lc "test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-rootfs`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_os`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_app`\" && echo CACHE_OK" 2>$null | Out-String).Trim()
+        $wslCheck = (& wsl.exe -u root -- bash -lc "test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-rootfs`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_os`\" && test -f `\"`$HOME/pkr110-oneclick/ipsw-unpacked/.done-cryptex_app`\" && echo CACHE_OK" 2>$null | Out-String).Trim()
         $ErrorActionPreference = $prevEap
         if ($wslCheck -match "CACHE_OK" -or (Test-Path (Join-Path $OutDir "UNPACK_LOCATION.txt"))) {
             Write-Host "[沿用] 未指定新 .ipsw，检测到本地已有解密解包缓存，直接沿用。" -ForegroundColor Cyan
@@ -67,7 +67,7 @@ function Invoke-Wsl([string]$Command) {
     $Command = ($Command -replace "`r`n", "`n") -replace "`r", ""
     $wslArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($Distro)) { $wslArgs += @("-d", $Distro) }
-    $wslArgs += @("--", "bash", "-lc", $Command)
+    $wslArgs += @("-u", "root", "--", "bash", "-lc", $Command)
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
