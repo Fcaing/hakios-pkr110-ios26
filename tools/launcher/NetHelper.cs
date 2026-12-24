@@ -43,8 +43,8 @@ namespace Pkr110Launcher
     {
         public const string GitHubRepo = "Fcaing/hakios-pkr110-ios26";
         public const string GitHubReleasesPage = "https://github.com/Fcaing/hakios-pkr110-ios26/releases";
-        public const string AppCurrentTag = "v1.0.0-stage58i";
-        public const string AppBuildUtc = "2026-12-23T18:29:15Z";
+        public const string AppCurrentTag = "v1.0.1";
+        public const string AppBuildUtc = "2026-12-24T15:10:00Z";
 
         static NetHelper()
         {

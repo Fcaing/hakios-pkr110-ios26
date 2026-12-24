@@ -25,6 +25,8 @@ namespace Pkr110Launcher
     {
         public string RepoRoot;
         public string AndroidSlot = "a";
+        public bool AndroidSlotDetected = false;
+        public string AndroidSlotSource = "";
         public string AndroidVersion = "";
         public string DeviceCode = "";
         public string IpswPath = "";
@@ -124,6 +126,7 @@ namespace Pkr110Launcher
         public bool HasIosInstalled = false;
         public bool HasValidApfs = false;
         public bool OppositeSlotHasIos = false;
+        public bool SlotDetectedFromDevice = false;
         public string BootMode = "none";        // opposite_slot | ramboot | none | unknown
         public string BootModeLabel = "未刷入 iOS 26";
         public string SavedBootMode = "";
@@ -641,15 +644,25 @@ namespace Pkr110Launcher
             return sb.ToString().Trim();
         }
 
+        public static string TryLoadSavedSlot(string repoRoot)
+        {
+            try
+            {
+                string p = Path.Combine(repoRoot, @"backups\android-slot.txt");
+                if (File.Exists(p))
+                {
+                    string s = File.ReadAllText(p, Encoding.ASCII).Trim().ToLower();
+                    if (s == "a" || s == "b") return s;
+                }
+            }
+            catch { }
+            return "";
+        }
+
         public static string LoadSavedSlot(string repoRoot)
         {
-            string p = Path.Combine(repoRoot, @"backups\android-slot.txt");
-            if (File.Exists(p))
-            {
-                string s = File.ReadAllText(p, Encoding.ASCII).Trim().ToLower();
-                if (s == "a" || s == "b") return s;
-            }
-            return "a";
+            string s = TryLoadSavedSlot(repoRoot);
+            return string.IsNullOrEmpty(s) ? "a" : s;
         }
 
         public static WslCheckResult ParseWslListOutput(string raw)
@@ -1348,23 +1361,77 @@ namespace Pkr110Launcher
         public static void DetectPhoneInfo(WizardContext ctx, Action<string> onLog)
         {
             string adb = FindTool(ctx.RepoRoot, "adb.exe");
-            if (adb == null) return;
-            string state = CleanAdbOutput(CaptureCommand(adb, "get-state"));
-            if (state != "device" && state != "recovery") return;
-            string dev = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.product.device"));
-            string ver = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.build.version.release"));
-            string sfx = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.boot.slot_suffix")).ToLower();
-            if (!string.IsNullOrEmpty(dev)) ctx.DeviceCode = dev;
-            if (!string.IsNullOrEmpty(ver)) ctx.AndroidVersion = ver;
-            if (sfx == "_a" || sfx == "_b")
+            bool detectedLive = false;
+            if (adb != null)
             {
-                ctx.AndroidSlot = sfx.TrimStart('_');
-                string dir = Path.GetDirectoryName(ctx.SlotRecordPath());
-                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllText(ctx.SlotRecordPath(), ctx.AndroidSlot, Encoding.ASCII);
+                string state = CleanAdbOutput(CaptureCommand(adb, "get-state"));
+                if (state == "device" || state == "recovery")
+                {
+                    string dev = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.product.device"));
+                    string ver = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.build.version.release"));
+                    string sfx = CleanAdbOutput(CaptureCommand(adb, "shell getprop ro.boot.slot_suffix")).ToLower();
+                    if (!string.IsNullOrEmpty(dev)) ctx.DeviceCode = dev;
+                    if (!string.IsNullOrEmpty(ver)) ctx.AndroidVersion = ver;
+                    if (sfx == "_a" || sfx == "_b")
+                    {
+                        ctx.AndroidSlot = sfx.TrimStart('_');
+                        ctx.AndroidSlotDetected = true;
+                        ctx.AndroidSlotSource = (state == "recovery") ? "TWRP ADB ro.boot.slot_suffix" : "安卓 ADB ro.boot.slot_suffix";
+                        detectedLive = true;
+                        string dir = Path.GetDirectoryName(ctx.SlotRecordPath());
+                        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        File.WriteAllText(ctx.SlotRecordPath(), ctx.AndroidSlot, Encoding.ASCII);
+                    }
+                }
             }
-            onLog(string.Format("[设备信息] 机型={0}, 安卓版本={1}, 安卓槽位=Slot {2}, iOS 对侧槽位=Slot {3}",
-                ctx.DeviceCode, ctx.AndroidVersion, ctx.AndroidSlot, ctx.OppositeSlot()));
+            if (!detectedLive)
+            {
+                string saved = TryLoadSavedSlot(ctx.RepoRoot);
+                if (!string.IsNullOrEmpty(saved))
+                {
+                    ctx.AndroidSlot = saved;
+                    ctx.AndroidSlotDetected = true;
+                    ctx.AndroidSlotSource = @"backups\android-slot.txt";
+                }
+                else
+                {
+                    string fb = FindTool(ctx.RepoRoot, "fastboot.exe");
+                    if (fb != null)
+                    {
+                        string fbDevs = CleanAdbOutput(CaptureCommand(fb, "devices"));
+                        if (!string.IsNullOrEmpty(fbDevs) && fbDevs.IndexOf("xnuloader", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            string slRaw = RunQuickCapture(fb, "getvar current-slot", 6000);
+                            string fbSlot = "";
+                            if (slRaw.IndexOf("current-slot: a", StringComparison.OrdinalIgnoreCase) >= 0 || slRaw.IndexOf("current-slot:a", StringComparison.OrdinalIgnoreCase) >= 0)
+                                fbSlot = "a";
+                            else if (slRaw.IndexOf("current-slot: b", StringComparison.OrdinalIgnoreCase) >= 0 || slRaw.IndexOf("current-slot:b", StringComparison.OrdinalIgnoreCase) >= 0)
+                                fbSlot = "b";
+                            if (!string.IsNullOrEmpty(fbSlot))
+                            {
+                                ctx.AndroidSlot = fbSlot;
+                                ctx.AndroidSlotDetected = true;
+                                ctx.AndroidSlotSource = "ABL Fastboot current-slot";
+                                string dir = Path.GetDirectoryName(ctx.SlotRecordPath());
+                                if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                                File.WriteAllText(ctx.SlotRecordPath(), ctx.AndroidSlot, Encoding.ASCII);
+                            }
+                        }
+                    }
+                }
+            }
+            if (onLog != null)
+            {
+                if (ctx.AndroidSlotDetected)
+                {
+                    onLog(string.Format("[设备信息] 机型={0}, 安卓版本={1}, 安卓槽位=Slot {2}（来源: {3}）, iOS 对侧槽位=Slot {4}",
+                        ctx.DeviceCode, ctx.AndroidVersion, ctx.AndroidSlot, ctx.AndroidSlotSource, ctx.OppositeSlot()));
+                }
+                else
+                {
+                    onLog("[设备信息] 暂未检测到在线设备，安卓槽位将在执行刷写时实时识别（绝不默认写死 B 槽位）。");
+                }
+            }
         }
 
         private static void ClearAttributesRecursive(string path)
@@ -1867,11 +1934,20 @@ namespace Pkr110Launcher
                     if (sfx == "_a" || sfx == "_b")
                     {
                         res.CurrentSlot = sfx.Substring(1);
-                        if (st == "device")
+                        res.AndroidSlot = res.CurrentSlot;
+                        res.OppositeSlot = GetOppositeSlot(res.AndroidSlot);
+                        res.SlotDetectedFromDevice = true;
+                        try
                         {
-                            res.AndroidSlot = res.CurrentSlot;
-                            res.OppositeSlot = GetOppositeSlot(res.AndroidSlot);
+                            string slotPath = Path.Combine(ctx.RepoRoot, @"backups\android-slot.txt");
+                            if (st == "device" || !File.Exists(slotPath))
+                            {
+                                string sDir = Path.GetDirectoryName(slotPath);
+                                if (!Directory.Exists(sDir)) Directory.CreateDirectory(sDir);
+                                File.WriteAllText(slotPath, res.CurrentSlot, Encoding.ASCII);
+                            }
                         }
+                        catch { }
                     }
                     if (st == "recovery")
                     {
@@ -1970,6 +2046,12 @@ namespace Pkr110Launcher
                     else if (slRaw.IndexOf("current-slot: b", StringComparison.OrdinalIgnoreCase) >= 0 || slRaw.IndexOf("current-slot:b", StringComparison.OrdinalIgnoreCase) >= 0)
                         res.CurrentSlot = "b";
                     res.ConnLabel = string.IsNullOrEmpty(res.CurrentSlot) ? "ABL Fastboot" : ("Fastboot (Slot " + res.CurrentSlot + ")");
+                    if (!string.IsNullOrEmpty(res.CurrentSlot) && string.IsNullOrEmpty(TryLoadSavedSlot(ctx.RepoRoot)))
+                    {
+                        res.AndroidSlot = res.CurrentSlot;
+                        res.OppositeSlot = GetOppositeSlot(res.AndroidSlot);
+                        res.SlotDetectedFromDevice = true;
+                    }
 
                     string psD = RunQuickCapture(fb, "getvar partition-size:darwin", 6000);
                     string psV = RunQuickCapture(fb, "getvar partition-size:darwin_var", 6000);
@@ -2094,6 +2176,27 @@ namespace Pkr110Launcher
             {
                 Console.WriteLine("SELF-TEST FAIL: opposite slot logic invalid");
                 return 2;
+            }
+            string slotTmp = Path.Combine(Path.GetTempPath(), "pkr110_slot_test_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                if (!string.IsNullOrEmpty(TryLoadSavedSlot(slotTmp)))
+                {
+                    Console.WriteLine("SLOT TEST FAIL: missing file should return empty");
+                    return 2;
+                }
+                Directory.CreateDirectory(Path.Combine(slotTmp, "backups"));
+                File.WriteAllText(Path.Combine(slotTmp, @"backups\android-slot.txt"), "b\r\n", Encoding.ASCII);
+                if (TryLoadSavedSlot(slotTmp) != "b" || GetOppositeSlot(TryLoadSavedSlot(slotTmp)) != "a")
+                {
+                    Console.WriteLine("SLOT TEST FAIL: slot b should map opposite to a");
+                    return 2;
+                }
+                Console.WriteLine("SLOT DETECTION SELF-TEST OK (empty->'', b->opp a)");
+            }
+            finally
+            {
+                try { ForceDeleteDirectory(slotTmp, null); } catch { }
             }
             WizardContext ctx = new WizardContext();
             ctx.RepoRoot = repoRoot;

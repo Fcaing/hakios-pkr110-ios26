@@ -60,7 +60,18 @@ namespace Pkr110Launcher
             isPreview = previewMode;
             ctx = new WizardContext();
             ctx.RepoRoot = repoRoot;
-            ctx.AndroidSlot = StepEngine.LoadSavedSlot(repoRoot);
+            string savedSlotInit = StepEngine.TryLoadSavedSlot(repoRoot);
+            if (!string.IsNullOrEmpty(savedSlotInit))
+            {
+                ctx.AndroidSlot = savedSlotInit;
+                ctx.AndroidSlotDetected = true;
+                ctx.AndroidSlotSource = @"backups\android-slot.txt";
+            }
+            else
+            {
+                ctx.AndroidSlotDetected = false;
+                ctx.AndroidSlotSource = "";
+            }
             steps = StepEngine.CreateSteps();
 
             Text = "一加 Ace 5 Pro (pkr110) iOS 26.6.2 双系统工具箱 — Stage 58i";
@@ -76,7 +87,10 @@ namespace Pkr110Launcher
             SelectStep(0);
             AppendLog("欢迎使用一加 Ace 5 Pro (pkr110) iOS 26.6.2 双系统工具箱。");
             AppendLog("[提示] 右上角支持「安装砸壳 IPA」（选择 .ipa/.tipa 一键装入 iOS 26）、「重启到 iOS 26」与「一键切回安卓」。");
-            AppendLog("[提示] 当前记录的原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永久保护），对侧槽位: Slot " + ctx.OppositeSlot() + "。");
+            if (ctx.AndroidSlotDetected)
+                AppendLog("[提示] 当前记录的原厂安卓槽位: Slot " + ctx.AndroidSlot + "（永久保护），对侧槽位: Slot " + ctx.OppositeSlot() + "。");
+            else
+                AppendLog("[提示] 尚未检测到原厂安卓槽位记录，连接手机后将自动实时识别（a/b），绝不默认写死 B 槽位。");
 
             if (isPreview)
             {
@@ -476,7 +490,9 @@ namespace Pkr110Launcher
         {
             if (stepList == null) return;
             stepList.Invalidate();
-            lblSlotBanner.Text = "原厂安卓: Slot " + ctx.AndroidSlot + "（永久保护）  ·  对侧槽位: Slot " + ctx.OppositeSlot() + "  ·  Stage 58i";
+            lblSlotBanner.Text = ctx.AndroidSlotDetected
+                ? ("原厂安卓: Slot " + ctx.AndroidSlot + "（永久保护）  ·  对侧槽位: Slot " + ctx.OppositeSlot() + "  ·  Stage 58i")
+                : "原厂安卓: 待自动识别（a/b）  ·  对侧槽位: 自动计算  ·  Stage 58i";
         }
 
         private void SelectStep(int idx)
@@ -612,7 +628,9 @@ namespace Pkr110Launcher
                 Button bPick = new Button { Text = "选择本地 TWRP .img", Location = new Point(12, 11), Size = new Size(146, 30) };
                 CheckBox cb = new CheckBox {
                     Text = kernelLess
-                        ? ("检测到 GKI 2.0 无内核镜像，将自动备份原厂 recovery 后刷入 recovery_" + ctx.AndroidSlot)
+                        ? (ctx.AndroidSlotDetected
+                            ? ("检测到 GKI 2.0 无内核镜像，将自动备份原厂 recovery 后刷入 recovery_" + ctx.AndroidSlot)
+                            : "检测到 GKI 2.0 无内核镜像，将自动识别安卓槽位并备份/刷入对应 recovery")
                         : "仅临时启动 TWRP（fastboot boot，仅限带内核镜像）",
                     Checked = ctx.TwrpBootOnly, Enabled = !kernelLess, Location = new Point(168, 15), AutoSize = true, BackColor = optBg
                 };
@@ -643,8 +661,11 @@ namespace Pkr110Launcher
             }
             else if (id == "boot")
             {
+                string oppText = ctx.AndroidSlotDetected
+                    ? ("刷入当前安卓对侧槽位 boot_" + ctx.OppositeSlot() + "（永不动安卓 boot_" + ctx.AndroidSlot + "）")
+                    : "刷入当前安卓对侧槽位（执行时实时识别安卓槽位 a/b，永不动原厂安卓）";
                 RadioButton rRam = new RadioButton { Text = "RAM-boot 内存无损测试（推荐，不动任何槽位）", Checked = ctx.UseRamBoot, Location = new Point(14, 15), AutoSize = true, BackColor = optBg };
-                RadioButton rOpp = new RadioButton { Text = "刷入当前安卓对侧槽位 boot_" + ctx.OppositeSlot() + "（永不动安卓 boot_" + ctx.AndroidSlot + "）", Checked = !ctx.UseRamBoot, Location = new Point(332, 15), AutoSize = true, BackColor = optBg };
+                RadioButton rOpp = new RadioButton { Text = oppText, Checked = !ctx.UseRamBoot, Location = new Point(318, 15), AutoSize = true, BackColor = optBg };
                 rRam.CheckedChanged += delegate { ctx.UseRamBoot = rRam.Checked; };
                 optPanel.Controls.Add(rRam); optPanel.Controls.Add(rOpp);
             }
@@ -739,8 +760,17 @@ namespace Pkr110Launcher
         {
             if (IsDisposed || pr == null) return;
             if (InvokeRequired) { BeginInvoke(new Action<IosDeviceProbeResult>(UpdateDeviceBadge), pr); return; }
-            if (pr.ConnState == "android" && !string.IsNullOrEmpty(pr.CurrentSlot))
+            bool slotChanged = false;
+            bool isLiveAdbSlot = (pr.ConnState == "android" || pr.ConnState == "twrp") && !string.IsNullOrEmpty(pr.CurrentSlot);
+            bool isFirstFbSlot = (pr.ConnState == "abl_fastboot") && !ctx.AndroidSlotDetected && !string.IsNullOrEmpty(pr.CurrentSlot);
+            if (isLiveAdbSlot || isFirstFbSlot)
+            {
+                if (!ctx.AndroidSlotDetected || ctx.AndroidSlot != pr.CurrentSlot)
+                    slotChanged = true;
                 ctx.AndroidSlot = pr.CurrentSlot;
+                ctx.AndroidSlotDetected = true;
+                ctx.AndroidSlotSource = pr.ConnLabel;
+            }
             lblDeviceBadge.Text = pr.SummaryLine;
             if (pr.ConnState == "ios_running")
                 lblDeviceBadge.FillColor = UiTheme.PrimaryIndigo;
@@ -753,6 +783,12 @@ namespace Pkr110Launcher
             else
                 lblDeviceBadge.FillColor = Color.FromArgb(51, 65, 85);
             RefreshStepList();
+            if (slotChanged && !busy && currentIdx >= 0 && currentIdx < steps.Count)
+            {
+                string curId = steps[currentIdx].Id;
+                if (curId == "boot" || curId == "twrp")
+                    BuildStepOptions(curId);
+            }
         }
 
         private void RefreshDeviceStatusAsync(bool logVerbose)
@@ -1059,7 +1095,7 @@ namespace Pkr110Launcher
                     HandleProcessOutput(line);
                 };
                 string tArg = string.IsNullOrEmpty(ctx.TwrpPath) ? "" : ("-TwrpImage \"" + ctx.TwrpPath + "\" ");
-                bool ok = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-twrp -FromAdb -AutoDownloadPlatformTools " + tArg + (ctx.TwrpBootOnly ? "-BootOnly " : "-Force ") + "-AndroidSlot " + ctx.AndroidSlot, onLine, false) == 0;
+                bool ok = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-twrp -FromAdb -AutoDownloadPlatformTools " + tArg + (ctx.TwrpBootOnly ? "-BootOnly" : "-Force"), onLine, false) == 0;
                 if (ok && needDec) Invoke(new Action(delegate { MessageBox.Show(this, "手机已进入 TWRP，请在手机屏幕输入锁屏密码解密 /data。", "需要解密 /data", MessageBoxButtons.OK, MessageBoxIcon.Information); }));
                 else if (ok && mtpOn) Invoke(new Action(delegate { MessageBox.Show(this, "请在 TWRP 挂载菜单手动禁用 MTP。", "需要关闭 MTP", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
                 else if (ok && timedOut) Invoke(new Action(delegate { MessageBox.Show(this, "等待 TWRP ADB 超时，请重插数据线后重试。", "等待超时", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
@@ -1152,9 +1188,10 @@ namespace Pkr110Launcher
                     Invoke(new Action(delegate { MessageBox.Show(this, "未找到有效的 96 MiB 启动镜像：\n" + bootImg + "\n\n请先执行第 10 步编译生成后再启动。", "缺少启动镜像", MessageBoxButtons.OK, MessageBoxIcon.Warning); }));
                     return false;
                 }
+                StepEngine.DetectPhoneInfo(ctx, AppendLog);
                 if (ctx.UseRamBoot)
-                    return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode ramboot -FromAdb -AutoDownloadPlatformTools -AndroidSlot " + ctx.AndroidSlot, AppendLog, false) == 0;
-                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-opposite -FromAdb -AutoDownloadPlatformTools -AndroidSlot " + ctx.AndroidSlot, AppendLog, true) == 0;
+                    return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode ramboot -FromAdb -AutoDownloadPlatformTools", AppendLog, false) == 0;
+                return StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode flash-opposite -FromAdb -AutoDownloadPlatformTools", AppendLog, true) == 0;
             }
             return false;
         }
@@ -1414,13 +1451,15 @@ namespace Pkr110Launcher
         private void RunQuickSwitchAndroid()
         {
             if (busy) return;
-            string msg = "即将自动检测手机当前状态（iOS 26 / Fastboot / xnuloader / TWRP / 安卓），\n并一键切回原厂安卓 Slot " + ctx.AndroidSlot + "（不会刷写任何镜像，不改动数据）。\n\n确定立即切回原厂安卓吗？";
+            string slotDesc = ctx.AndroidSlotDetected ? ("Slot " + ctx.AndroidSlot) : "自动识别的原厂安卓槽位";
+            string msg = "即将自动检测手机当前状态（iOS 26 / Fastboot / xnuloader / TWRP / 安卓），\n并一键切回" + slotDesc + "（不会刷写任何镜像，不改动数据）。\n\n确定立即切回原厂安卓吗？";
             if (MessageBox.Show(this, msg, "一键切回原厂安卓确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             SetBusy(true);
             SetProgress(20, "正在检测手机状态并切回原厂安卓...");
             AppendLog("\n========== 开始: 一键切回原厂安卓 ==========");
             Thread th = new Thread(delegate() {
-                int rc = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode switch-android -AndroidSlot " + ctx.AndroidSlot + " -AutoDownloadPlatformTools", AppendLog, false);
+                string slotArg = ctx.AndroidSlotDetected ? (" -AndroidSlot " + ctx.AndroidSlot) : "";
+                int rc = StepEngine.RunPowerShellScript(ctx.RepoRoot, @"scripts\windows\flash-pkr110.ps1", "-Mode switch-android" + slotArg + " -AutoDownloadPlatformTools", AppendLog, false);
                 IosDeviceProbeResult after = StepEngine.ProbeIosDeviceState(ctx, null);
                 UpdateDeviceBadge(after);
                 BeginInvoke(new Action(delegate() {
@@ -1510,7 +1549,19 @@ namespace Pkr110Launcher
                 BeginInvoke(new Action(delegate() {
                     ctx.IpswPath = ""; ctx.TwrpPath = ""; ctx.TwrpUrl = "";
                     ctx.AndroidVersion = ""; ctx.DeviceCode = "";
-                    ctx.AndroidSlot = StepEngine.LoadSavedSlot(ctx.RepoRoot);
+                    string savedAfterClean = StepEngine.TryLoadSavedSlot(ctx.RepoRoot);
+                    if (!string.IsNullOrEmpty(savedAfterClean))
+                    {
+                        ctx.AndroidSlot = savedAfterClean;
+                        ctx.AndroidSlotDetected = true;
+                        ctx.AndroidSlotSource = @"backups\android-slot.txt";
+                    }
+                    else
+                    {
+                        ctx.AndroidSlot = "a";
+                        ctx.AndroidSlotDetected = false;
+                        ctx.AndroidSlotSource = "";
+                    }
                     foreach (WizardStep s in steps) s.Status = StepStatus.Pending;
                     SetBusy(false); RefreshStepList(); SelectStep(0);
                     SetProgress(ok ? 100 : 0, ok ? "一键清除完成（所有步骤状态已重置）" : "部分项目清理失败，请查看日志");

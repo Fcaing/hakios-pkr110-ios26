@@ -638,46 +638,72 @@ echo "D=$has_d V=$has_v APFS=$apfs_ok OPP=$opp_ios"
     return $info
 }
 
+function Save-AndroidSlotRecord([string]$Slot) {
+    if ($Slot -notin @("a", "b") -or $DryRun) { return }
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path $SlotRecord -Parent) | Out-Null
+        $Slot | Set-Content -Path $SlotRecord -Encoding ASCII
+    } catch {}
+}
+
+function Get-LastCleanLine([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return "" }
+    $lines = @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^\*' })
+    if ($lines.Count -eq 0) { return "" }
+    return $lines[$lines.Count - 1]
+}
+
 function Resolve-AndroidSlot {
     if (-not [string]::IsNullOrWhiteSpace($AndroidSlot)) {
-        return $AndroidSlot.ToLower()
+        return @{ Slot = $AndroidSlot.ToLower(); Source = "命令行参数 -AndroidSlot"; LiveVerified = $false }
     }
-    if (Test-Path $SlotRecord) {
-        $saved = (Get-Content $SlotRecord -ErrorAction SilentlyContinue | Out-String).Trim().ToLower()
-        if ($saved -in @("a", "b")) { return $saved }
-    }
-    if ($Adb -and -not $DryRun) {
-        $st = (& $Adb @SelArgs get-state 2>$null | Out-String).Trim()
-        if ($st -eq "device") {
-            $sfx = (& $Adb @SelArgs shell getprop ro.boot.slot_suffix 2>$null | Out-String).Trim().ToLower()
+    if ($Adb) {
+        $st = Get-LastCleanLine (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output
+        if ($st -in @("device", "recovery")) {
+            $sfx = (Get-LastCleanLine (Invoke-Native $Adb ($SelArgs + @("shell", "getprop ro.boot.slot_suffix"))).Output).ToLower()
             if ($sfx -eq "_a" -or $sfx -eq "_b") {
                 $slot = $sfx.TrimStart("_")
-                New-Item -ItemType Directory -Force -Path (Split-Path $SlotRecord -Parent) | Out-Null
-                $slot | Set-Content -Path $SlotRecord -Encoding ASCII
-                return $slot
+                Save-AndroidSlotRecord $slot
+                $srcLabel = if ($st -eq "recovery") { "TWRP ADB ro.boot.slot_suffix" } else { "安卓 ADB ro.boot.slot_suffix" }
+                return @{ Slot = $slot; Source = $srcLabel; LiveVerified = $true }
             }
         }
     }
-    if ($Fastboot -and $Fastboot -ne "<fastboot.exe>" -and -not $DryRun) {
-        $raw = (& $Fastboot @SelArgs getvar current-slot 2>&1 | Out-String)
-        if ($raw -match 'current-slot:\s*([abAB])') {
-            $slot = $Matches[1].ToLower()
-            New-Item -ItemType Directory -Force -Path (Split-Path $SlotRecord -Parent) | Out-Null
-            $slot | Set-Content -Path $SlotRecord -Encoding ASCII
-            return $slot
+    if (Test-Path -LiteralPath $SlotRecord) {
+        $saved = (Get-Content -LiteralPath $SlotRecord -ErrorAction SilentlyContinue | Out-String).Trim().ToLower()
+        if ($saved -in @("a", "b")) {
+            return @{ Slot = $saved; Source = "backups\android-slot.txt"; LiveVerified = $false }
         }
     }
-    return "a"
+    if ($Fastboot -and $Fastboot -ne "<fastboot.exe>") {
+        $fbDevs = (Invoke-Native $Fastboot @("devices")).Output.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($fbDevs) -and $fbDevs -notmatch 'xnuloader') {
+            $raw = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "current-slot"))).Output
+            if ($raw -match 'current-slot:\s*([abAB])') {
+                $slot = $Matches[1].ToLower()
+                Save-AndroidSlotRecord $slot
+                return @{ Slot = $slot; Source = "ABL Fastboot current-slot"; LiveVerified = $true }
+            }
+        }
+    }
+    return @{ Slot = ""; Source = "未检测到在线设备"; LiveVerified = $false }
 }
 
-$DetectedAndroidSlot = Resolve-AndroidSlot
-$OppositeSlot = if ($DetectedAndroidSlot -eq "a") { "b" } else { "a" }
+$SlotInfo = Resolve-AndroidSlot
+$DetectedAndroidSlot = $SlotInfo.Slot
+$SlotSource = $SlotInfo.Source
+$OppositeSlot = if ($DetectedAndroidSlot -eq "a") { "b" } elseif ($DetectedAndroidSlot -eq "b") { "a" } else { "" }
 
 Write-Host "=== hakios-pkr110-ios26 启动与动态槽位刷写工具 ==="
 Write-Host "运行模式     : $Mode"
 Write-Host "Fastboot     : $Fastboot"
-Write-Host "原厂安卓槽位 : Slot $DetectedAndroidSlot（永久保护，绝不修改 boot_$DetectedAndroidSlot）" -ForegroundColor Cyan
-Write-Host "iOS 对侧槽位 : Slot $OppositeSlot（boot_$OppositeSlot）" -ForegroundColor Green
+if ($DetectedAndroidSlot) {
+    Write-Host "原厂安卓槽位 : Slot $DetectedAndroidSlot（来源: $SlotSource；永久保护，绝不修改 boot_$DetectedAndroidSlot）" -ForegroundColor Cyan
+    Write-Host "iOS 对侧槽位 : Slot $OppositeSlot（boot_$OppositeSlot）" -ForegroundColor Green
+} else {
+    Write-Host "原厂安卓槽位 : 未检测到在线设备（将在连接设备后实时识别 a/b，绝不默认写死 B 槽位）" -ForegroundColor Yellow
+    Write-Host "iOS 对侧槽位 : 待识别安卓槽位后自动计算" -ForegroundColor Yellow
+}
 
 if ($Mode -eq "reboot-ios") {
     $stInfo = Detect-DeviceAndIosState $DetectedAndroidSlot $OppositeSlot
@@ -749,6 +775,9 @@ if ($Mode -eq "reboot-ios") {
     }
 
     if ($useOpp) {
+        if (-not $DetectedAndroidSlot -or -not $OppositeSlot) {
+            throw "未能识别原厂安卓槽位（a/b），已拒绝切换到未确认的对侧槽位！"
+        }
         Write-Host "=== 正在切换到对侧槽位 Slot $OppositeSlot 并启动 iOS 26 ===" -ForegroundColor Green
         $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $OppositeSlot)) -Stream
         if ($r.ExitCode -ne 0) { exit $r.ExitCode }
@@ -837,6 +866,14 @@ if ($Mode -eq "switch-android") {
         throw "未检测到任何在线手机！请连接手机（iOS 26 / Fastboot / xnuloader / TWRP 均可）后重试。"
     }
 
+    if (-not $DetectedAndroidSlot) {
+        $fbSlotRaw = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "current-slot"))).Output
+        if ($fbSlotRaw -match 'current-slot:\s*([abAB])') {
+            $curFb = $Matches[1].ToLower()
+            throw "未找到原厂安卓槽位记录（backups\android-slot.txt），当前 Fastboot 活动槽位为 Slot $curFb。为防止误切回 iOS 槽位，请通过参数 -AndroidSlot a|b 显式指定原厂安卓槽位后重试。"
+        }
+        throw "未能识别原厂安卓槽位（a/b），请通过参数 -AndroidSlot a|b 显式指定后重试。"
+    }
     Write-Host "=== 正在切回原厂安卓槽位 Slot $DetectedAndroidSlot ===" -ForegroundColor Green
     $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $DetectedAndroidSlot)) -Stream
     if ($r.ExitCode -ne 0) { exit $r.ExitCode }
@@ -899,22 +936,31 @@ if ($DryRun) {
             Write-Host "  # 等待 28 秒后被动探测 COM5 hotd"
         }
         { $_ -in @("flash-opposite", "flash-b") } {
-            Write-Host "  # 原厂保护校验: 绝不修改 boot_$DetectedAndroidSlot"
-            Write-Host "  $Fastboot $($SelArgs -join ' ') flash boot_$OppositeSlot `"$Image`""
-            Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $OppositeSlot"
-            Write-Host "  $Fastboot $($SelArgs -join ' ') reboot"
+            if ($DetectedAndroidSlot) {
+                Write-Host "  # 原厂保护校验: 绝不修改 boot_$DetectedAndroidSlot（槽位来源: $SlotSource）"
+                Write-Host "  $Fastboot $($SelArgs -join ' ') flash boot_$OppositeSlot `"$Image`""
+                Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $OppositeSlot"
+                Write-Host "  $Fastboot $($SelArgs -join ' ') reboot"
+            } else {
+                Write-Host "  # [待识别] 当前未检测到在线设备且无 backups\android-slot.txt，实际执行时将在连接 ADB/TWRP/Fastboot 后实时识别安卓槽位（绝不默认写死 B 槽位）" -ForegroundColor Yellow
+            }
         }
         "switch-android" {
-            Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $DetectedAndroidSlot"
-            Write-Host "  $Fastboot $($SelArgs -join ' ') reboot"
+            if ($DetectedAndroidSlot) {
+                Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $DetectedAndroidSlot"
+                Write-Host "  $Fastboot $($SelArgs -join ' ') reboot"
+            } else {
+                Write-Host "  # [待识别] 实际执行时将在连接设备后实时识别原厂安卓槽位（绝不默认写死 Slot a）" -ForegroundColor Yellow
+            }
         }
         "flash-twrp" {
             if ($BootOnly) {
                 Write-Host "  $Fastboot $($SelArgs -join ' ') boot `"$TwrpImage`""
             } else {
-                Write-Host "  # 若有 Root ADB，先自动备份 /dev/block/by-name/recovery_$DetectedAndroidSlot -> backups\recovery_$DetectedAndroidSlot.stock.img"
-                Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $DetectedAndroidSlot"
-                Write-Host "  $Fastboot $($SelArgs -join ' ') flash recovery_$DetectedAndroidSlot `"$TwrpImage`""
+                $slotDisp = if ($DetectedAndroidSlot) { $DetectedAndroidSlot } else { "<实时识别>" }
+                Write-Host "  # 若有 Root ADB，先自动备份 /dev/block/by-name/recovery_$slotDisp -> backups\recovery_$slotDisp.stock.img"
+                Write-Host "  $Fastboot $($SelArgs -join ' ') set_active $slotDisp"
+                Write-Host "  $Fastboot $($SelArgs -join ' ') flash recovery_$slotDisp `"$TwrpImage`""
                 Write-Host "  $Fastboot $($SelArgs -join ' ') reboot recovery"
                 Write-Host "  # 自动等待 TWRP ADB 上线 -> 自动关闭 MTP -> 自动校验 /data 解密与读写挂载 -> 自动启用 checkpoint=enable"
             }
@@ -937,16 +983,42 @@ if ($Mode -eq "flash-twrp" -and -not $ForceReflash -and $Adb) {
     }
 }
 
+function Test-BootSlotIsIosImage([string]$Slot, [bool]$DirectRoot) {
+    if ($Slot -notin @("a", "b") -or -not $Adb) { return $false }
+    $markerSh = "if [ -e /dev/block/by-name/boot_$Slot ]; then mg=`$(dd if=/dev/block/by-name/boot_$Slot bs=8 count=1 2>/dev/null | tr -cd 'A-Za-z0-9!'); gz=`$(dd if=/dev/block/by-name/boot_$Slot bs=1 skip=4096 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n'); if [ `"`$mg`" = `"ANDROID!`" ] && [ `"`$gz`" = `"1f8b`" ]; then echo IOS_BOOT; else echo CLEAN_BOOT; fi; else echo NO_PART; fi"
+    $mOut = (Invoke-RootQuiet $markerSh $DirectRoot).Text
+    return ($mOut -match 'IOS_BOOT')
+}
+
 $devs = Wait-FastbootDevice 2
 if ([string]::IsNullOrWhiteSpace($devs) -and $FromAdb -and $Adb) {
     $adbRaw = (Invoke-Native $Adb ($SelArgs + @("get-state"))).Output.Trim()
-    $adbState = ($adbRaw -split "`r?`n" | Where-Object { $_ -notmatch '^\*' } | Select-Object -Last 1)
-    if ($adbState) { $adbState = $adbState.Trim() }
+    $adbState = Get-LastCleanLine $adbRaw
     if ($adbState -in @("device", "recovery")) {
-        if ($Mode -eq "flash-twrp" -and -not $BootOnly) {
+        if (-not $DetectedAndroidSlot) {
+            $sfxNow = (Get-LastCleanLine (Invoke-Native $Adb ($SelArgs + @("shell", "getprop ro.boot.slot_suffix"))).Output).ToLower()
+            if ($sfxNow -eq "_a" -or $sfxNow -eq "_b") {
+                $DetectedAndroidSlot = $sfxNow.TrimStart("_")
+                $OppositeSlot = if ($DetectedAndroidSlot -eq "a") { "b" } else { "a" }
+                $SlotSource = if ($adbState -eq "recovery") { "TWRP ADB ro.boot.slot_suffix" } else { "安卓 ADB ro.boot.slot_suffix" }
+                Save-AndroidSlotRecord $DetectedAndroidSlot
+                Write-Host "[槽位识别] 已从 $SlotSource 实时识别: 原厂安卓 Slot $DetectedAndroidSlot / iOS 对侧 Slot $OppositeSlot" -ForegroundColor Cyan
+            }
+        }
+        if ($Mode -eq "flash-twrp" -and -not $BootOnly -and $DetectedAndroidSlot) {
             Backup-StockRecovery $DetectedAndroidSlot
         }
-        if ($Mode -in @("flash-opposite", "flash-b")) {
+        if ($Mode -in @("flash-opposite", "flash-b") -and $DetectedAndroidSlot) {
+            $duidChk = Get-LastCleanLine (Invoke-Native $Adb ($SelArgs + @("shell", "id -u"))).Output
+            $hasDirectRoot = ($duidChk -eq "0")
+            $hasAnyRoot = $hasDirectRoot
+            if (-not $hasAnyRoot) {
+                $suidChk = Get-LastCleanLine (Invoke-Native $Adb ($SelArgs + @("shell", "su -c 'id -u'"))).Output
+                $hasAnyRoot = ($suidChk -eq "0")
+            }
+            if ($hasAnyRoot -and (Test-BootSlotIsIosImage $DetectedAndroidSlot $hasDirectRoot)) {
+                throw "【安全拦截】检测到 boot_$DetectedAndroidSlot 已包含 iOS/xnuloader 启动镜像特征（ANDROID! + gzip），疑似安卓槽位识别颠倒！已中止刷写，请核实后重试。"
+            }
             Backup-StockOppositeBoot $OppositeSlot
         }
         if ($adbState -eq "recovery") {
@@ -993,6 +1065,22 @@ if ([string]::IsNullOrWhiteSpace($devs.Trim())) {
     throw "未检测到任何 Fastboot 设备！请按住 音量减 + 电源键 确认处于 Fastboot 界面，或更换 USB 数据线/电脑后置 USB 口重试。"
 }
 
+if (-not $DetectedAndroidSlot) {
+    $SlotInfo = Resolve-AndroidSlot
+    $DetectedAndroidSlot = $SlotInfo.Slot
+    $SlotSource = $SlotInfo.Source
+    $OppositeSlot = if ($DetectedAndroidSlot -eq "a") { "b" } elseif ($DetectedAndroidSlot -eq "b") { "a" } else { "" }
+    if ($DetectedAndroidSlot) {
+        Write-Host "[槽位识别] 已在 Fastboot 阶段实时识别: 原厂安卓 Slot $DetectedAndroidSlot（来源: $SlotSource）/ iOS 对侧 Slot $OppositeSlot" -ForegroundColor Cyan
+    }
+}
+if ($Mode -in @("flash-opposite", "flash-b", "flash-twrp", "switch-android") -and -not ($Mode -eq "flash-twrp" -and $BootOnly) -and -not $DetectedAndroidSlot) {
+    throw "【安全拦截】未能自动识别当前手机的原厂安卓槽位（a 或 b）！已拒绝按默认 Slot a 猜测刷写 boot_b。请先连接安卓/TWRP 运行第 2 步，或显式传入 -AndroidSlot a|b。"
+}
+if ($Mode -eq "flash-b" -and $DetectedAndroidSlot -eq "b") {
+    throw "【安全拦截】当前检测到原厂安卓就在 Slot b！已拒绝 flash-b，请使用 -Mode flash-opposite（刷入对侧 boot_a）。"
+}
+
 switch ($Mode) {
     "ramboot" {
         Write-Host "=== 正在内存无损启动 iOS 26（boot_a 与 boot_b 均保持不变） ===" -ForegroundColor Green
@@ -1015,9 +1103,17 @@ switch ($Mode) {
         Save-BootMode "ramboot"
     }
     { $_ -in @("flash-opposite", "flash-b") } {
+        $liveFbRaw = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "current-slot"))).Output
+        $liveFbSlot = if ($liveFbRaw -match 'current-slot:\s*([abAB])') { $Matches[1].ToLower() } else { "" }
+        if ($liveFbSlot -and $SlotSource -eq "backups\android-slot.txt" -and $liveFbSlot -ne $DetectedAndroidSlot) {
+            Write-Host ""
+            Write-Host "【注意】实时 Fastboot current-slot 为 Slot $liveFbSlot，与 backups\android-slot.txt 记录的 Slot $DetectedAndroidSlot 不一致！" -ForegroundColor Yellow
+            Write-Host "        可能原因：(1) 手机当前已切至对侧 iOS 槽位；或 (2) 安卓 OTA 更新后实际原厂槽位已变更为 Slot $liveFbSlot。" -ForegroundColor Yellow
+            Write-Host "        请务必确认当前原厂安卓究竟位于哪个槽位后再输入 yes！" -ForegroundColor Yellow
+        }
         if (-not $Force) {
             Write-Host ""
-            Write-Host "【注意】原厂安卓位于 Slot $DetectedAndroidSlot（永久保护，绝不修改 boot_$DetectedAndroidSlot）。" -ForegroundColor Cyan
+            Write-Host "【注意】原厂安卓位于 Slot $DetectedAndroidSlot（来源: $SlotSource；永久保护，绝不修改 boot_$DetectedAndroidSlot）。" -ForegroundColor Cyan
             Write-Host "        即将把 iOS 26 刷入对侧槽位 boot_$OppositeSlot 并切换活动槽位至 $OppositeSlot！" -ForegroundColor Yellow
             $confirm = Read-Host "请切换英文输入法输入 yes 确认继续（不区分大小写，其他任意输入取消）"
             if ($confirm.Trim().ToLower() -ne "yes") { Write-Host "已安全取消。"; exit 0 }
@@ -1032,7 +1128,15 @@ switch ($Mode) {
         Write-Host "[完成] 已刷入对侧槽位 boot_$OppositeSlot 并激活 Slot $OppositeSlot 重启。" -ForegroundColor Green
     }
     "switch-android" {
-        Write-Host "=== 正在切回原厂安卓槽位 Slot $DetectedAndroidSlot ===" -ForegroundColor Green
+        if (-not $DetectedAndroidSlot) {
+        $fbSlotRaw = (Invoke-Native $Fastboot ($SelArgs + @("getvar", "current-slot"))).Output
+        if ($fbSlotRaw -match 'current-slot:\s*([abAB])') {
+            $curFb = $Matches[1].ToLower()
+            throw "未找到原厂安卓槽位记录（backups\android-slot.txt），当前 Fastboot 活动槽位为 Slot $curFb。为防止误切回 iOS 槽位，请通过参数 -AndroidSlot a|b 显式指定原厂安卓槽位后重试。"
+        }
+        throw "未能识别原厂安卓槽位（a/b），请通过参数 -AndroidSlot a|b 显式指定后重试。"
+    }
+    Write-Host "=== 正在切回原厂安卓槽位 Slot $DetectedAndroidSlot ===" -ForegroundColor Green
         $r = Invoke-Native $Fastboot ($SelArgs + @("set_active", $DetectedAndroidSlot)) -Stream
         if ($r.ExitCode -ne 0) { exit $r.ExitCode }
         $r = Invoke-Native $Fastboot ($SelArgs + @("reboot")) -Stream
