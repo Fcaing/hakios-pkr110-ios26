@@ -105,6 +105,9 @@ TARGETS=(
     "libannibale-camcap-compat.dylib|userland/camcap_compat.m||-dynamiclib -install_name /annibale/lib/libannibale-camcap-compat.dylib -framework Foundation -lobjc|dylib|"
     "libannibale-camapp.dylib|userland/inject_camera_app.c||-dynamiclib -install_name /annibale/lib/libannibale-camapp.dylib -framework CoreFoundation -lobjc|dylib|"
     "libannibale-vt.dylib|userland/vt_v2/iris_vt_plugin.c userland/vt_v2/iris_vt_decoder.c userland/vt_v2/iris_vt_encoder.c|-I$REPO/userland/vt_v2|-dynamiclib -install_name /annibale/lib/libannibale-vt.dylib -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox|dylib|"
+    "libannibale-appstore-corner.dylib|userland/appstore_corner_fix.c||-dynamiclib -install_name /annibale/lib/libannibale-appstore-corner.dylib -lobjc|dylib|"
+    "libannibale-sb-compat.dylib|userland/sb_prox_guard.c||-dynamiclib -install_name /annibale/lib/libannibale-sb-compat.dylib -framework CoreFoundation -lobjc|dylib|"
+    "libannibale-battery-health.dylib|userland/battery_health.m|-fobjc-arc -I$REPO/userland|-dynamiclib -install_name /annibale/lib/libannibale-battery-health.dylib -framework Foundation -framework CoreFoundation -lobjc|dylib|"
     "AnnibaleAudio|userland/audio_plugin.c|-I$REPO/userland -I$REPO/kernel/bsd/sys|-bundle -framework CoreFoundation|bundle|"
 )
 

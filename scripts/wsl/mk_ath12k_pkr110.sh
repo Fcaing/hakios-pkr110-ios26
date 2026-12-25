@@ -108,7 +108,7 @@ cd "$B"
 VENDOR_ATH12K="$REPO/vendor/ath12k-deps/ath12k-src-deps.tar.xz"
 
 # Fetch or reuse Linux 7.0.14 ath12k source
-if [ "$(cat src/.release 2>/dev/null || true)" != "$VERSION $SHA256 peach" ]; then
+if [ "$(cat src/.release 2>/dev/null || true)" != "$VERSION $SHA256 peach-rxfix" ]; then
     rm -rf src unpacked
     if [ -f "$VENDOR_ATH12K" ]; then
         echo "[PROGRESS] 72 | ath12k: 从仓库内置 vendor/ 解压 Linux $VERSION 驱动源码..."
@@ -144,7 +144,15 @@ if [ "$(cat src/.release 2>/dev/null || true)" != "$VERSION $SHA256 peach" ]; th
         cp -f "$p" "$dst"
     done
     echo "mk_ath12k: applied $(ls -1 "$PEACH_DIR"/*.peach | wc -l) QCC2072 .peach overlays"
-    echo "$VERSION $SHA256 peach" > src/.release
+    for xp in "$PEACH_DIR"/*.patch; do
+        if [ -f "$xp" ]; then
+            echo "mk_ath12k: applying $(basename "$xp") ..."
+            if ! patch -s --no-backup-if-mismatch -d src/ath12k -p1 < "$xp"; then
+                echo "mk_ath12k: WARNING $(basename "$xp") skipped (already applied or context mismatch)" >&2
+            fi
+        fi
+    done
+    echo "$VERSION $SHA256 peach-rxfix" > src/.release
 fi
 
 # Fetch or reuse FreeBSD 15.1 LinuxKPI headers

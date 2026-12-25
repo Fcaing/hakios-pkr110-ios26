@@ -3,7 +3,7 @@ b94b055e969dc487e4266ceca171d012c61d089c73ba58d6e8de494e5d0d7254  app-metal-shad
 141f49a15c9ad966a9fd0c61a3c1d1835cde49ef91830aad9e690e036e73f232  ath12k-deps/ath12k-src-deps.tar.xz
 14dc8d6ec533f551ec05ffd9a986ced0fd1290a201f62c91dad329dd51dfe3ed  bootimg-tools/avbtool.py
 55037fd1a6d6cd861add76c2083d5d4321373bf714acae3f6a40deb004c27d47  bootimg-tools/mkbootimg.py
-75e35754955154c5b53de649943ba93c0619ed428c405a1e0617784240a0283a  gpu2-v76/gpu2-v76-metal.tar.xz
+8352b6c361219887cbceda50b95acad6e8255b5235b3fb021335942f24a32e34  gpu2-v76/gpu2-v76-metal.tar.xz
 2f4650fa10b7e295ea15b1b1c9f6f36c4ff357ce09091aeca4c5d197b4e0e8fd  hackios-k90-v0.2.6/hackios-k90-v0.2.6-minimal.tar.xz
 50db92249787fda41812b1779c8267bff8d896489cfdf13dd7dea4c8f35c7163  twrp/TWRP-3.7.1-16-sm87xx-2026-03-22.img.gz
 2c65e0a024534fb478f240a87632d6e53da1cad8c7c1bdaa9ab7f2256d6cb2ee  uefi/mu-silicium-pkr110.tar.xz

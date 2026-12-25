@@ -25,8 +25,8 @@ from pathlib import Path
 
 RELEASE_URL = "https://github.com/iola1999/hackios-redmi-k90-annibale/releases/download/v0.2.6/hackios-k90-v0.2.6.tar.gz"
 GPU2_V76_URL = "https://github.com/GIT-LINCC/nx789j-hakios-ios26/releases/download/v76/v76-boot-images.zip"
-GPU2_METAL_SHA256 = "c24baac0736d9b118c6836c583ca2e753c217a969417f87569cb8a6cc40dd8d6"
-GPU2_VULKAN_SHA256 = "c2f3fca1a207491fcedf4c0d1ebbd26af5a2ca5543d1089143b8903072c31cee"
+GPU2_METAL_SHA256 = "b02dc7d4083e30e829e7d89a89b3f594f703d59b644f15a555b6fe7b2c86fe7e"
+GPU2_VULKAN_SHA256 = "0358da224762f544f394190b5e0dca75eff2187e32101f169866f446070c7c7a"
 V76_ANISETTED_SHA256 = "5f26a6b64e24a8c1d0440d3c3a5c668cba270559af54e92da2bf17a017d38745"
 DMGS = ("os", "systemos", "appos")
 RAMDISK_MAX_BYTES = 50 * 1024 * 1024  # must stay safely under XNUP 55 MiB container limit

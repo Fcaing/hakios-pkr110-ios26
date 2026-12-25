@@ -31,12 +31,13 @@ static LCK_GRP_DECLARE(apfs_lck_grp, "apfs");
 
 /* Blocks are read from the device in pieces of this size; data, in requests of at most APFS_DATA_MAX. */
 #define APFS_META_CHUNK 4096
-#define APFS_DATA_MAX   (256 * 1024)
+#define APFS_DATA_MAX   (128 * 1024)
 
 /*
  * The device, as apfs_lib wants it.  Offsets and lengths are whole container blocks, and
  * a container block is a multiple of the device's block size (both are powers of two and
- * the container's is at least 4096), so every read lines up.
+ * the container's is at least 4096), so every read lines up. The mount pins the device's
+ * identity. Use vnode_get for each operation since mount-time reads already hold an iocount.
  */
 struct apfs_devctx {
 	vnode_t  dc_devvp;
@@ -54,17 +55,21 @@ apfs_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
 	if ((off % dc->dc_devblock) != 0) {
 		return EINVAL;
 	}
+	int error = vnode_get(dc->dc_devvp);
+	if (error) {
+		return error;
+	}
 	while (len > 0) {
 		buf_t bp = NULL;
 		size_t chunk = len < APFS_META_CHUNK ? len : APFS_META_CHUNK;
-		int error = (int)buf_meta_bread(dc->dc_devvp,
+		error = (int)buf_meta_bread(dc->dc_devvp,
 		    (daddr64_t)(off / dc->dc_devblock), APFS_META_CHUNK, NOCRED, &bp);
 
 		if (error) {
 			if (bp != NULL) {
 				buf_brelse(bp);
 			}
-			return error;
+			break;
 		}
 		memcpy(out, (const void *)buf_dataptr(bp), chunk);
 		/*
@@ -78,7 +83,8 @@ apfs_dev_read(void *ctx, uint64_t off, void *buf, size_t len)
 		off += chunk;
 		len -= chunk;
 	}
-	return 0;
+	vnode_put(dc->dc_devvp);
+	return error;
 }
 /*
  * A file's contents, straight into the caller's memory: one buffer header of our own and
@@ -98,13 +104,17 @@ apfs_dev_read_data(void *ctx, uint64_t off, void *buf, size_t len)
 	if ((off % dc->dc_devblock) != 0 || (len % dc->dc_devblock) != 0) {
 		return EINVAL;
 	}
+	int error = vnode_get(dc->dc_devvp);
+	if (error) {
+		return error;
+	}
 	while (len > 0) {
 		size_t n = len < APFS_DATA_MAX ? len : APFS_DATA_MAX;
 		buf_t bp = buf_alloc(dc->dc_devvp);
-		int error;
 
 		if (bp == NULL) {
-			return ENOMEM;
+			error = ENOMEM;
+			break;
 		}
 		buf_reset(bp, B_READ);
 		buf_setblkno(bp, (daddr64_t)(off / dc->dc_devblock));
@@ -121,13 +131,14 @@ apfs_dev_read_data(void *ctx, uint64_t off, void *buf, size_t len)
 		}
 		buf_free(bp);
 		if (error) {
-			return error;
+			break;
 		}
 		out += n;
 		off += n;
 		len -= n;
 	}
-	return 0;
+	vnode_put(dc->dc_devvp);
+	return error;
 }
 
 /* ------------------------------------------------------------- where the time goes */
@@ -973,8 +984,8 @@ apfs_pool_start(void)
 {
 	uint32_t want = ml_get_topology_info()->num_cpus, i;
 
-	if (want > 6) {
-		want = 6;
+	if (want > 4) {
+		want = 4;
 	}
 	if (want < 1) {
 		want = 1;
@@ -1001,6 +1012,23 @@ apfs_pool_start(void)
 	}
 	printf("apfs: %u threads on a request of many pieces (%u helpers)\n", want,
 	    apfs_pool_threads);
+}
+
+uint64_t
+apfs_dir_nchildren(struct apfs_mount *am, const struct apfs_node *an)
+{
+	uint64_t count = an->an_ino.nchildren > 0 ? (uint64_t)an->an_ino.nchildren : 0;
+
+	if (am->am_nsynth > 0) {
+		apfs_lock_shared(am);
+		for (uint32_t i = 0; i < am->am_nsynth; i++) {
+			if (am->am_synth[i].parent == an->an_id) {
+				count++;
+			}
+		}
+		apfs_unlock_shared(am);
+	}
+	return count;
 }
 
 /* ------------------------------------------------------------------ mount & vfsops */

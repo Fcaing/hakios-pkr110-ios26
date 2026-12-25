@@ -16,6 +16,8 @@
 #include <sys/fsctl.h>
 #include "apfs_write.h"
 
+_Static_assert(APFS_BSD_TRACKED == UF_TRACKED, "UF_TRACKED mismatch");
+
 #define APFS_XATTR_MAX              (1024 * 1024)      /* the longest attribute set through here */
 /*
  * Blocks a write leaves free for pages already accepted: those get their blocks only when
@@ -23,11 +25,79 @@
  */
 #define APFS_WSPARE_BLOCKS          16384
 /* APFS's own fsctls that iOS 26 sends to a local apfs volume (ramfs_fsctl.inc has the callers) */
-#define APFS_IOC_MAINTAIN_DIR_STATS _IOW('J', 2, uint64_t)
-#define APFS_IOC_MARK_PURGEABLE     _IOWR('J', 68, uint64_t)
-#define APFS_IOC_SET_SYNCROOT       _IOW('J', 72, uint32_t)
-#define APFS_IOC_GET_SYNCROOT       _IOR('J', 72, uint32_t)
-#define APFS_IOC_PARENT_SYNCROOT    _IOR('J', 74, uint64_t)
+struct apfs_dir_stats {
+	uint64_t version;               /* caller passes 1 */
+	uint64_t flags;                 /* 0 */
+	uint64_t num_children;          /* recursive descendant count */
+	uint64_t total_size;            /* recursive allocated bytes of descendants */
+	uint64_t gen_count;             /* >= 1, changes when descendants change */
+};
+struct apfs_clone_info {
+	uint64_t flags;                 /* bit 1: cloned */
+	uint64_t dstream_id;
+};
+struct apfs_fs_purgeable {
+	uint64_t words[29];             /* 0xE8 bytes */
+};
+struct apfs_dir_stats_op {
+	uint32_t version;               /* +0x00: 1 or 3 */
+	uint32_t op;                    /* +0x04: 0 = GET, 1 = SET */
+	uint64_t flags;                 /* +0x08: 0x04=SAF, 0x10=inconsistent, 0x02=by origin, 0x20=by key */
+	uint32_t valid_fields;          /* +0x10: bitmask (0x0B required by SpaceAttribution) */
+	uint32_t pad;                   /* +0x14 */
+	uint64_t origin_id;             /* +0x18: directory inode id */
+	uint64_t dir_stats_key;         /* +0x20: dir-stats key (equals origin_id here) */
+	uint64_t parent_dir_stats_key;  /* +0x28: parent dir-stats key, or 0 */
+	uint64_t gen_count;             /* +0x30 */
+	uint64_t num_children;          /* +0x38: recursive descendant count */
+	uint64_t total_size;            /* +0x40: recursive physical bytes */
+	uint64_t clone_size;            /* +0x48: cloned bytes */
+	uint64_t purgeable_size;        /* +0x50: purgeable bytes */
+	uint64_t reserved[23];          /* +0x58..+0x10F */
+};
+struct apfs_clonegroup_iterate {
+	uint64_t words[13];             /* 0x68 bytes */
+};
+struct apfs_update_purgency {
+	uint64_t words[3];
+};
+struct apfs_purgeable_info {
+	uint64_t words[6];
+};
+struct apfs_purgeable_ext {
+	uint64_t words[2];
+};
+_Static_assert(sizeof(struct apfs_dir_stats) == 40, "APFS_IOC_GET_DIR_STATS size");
+_Static_assert(sizeof(struct apfs_clone_info) == 16, "APFS_IOC_GET_CLONE_INFO size");
+_Static_assert(sizeof(struct apfs_fs_purgeable) == 0xE8, "APFS_IOC_GET_FS_PURGEABLE size");
+_Static_assert(sizeof(struct apfs_dir_stats_op) == 0x110, "APFS_IOC_DIR_STATS_OP size");
+_Static_assert(sizeof(struct apfs_clonegroup_iterate) == 0x68, "APFS_IOC_CLONEGROUP_ITERATE size");
+_Static_assert(sizeof(struct apfs_update_purgency) == 24, "APFS_IOC_UPDATE_PURGENCY size");
+_Static_assert(sizeof(struct apfs_purgeable_info) == 48, "APFS_IOC_GET_PURGEABLE_INFO size");
+_Static_assert(sizeof(struct apfs_purgeable_ext) == 16, "APFS_IOC_GET_PURGEABLE_EXT size");
+
+#define APFS_DIR_STATS_OP_GET        0u
+#define APFS_DIR_STATS_OP_SET        1u
+#define APFS_DIR_STATS_FLAG_BY_INO   0x02ULL
+#define APFS_DIR_STATS_FLAG_SAF      0x04ULL
+#define APFS_DIR_STATS_FLAG_BY_KEY   0x20ULL
+#define APFS_DIR_STATS_VALID_SAF     0x0Bu
+
+#define APFS_IOC_MAINTAIN_DIR_STATS  _IOW('J', 2, uint64_t)
+#define APFS_IOC_GET_CLONE_INFO      _IOR('J', 14, struct apfs_clone_info)
+#define APFS_IOC_GET_DIR_STATS       _IOWR('J', 32, struct apfs_dir_stats)
+#define APFS_IOC_MARK_PURGEABLE      _IOWR('J', 68, uint64_t)
+#define APFS_IOC_GET_PURGEABLE_FLAGS _IOR('J', 71, uint64_t)
+#define APFS_IOC_SET_SYNCROOT        _IOW('J', 72, uint32_t)
+#define APFS_IOC_GET_SYNCROOT        _IOR('J', 72, uint32_t)
+#define APFS_IOC_PARENT_SYNCROOT     _IOR('J', 74, uint64_t)
+#define APFS_IOC_UPDATE_PURGENCY     _IOWR('J', 79, struct apfs_update_purgency)
+#define APFS_IOC_GET_VOLUME_ROLE     _IOR('J', 108, uint16_t)
+#define APFS_IOC_GET_PURGEABLE_INFO  _IOR('J', 109, struct apfs_purgeable_info)
+#define APFS_IOC_GET_FS_PURGEABLE    _IOWR('J', 112, struct apfs_fs_purgeable)
+#define APFS_IOC_DIR_STATS_OP        _IOWR('J', 113, struct apfs_dir_stats_op)
+#define APFS_IOC_GET_PURGEABLE_EXT   _IOR('J', 123, struct apfs_purgeable_ext)
+#define APFS_IOC_CLONEGROUP_ITERATE  _IOWR('J', 135, struct apfs_clonegroup_iterate)
 
 /* The inode record again after a change to the object; with the exclusive lock held. */
 static void
@@ -315,11 +385,20 @@ apfs_vnop_strategy(struct vnop_strategy_args *ap)
 {
 	buf_t bp = ap->a_bp;
 	struct apfs_mount *am = APFS_VP_MOUNT(buf_vnode(bp));
+	vnode_t devvp = am->am_devvp;
+	int error = vnode_get(devvp);
 
+	if (error) {
+		buf_seterror(bp, error);
+		buf_biodone(bp);
+		return error;
+	}
 	if (!(buf_flags(bp) & B_READ) && apfs_wtx_of(am) != NULL) {
 		apfs_wio_start(am, bp);
 	}
-	return buf_strategy(am->am_devvp, ap);
+	error = buf_strategy(devvp, ap);
+	vnode_put(devvp);
+	return error;
 }
 
 static int
@@ -386,9 +465,9 @@ apfs_vnop_fsync(struct vnop_fsync_args *ap)
 		return 0;
 	}
 	if (an->an_wseq > apfs_wcommits(am)) {
-		return apfs_wfsync_commit(am, an->an_wseq, false);
+		return apfs_wcommit(am, false, an->an_wseq, APFS_WHY_FSYNC);
 	}
-	return apfs_wdata_dirty(am) ? apfs_wfsync_commit(am, 0, true) : 0;
+	return apfs_wdata_dirty(am) ? apfs_wflush(am) : 0;
 }
 
 /* The nearest proper ancestor of an_id's directory that is a sync root, 0 if none (shared lock). */
@@ -414,6 +493,245 @@ apfs_parent_syncroot(struct apfs_mount *am, struct apfs_node *an)
 	}
 	apfs_unlock_shared(am);
 	return found;
+}
+
+#define APFS_DIRSTAT_QUEUE_MAX 2048
+#define APFS_DIRSTAT_BATCH_MAX 2048
+#define APFS_DIRSTAT_NODES_MAX 32768
+
+struct apfs_dirstat_walk {
+	uint64_t dirs[APFS_DIRSTAT_QUEUE_MAX];
+	uint64_t child_ids[APFS_DIRSTAT_BATCH_MAX];
+	uint32_t nchild;
+};
+
+static int
+apfs_dirstat_collect(void *ctx, const char *name __unused, size_t name_len __unused,
+    uint64_t file_id, uint8_t d_type __unused)
+{
+	struct apfs_dirstat_walk *wk = ctx;
+
+	if (wk->nchild < APFS_DIRSTAT_BATCH_MAX) {
+		wk->child_ids[wk->nchild++] = file_id;
+	}
+	return 0;
+}
+
+static bool
+apfs_dirstat_id_enabled_locked(struct apfs_mount *am, uint64_t id)
+{
+	if (am->am_dirstats == NULL) {
+		return false;
+	}
+	for (uint32_t i = 0; i < am->am_ndirstats; i++) {
+		if (am->am_dirstats[i] == id) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+apfs_dirstat_enabled_locked(struct apfs_mount *am, const struct apfs_node *an)
+{
+	if (an->an_ino.internal_flags & APFS_INODE_MAINTAIN_DIR_STATS) {
+		return true;
+	}
+	return apfs_dirstat_id_enabled_locked(am, an->an_id);
+}
+
+static int
+apfs_dirstat_enable(struct apfs_mount *am, uint64_t id)
+{
+	uint64_t *fresh = NULL;
+
+	if (am->am_dirstats == NULL) {
+		fresh = kalloc_data(APFS_DIRSTAT_MAX * sizeof(*fresh), Z_WAITOK | Z_ZERO);
+		if (fresh == NULL) {
+			return ENOMEM;
+		}
+	}
+	apfs_lock_exclusive(am);
+	if (am->am_dirstats == NULL) {
+		am->am_dirstats = fresh;
+		fresh = NULL;
+	}
+	bool present = false;
+	for (uint32_t i = 0; i < am->am_ndirstats; i++) {
+		if (am->am_dirstats[i] == id) {
+			present = true;
+			break;
+		}
+	}
+	if (!present) {
+		if (am->am_ndirstats < APFS_DIRSTAT_MAX) {
+			am->am_dirstats[am->am_ndirstats++] = id;
+		} else {
+			am->am_dirstats[am->am_dirstat_next % APFS_DIRSTAT_MAX] = id;
+			am->am_dirstat_next++;
+		}
+	}
+	apfs_unlock_exclusive(am);
+	if (fresh != NULL) {
+		kfree_data(fresh, APFS_DIRSTAT_MAX * sizeof(*fresh));
+	}
+	return 0;
+}
+
+/*
+ * Recursive directory statistics for APFS_IOC_GET_DIR_STATS.  Computed on demand without setting
+ * on-disk APFS_INODE_MAINTAIN_DIR_STATS (which requires matching APFS_TYPE_DIR_STATS B-tree records
+ * for fsck_apfs); child ids are collected before apfs_inode_get so apfs_readdir's cursor stays valid.
+ * The volume's lock is taken for one listing or one inode at a time: a tree of thousands of files takes
+ * seconds, and everything else on the volume waits for it. One that changes meanwhile is counted as found.
+ */
+static int
+apfs_dir_stats_compute(struct apfs_mount *am, struct apfs_node *an, struct apfs_dir_stats *out)
+{
+	struct apfs_dirstat_walk *wk;
+	struct apfs_inode ino, cino;
+	uint64_t bs, num_children = 0, total_size = 0, gen = 1;
+	uint32_t qhead = 0, qtail = 0;
+	int error;
+
+	wk = kalloc_data(sizeof(*wk), Z_WAITOK);
+	if (wk == NULL) {
+		return ENOMEM;
+	}
+	apfs_lock_shared(am);
+	if (!apfs_dirstat_enabled_locked(am, an)) {
+		apfs_unlock_shared(am);
+		kfree_data(wk, sizeof(*wk));
+		return ENOTSUP;
+	}
+	error = apfs_inode_get(&am->am_vol, an->an_id, &ino);
+	if (error != 0) {
+		apfs_unlock_shared(am);
+		kfree_data(wk, sizeof(*wk));
+		return error;
+	}
+	apfs_unlock_shared(am);
+	bs = am->am_nx.block_size != 0 ? am->am_nx.block_size : 4096;
+	gen = 1 + (uint64_t)ino.write_gen;
+	wk->dirs[qtail++] = an->an_id;
+	while (qhead < qtail && num_children < APFS_DIRSTAT_NODES_MAX) {
+		uint64_t dir_id = wk->dirs[qhead++];
+
+		wk->nchild = 0;
+		apfs_lock_shared(am);
+		error = apfs_readdir(&am->am_vol, dir_id, apfs_dirstat_collect, wk);
+		apfs_unlock_shared(am);
+		if (error != 0) {
+			break;
+		}
+		for (uint32_t i = 0; i < wk->nchild && num_children < APFS_DIRSTAT_NODES_MAX; i++) {
+			num_children++;
+			apfs_lock_shared(am);
+			int missing = apfs_inode_get(&am->am_vol, wk->child_ids[i], &cino);
+			apfs_unlock_shared(am);
+			if (missing != 0) {
+				continue;
+			}
+			gen += (uint64_t)cino.write_gen + 1;
+			if ((cino.mode & APFS_S_IFMT) == APFS_S_IFDIR) {
+				if (qtail < APFS_DIRSTAT_QUEUE_MAX) {
+					wk->dirs[qtail++] = wk->child_ids[i];
+				}
+			} else if ((cino.mode & APFS_S_IFMT) == APFS_S_IFREG) {
+				uint64_t sz = cino.alloced_size;
+				if (sz == 0 && cino.size > 0) {
+					sz = ((cino.size + bs - 1) / bs) * bs;
+				}
+				total_size += sz;
+			}
+		}
+	}
+	kfree_data(wk, sizeof(*wk));
+	if (error != 0) {
+		return error;
+	}
+	out->flags = 0;
+	out->num_children = num_children;
+	out->total_size = total_size;
+	out->gen_count = gen != 0 ? gen : 1;
+	return 0;
+}
+
+static int
+apfs_dir_stats_op(struct apfs_mount *am, vnode_t vp, struct apfs_node *an, struct apfs_wtx *w,
+    struct apfs_dir_stats_op *req)
+{
+	if (req->op == APFS_DIR_STATS_OP_SET) {
+		int error;
+
+		if (!vnode_isdir(vp)) {
+			return EINVAL;
+		}
+		if (w == NULL) {
+			return EROFS;
+		}
+		error = apfs_dirstat_enable(am, an->an_id);
+		if (error != 0) {
+			return error;
+		}
+		req->flags = APFS_DIR_STATS_FLAG_SAF;
+		req->valid_fields = APFS_DIR_STATS_VALID_SAF;
+		req->origin_id = an->an_id;
+		req->dir_stats_key = an->an_id;
+		req->parent_dir_stats_key = 0;
+		return 0;
+	}
+	if (req->op != APFS_DIR_STATS_OP_GET) {
+		return EINVAL;
+	}
+	if ((req->flags & (APFS_DIR_STATS_FLAG_BY_KEY | APFS_DIR_STATS_FLAG_BY_INO)) != 0) {
+		uint64_t target = (req->flags & APFS_DIR_STATS_FLAG_BY_KEY) != 0 ?
+		    req->dir_stats_key : req->origin_id;
+		struct apfs_inode ino;
+		bool enabled;
+		int error;
+
+		if (target == 0) {
+			return EINVAL;
+		}
+		apfs_lock_shared(am);
+		error = apfs_inode_get(&am->am_vol, target, &ino);
+		enabled = (error == 0) &&
+		    ((ino.internal_flags & APFS_INODE_MAINTAIN_DIR_STATS) != 0 ||
+		    apfs_dirstat_id_enabled_locked(am, target));
+		apfs_unlock_shared(am);
+		if (error != 0) {
+			return error;
+		}
+		if (!enabled) {
+			return ENOTSUP;
+		}
+		req->flags = APFS_DIR_STATS_FLAG_SAF;
+		req->valid_fields = APFS_DIR_STATS_VALID_SAF;
+		req->origin_id = target;
+		req->dir_stats_key = target;
+		req->parent_dir_stats_key = 0;
+		return 0;
+	}
+	if (!vnode_isdir(vp)) {
+		return EINVAL;
+	}
+	struct apfs_dir_stats ds = { .version = 1 };
+	int error = apfs_dir_stats_compute(am, an, &ds);
+	if (error != 0) {
+		return error;
+	}
+	req->flags = APFS_DIR_STATS_FLAG_SAF;
+	req->valid_fields = APFS_DIR_STATS_VALID_SAF;
+	req->origin_id = an->an_id;
+	req->dir_stats_key = an->an_id;
+	req->parent_dir_stats_key = 0;
+	req->gen_count = ds.gen_count;
+	req->num_children = ds.num_children;
+	req->total_size = ds.total_size;
+	req->clone_size = 0;
+	req->purgeable_size = 0;
+	return 0;
 }
 
 static int
@@ -449,17 +767,12 @@ apfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 		apfs_node_refresh(am, an);
 		cas->actual_flags = an->an_ino.bsd_flags;
 		if (cas->actual_flags == cas->expected_flags) {
-			uint32_t doc;
-
 			a.set = APFS_WA_FLAGS;
 			a.flags = cas->new_flags;
 			if (!compressible && !(cas->actual_flags & UF_COMPRESSED)) {
 				a.flags &= ~UF_COMPRESSED;
 			}
 			error = apfs_w_setattr(w, an->an_id, &a);
-			if (error == 0 && (a.flags & UF_TRACKED)) {
-				error = apfs_w_docid(w, an->an_id, &doc);
-			}
 			if (error == 0) {
 				apfs_node_refresh(am, an);
 				apfs_wdirty(am, true);
@@ -468,9 +781,50 @@ apfs_vnop_ioctl(struct vnop_ioctl_args *ap)
 		apfs_unlock_exclusive(am);
 		return error;
 	}
-	case APFS_IOC_MARK_PURGEABLE:
 	case APFS_IOC_MAINTAIN_DIR_STATS:
-		return 0;               /* nothing is purged and no directory stats are kept */
+		if (!vnode_isdir(vp)) {
+			return EINVAL;
+		}
+		if (w == NULL) {
+			return EROFS;
+		}
+		return apfs_dirstat_enable(am, an->an_id);
+	case APFS_IOC_GET_CLONE_INFO: {
+		struct apfs_clone_info *ci = (struct apfs_clone_info *)ap->a_data;
+		ci->flags = 0;
+		ci->dstream_id = an->an_id;
+		return 0;
+	}
+	case APFS_IOC_GET_DIR_STATS:
+		if (!vnode_isdir(vp)) {
+			return EINVAL;
+		}
+		return apfs_dir_stats_compute(am, an, (struct apfs_dir_stats *)ap->a_data);
+	case APFS_IOC_DIR_STATS_OP:
+		return apfs_dir_stats_op(am, vp, an, w, (struct apfs_dir_stats_op *)ap->a_data);
+	case APFS_IOC_GET_VOLUME_ROLE: {
+		uint16_t role = am->am_vol.role;
+		if (role == APFS_VOL_ROLE_NONE && am->am_w != NULL) {
+			role = APFS_VOL_ROLE_DATA;
+		}
+		*(uint16_t *)ap->a_data = role;
+		return 0;
+	}
+	case APFS_IOC_MARK_PURGEABLE:
+	case APFS_IOC_UPDATE_PURGENCY:
+		return 0;               /* nothing is purged */
+	case APFS_IOC_GET_PURGEABLE_FLAGS:
+		*(uint64_t *)ap->a_data = 0;
+		return 0;
+	case APFS_IOC_GET_PURGEABLE_INFO:
+		bzero(ap->a_data, sizeof(struct apfs_purgeable_info));
+		return 0;
+	case APFS_IOC_GET_FS_PURGEABLE:
+		bzero(ap->a_data, sizeof(struct apfs_fs_purgeable));
+		return 0;
+	case APFS_IOC_GET_PURGEABLE_EXT:
+	case APFS_IOC_CLONEGROUP_ITERATE:
+		return ENOTSUP;
 	case APFS_IOC_SET_SYNCROOT:
 		if (!vnode_isdir(vp)) {
 			return ENOTDIR;
@@ -507,7 +861,6 @@ apfs_vnop_setattr(struct vnop_setattr_args *ap)
 	struct apfs_mount *am = an->an_mount;
 	struct apfs_wtx *w = apfs_wtx_of(am);
 	struct apfs_wattr a = { 0 };
-	bool track = false;
 	int error = 0;
 
 	if (w == NULL) {
@@ -558,7 +911,6 @@ apfs_vnop_setattr(struct vnop_setattr_args *ap)
 		}
 		a.set |= APFS_WA_FLAGS;
 		a.flags = vap->va_flags;
-		track = (vap->va_flags & UF_TRACKED) != 0;
 		VATTR_SET_SUPPORTED(vap, va_flags);
 	}
 	if (VATTR_IS_ACTIVE(vap, va_access_time)) {
@@ -596,11 +948,6 @@ apfs_vnop_setattr(struct vnop_setattr_args *ap)
 	}
 	apfs_lock_exclusive(am);
 	error = apfs_w_setattr(w, an->an_id, &a);
-	if (error == 0 && track) {
-		uint32_t doc;
-
-		error = apfs_w_docid(w, an->an_id, &doc);
-	}
 	if (error == 0) {
 		apfs_node_refresh(am, an);
 		apfs_wdirty(am, true);

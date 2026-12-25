@@ -151,6 +151,27 @@ step_prepare_xnu() {
             (cd "$XNU_SRC" && git apply --whitespace=nowarn "$REPO/kernel/patches/xnu26-pkr110-core.patch")
         fi
     fi
+    # Idempotent positive fsid fix for APFS (a3bce81: prevents negative st_dev / Cocoa 4097)
+    if [ -f "$XNU_SRC/bsd/vfs/vfs_conf.c" ] && grep -q '0x61706673' "$XNU_SRC/bsd/vfs/vfs_conf.c"; then
+        python3 - "$XNU_SRC/bsd/vfs/vfs_conf.c" <<'PYEOF'
+import sys
+fp = sys.argv[1]
+s = open(fp).read()
+s = s.replace('FT_RAMFS   = 0x72616D66,', 'FT_RAMFS   = 24,')
+s = s.replace('FT_APFS    = 0x61706673', 'FT_APFS    = 25')
+s = s.replace('int fstypenumstart = FT_BINDFS + 1;', 'int fstypenumstart = FT_APFS + 1;')
+open(fp, 'w').write(s)
+PYEOF
+        say "已应用 APFS 正数 fsid 修复 (FT_RAMFS=24, FT_APFS=25)"
+    fi
+    # Idempotent Wave-56 2-strike background CPUMON thermal guard (nx789j v77)
+    if [ -f "$REPO/kernel/patches/cpumon-bg-fatal-w56.patch" ] && [ -f "$XNU_SRC/osfmk/kern/thread.c" ] && ! grep -q 'Wave-56:' "$XNU_SRC/osfmk/kern/thread.c"; then
+        if (cd "$XNU_SRC" && git apply --whitespace=nowarn "$REPO/kernel/patches/cpumon-bg-fatal-w56.patch" 2>/dev/null || patch -s --no-backup-if-mismatch -p1 < "$REPO/kernel/patches/cpumon-bg-fatal-w56.patch"); then
+            say "已应用 2-strike 后台 CPUMON 温控守护 (cpumon-bg-fatal-w56.patch)"
+        else
+            say "[警告] cpumon-bg-fatal-w56.patch 应用未成功，跳过"
+        fi
+    fi
     for sub in bsd config iokit libkern osfmk pexpert; do
         if [ -d "$REPO/kernel/$sub" ]; then
             cp -a "$REPO/kernel/$sub/." "$XNU_SRC/$sub/"

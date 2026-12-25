@@ -2132,11 +2132,12 @@ index 0e23dd7..6b82814 100644
  	FT_BINDFS = 23,
 -	FT_MOCKFS  = 0x6D6F636B
 +	FT_MOCKFS  = 0x6D6F636B,
-+	FT_RAMFS   = 0x72616D66,
-+	FT_APFS    = 0x61706673
++	FT_RAMFS   = 24,
++	FT_APFS    = 25
  };
  
- int fstypenumstart = FT_BINDFS + 1;
+-int fstypenumstart = FT_BINDFS + 1;
++int fstypenumstart = FT_APFS + 1;
 @@ -193,6 +204,55 @@ static struct vfstable vfstbllist[] = {
  	},
  #endif /* BINDFS */

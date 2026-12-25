@@ -49,6 +49,7 @@ struct apfs_graft;
 
 #define APFS_SYNTH_MAX     128      /* (64 leaves 10 past the boot-time system entries; the analysis model binds alone need 24) */
 #define APFS_SYNTH_NAMELEN 256       /* (96 cannot hold the longest weight filename the analysis models' binds need) */
+#define APFS_DIRSTAT_MAX   512      /* directories with APFS_IOC_MAINTAIN_DIR_STATS enabled in memory */
 /*
  * Object ids from here up are synthetic: the last few of the 60 bits an id has.  (Not
  * 0x0FFFFFFF00000000: the iOS root volume numbers its own objects from there.)
@@ -70,7 +71,7 @@ struct apfs_mount {
 	struct apfs_nx     am_nx;
 	struct apfs_vol    am_vol;
 	uint32_t           am_devblock;
-	bool               am_owns_devvp;  /* we opened it, so we close it */
+	bool               am_owns_devvp;  /* holds a usecount; mountroot borrows its device from VFS */
 	bool               am_shares_devvp; /* another container of a device one of ours has open: not opened again */
 	int                am_open_mode;    /* FREAD, or FREAD | FWRITE for a writable mount */
 	dev_t              am_rdev;         /* the device, for those other containers to find (apfs_mounts) */
@@ -176,6 +177,9 @@ struct apfs_mount {
 	 */
 	struct apfs_synth *am_synth;        /* APFS_SYNTH_MAX of them, made at the first */
 	uint32_t           am_nsynth;
+	uint64_t          *am_dirstats;     /* APFS_DIRSTAT_MAX object ids with dir stats enabled; under am_lock */
+	uint32_t           am_ndirstats;
+	uint32_t           am_dirstat_next;
 	struct apfs_wmount *am_w;           /* a writable mount's transaction; NULL: read only */
 	/*
 	 * Grafts (apfs_graft.inc): a volume shown in a directory of another one, the way iOS puts
@@ -246,6 +250,7 @@ struct apfs_link {
 #define APFS_MP(mp)       ((struct apfs_mount *)vfs_fsprivate(mp))
 const struct apfs_synth *apfs_synth_find(struct apfs_mount *am, uint64_t parent,
     const char *name, size_t len);      /* with am_lock held */
+uint64_t apfs_dir_nchildren(struct apfs_mount *am, const struct apfs_node *an);
 
 #define APFS_VP(vp)       ((struct apfs_node *)vnode_fsnode(vp))
 #define APFS_VP_MOUNT(vp) (APFS_VP(vp)->an_mount)
@@ -311,7 +316,6 @@ struct apfs_wpush_ctx {
 
 int  apfs_wcommit_locked(struct apfs_mount *am, enum apfs_wwhy why);
 int  apfs_wcommit(struct apfs_mount *am, bool push, uint64_t upto, enum apfs_wwhy why);
-int  apfs_wfsync_commit(struct apfs_mount *am, uint64_t upto, bool data_only);
 int  apfs_wflush(struct apfs_mount *am);         /* F_FULLFSYNC: a commit, or a flush */
 bool apfs_wdata_dirty(struct apfs_mount *am);    /* data blocks mapped or sent since last flush */
 uint64_t apfs_wcommits(struct apfs_mount *am);  /* commits made since the mount */

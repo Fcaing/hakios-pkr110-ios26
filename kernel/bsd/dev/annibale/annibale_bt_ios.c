@@ -106,6 +106,8 @@ bt_ring_used(void)
 	return bt_ring_in - bt_ring_out;
 }
 
+#include "annibale_bt_hci_adapt.inc"
+
 static int
 bt_stats_sysctl(struct sysctl_oid *oidp __unused, void *arg1 __unused, int arg2 __unused, struct sysctl_req *req)
 {
@@ -227,6 +229,7 @@ bt_finish_wire_frame(uint8_t *frame, uint32_t len)
 	}
 	if (frame[0] == 0x04) {
 		os_atomic_inc(&bt_ev_rx, relaxed);
+		(void)bt_hci_adapt_event(&bt_hci_adapt, frame, len);
 		/*
 		 * Patch Read Local Supported Commands (04 0e 44 01 02 10 00, then 64 octets):
 		 * set bits 2 and 3 of octet 18 (Read/Write Default Erroneous Data Reporting), which
@@ -852,7 +855,15 @@ bt_ios_put(const uint8_t *p, uint32_t n)
 			if (bt_tx_cmd_len >= bt_tx_cmd_need) {
 				os_atomic_inc(&bt_cmd_tx, relaxed);
 				if (!bt_answer_vendor(bt_tx_cmd, bt_tx_cmd_len)) {
-					if (!bt_uart_send_locked(bt_tx_cmd, bt_tx_cmd_len)) {
+					uint8_t bt_adapt_buf[BT_H4_MAX_FRAME];
+					const uint8_t *tx_ptr = bt_tx_cmd;
+					uint32_t tx_len = bt_tx_cmd_len;
+					if (tx_len <= sizeof(bt_adapt_buf)) {
+						memcpy(bt_adapt_buf, bt_tx_cmd, tx_len);
+						uint32_t new_len = bt_hci_adapt_command(&bt_hci_adapt, bt_adapt_buf, tx_len);
+						if (new_len > 0) { tx_ptr = bt_adapt_buf; tx_len = new_len; }
+					}
+					if (!bt_uart_send_locked(tx_ptr, tx_len)) {
 						os_atomic_inc(&bt_tx_err, relaxed);
 				ok = false;
 					}

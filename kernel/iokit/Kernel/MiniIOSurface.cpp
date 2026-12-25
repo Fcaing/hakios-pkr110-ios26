@@ -532,7 +532,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 	struct minisurf_result * info;
 	uint32_t width, height, format, bpe, ew, eh, bpr, alloc, offset, planeCount = 0;
 	uint32_t hsub, vsub;
-	bool wide, onePlane = false;
+	bool wide, onePlane = false, lossless = false;
 	OSArray * planeInfo;
 	OSNumber * wrapped;
 	uint64_t needed;
@@ -566,10 +566,26 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		format = 'BGRA';
 		onePlane = true;
 	}
+	/*
+	 * iOS 26 + RedwoodMetal gpu55: CoreAnimation creates display swapchains as
+	 * kCVPixelFormatType_Lossless_32BGRA ('&BGA') multi-plane compressed surfaces.
+	 * Flatten to single-plane uncompressed BGRA so DPU zero-copy scanout and
+	 * MiniIOMobileFramebuffer present them instead of skipping and leaving the loader screen.
+	 */
+	if (format == '&BGA') {
+		format = 'BGRA';
+		onePlane = true;
+		lossless = true;
+	}
 	ew = dictNumber(props, "IOSurfaceElementWidth", 1);
 	eh = dictNumber(props, "IOSurfaceElementHeight", 1);
 	bpe = dictNumber(props, "IOSurfaceBytesPerElement", 0);
 	offset = dictNumber(props, "IOSurfaceOffset", 0);
+	if (lossless) {
+		/* Compressed block geometry requested; use plain 32-bit BGRA pixel geometry. */
+		ew = eh = 1;
+		bpe = 4;
+	}
 	/*
 	 * No small cap on width or height: Vision's neural network passes flat tensors as one-row
 	 * surfaces millions of pixels wide ('L008', mediaanalysisd), which iOS accepts -- a surface
@@ -702,6 +718,9 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		bpe = planeCount ? s->planes[0].bytesPerElement : defaultBytesPerElement(format);
 	}
 	bpr = dictNumber(props, "IOSurfaceBytesPerRow", 0);
+	if (lossless && bpr < (uint64_t) width * 4) {
+		bpr = 0;
+	}
 	if (bpr == 0) {
 		if (planeCount) {
 			bpr = s->planes[0].bytesPerRow;
