@@ -623,7 +623,7 @@ annibale_cam_write(dev_t dev __unused, struct uio *uio, int ioflag __unused)
 			return EINVAL;
 		}
 		if (cmd.command == ANNIBALE_CAMERA_PROFILE) {
-			if ((cmd.bytes != CAM_NATIVE_PROFILE_BYTES && cmd.bytes != CAM_BACK_PROFILE_BYTES) ||
+			if (cmd.bytes < sizeof(struct annibale_camera_profile) || cmd.bytes > 65536u ||
 			    cmd.a || cmd.b || cmd.c || cmd.d ||
 			    uio_resid(uio) != (user_ssize_t)cmd.bytes) {
 				return EINVAL;
@@ -957,7 +957,7 @@ cam_return_lens_park(void)
 		uint32_t pos = cam_native_applied_focus;
 		bool walked = true;
 		while (pos != ANNIBALE_CAMERA_NO_FOCUS && pos != OVX8000_LENS_REST) {
-			pos = cam_native_lens_next_step(pos, OVX8000_LENS_REST);
+			pos = cam_native_lens_next_step(pos, OVX8000_LENS_REST, OVX8000_LENS_STEP);
 			if (!cam_return_cci0_write(OVX8000_LENS_SLAVE, 0x03u,
 			    (uint8_t)(pos >> 8), (uint8_t)pos, 3u)) {
 				walked = false;

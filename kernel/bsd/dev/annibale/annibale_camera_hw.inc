@@ -23,22 +23,30 @@
 #define CSID_LITE0_SIZE         0x00002800UL
 #define CAMNOC_RT_PHYS          0x0ad90000UL    /* cam980_cpas100_camnoc_info_rt (<0xad90000 0x9000>) */
 #define CAMNOC_RT_SIZE          0x00009000UL
+#define CSIPHY1_PHYS            0x0adab000UL
+#define CSIPHY1_SIZE            0x00002000UL
 #define CSIPHY3_PHYS            0x0adaf000UL
 #define CSIPHY3_SIZE            0x00002000UL
 #define CSIPHY4_PHYS            0x0adb1000UL
 #define CSIPHY4_SIZE            0x00002000UL
+#define CSIPHY5_PHYS            0x0adb3000UL
+#define CSIPHY5_SIZE            0x00002000UL
 #define CAMCC_PHYS              0x0ade0000UL
 #define CAMCC_SIZE              0x00020000UL
 #define CAM_SPMI_CORE_PHYS      0x0c400000UL
 #define CAM_SPMI_CORE_SIZE      0x00003000UL
+#define CAM_SPMI_CNFG_PHYS      0x0c42d000UL
+#define CAM_SPMI_CNFG_SIZE      0x00004000UL
 #define CAM_SPMI_OBSRV_PHYS     0x0c440000UL
 #define CAM_SPMI_OBSRV_SIZE     0x00080000UL
+#define CAM_SPMI_CHNLS_PHYS     0x0c500000UL
+#define CAM_SPMI_CHNLS_SIZE     0x00400000UL
 #define TLMM_PHYS               0x0f100000UL
 #define TLMM_SIZE               0x00102000UL
 #define APPS_SMMU_PHYS          0x15000000UL
 #define APPS_SMMU_SIZE          0x00100000UL
 
-#define CAMERA_SLOT_SIZE        0x00800000UL    /* 8 MB: one frame */
+#define CAMERA_SLOT_SIZE        0x01400000UL    /* 20 MB: fits 4096x3072 RAW10 (15 MiB) + 4096x768 2PD (3.75 MiB) */
 #define CAMERA_REGION_SIZE      (2u * CAMERA_SLOT_SIZE) /* the two frame buffers a stream alternates between */
 
 /* GCC camera branch registers (base: 0x00100000, verified against gcc-sun.ko & annibale.dts) */
@@ -51,9 +59,15 @@
 #define GCC_CAM_BIST_MCLK_AHB_CBCR      0xa0004u
 
 /* cambistmclkcc registers (base: 0x01760000, verified against cambistmclkcc-sun.ko) */
+#define MCLKCC_MCLK0_CMD_RCGR           0x4000u
+#define MCLKCC_MCLK0_CFG_RCGR           0x4004u
+#define MCLKCC_MCLK0_CBCR               0x4018u
 #define MCLKCC_MCLK1_CMD_RCGR           0x401cu
 #define MCLKCC_MCLK1_CFG_RCGR           0x4020u
 #define MCLKCC_MCLK1_CBCR               0x4034u
+#define MCLKCC_MCLK3_CMD_RCGR           0x4054u
+#define MCLKCC_MCLK3_CFG_RCGR           0x4058u
+#define MCLKCC_MCLK3_CBCR               0x406cu
 #define MCLKCC_MCLK4_CMD_RCGR           0x4070u
 #define MCLKCC_MCLK4_CFG_RCGR           0x4074u
 #define MCLKCC_MCLK4_CBCR               0x4088u
@@ -103,16 +117,23 @@
 #define GDSC_PWR_ON                     (1u << 31)
 #define CFG_GDSCR_PWR_ON                (1u << 16)
 
-/* TLMM GPIO numbers on annibale (verified against pinctrl-sun.ko & annibale.dts) */
-#define GPIO_SE9_I2C_SDA                4u      /* qupv3_se9_i2c: Front OV20B SDA */
-#define GPIO_SE9_I2C_SCL                5u      /* qupv3_se9_i2c: Front OV20B SCL */
-#define GPIO_WIDE_RESET                 6u      /* CAM_RESET1: Rear Wide OV50E */
-#define GPIO_FRONT_RESET                7u      /* CAM_RESET4: Front OV20B */
-#define GPIO_WIDE_MCLK1                 90u     /* cam_mclk (func 1): Rear Wide OV50E */
-#define GPIO_FRONT_MCLK4                93u     /* cam_asc_mclk4 (func 1): Front OV20B */
-#define GPIO_CCI0_M1_SDA                115u    /* cci_i2c_sda1 (func 1) / GPIO I2C (func 0) */
-#define GPIO_CCI0_M1_SCL                116u    /* cci_i2c_scl1 (func 1) / GPIO I2C (func 0) */
-#define GPIO_WIDE_VANA                  127u    /* camera_wide_avdd_ldo */
+/* TLMM GPIO numbers on pkr110/hummer & annibale (verified against pkr110.fdt) */
+#define GPIO_SE9_I2C_SDA                4u      /* qupv3_se9_i2c: Front IMX471 SDA */
+#define GPIO_SE9_I2C_SCL                5u      /* qupv3_se9_i2c: Front IMX471 SCL */
+#define GPIO_WIDE_RESET                 6u      /* CAM_RESET1: legacy K90 wide */
+#define GPIO_FRONT_RESET                7u      /* CAM_RESET4: Front IMX471 */
+#define GPIO_ULTRAWIDE_RESET            178u    /* CAM_RESET0: Rear Ultrawide IMX355 */
+#define GPIO_WIDE_MCLK0                 89u     /* cam_mclk (func 1): Rear Ultrawide IMX355 */
+#define GPIO_WIDE_MCLK1                 90u     /* cam_mclk (func 1): Rear Main IMX906 */
+#define GPIO_MACRO_MCLK3                92u     /* cam_mclk (func 1): Rear Macro OV02B10 */
+#define GPIO_FRONT_MCLK4                93u     /* cam_asc_mclk4 (func 1): Front IMX471 */
+#define GPIO_CCI0_M0_SDA                113u    /* cci_i2c_sda0: Rear Ultrawide IMX355 */
+#define GPIO_CCI0_M0_SCL                114u    /* cci_i2c_scl0: Rear Ultrawide IMX355 */
+#define GPIO_CCI0_M1_SDA                115u    /* cci_i2c_sda1: Rear Main IMX906 */
+#define GPIO_CCI0_M1_SCL                116u    /* cci_i2c_scl1: Rear Main IMX906 */
+#define GPIO_CCI1_M0_SDA                117u    /* cci_i2c_sda2: Rear Macro OV02B10 */
+#define GPIO_CCI1_M0_SCL                118u    /* cci_i2c_scl2: Rear Macro OV02B10 */
+#define GPIO_WIDE_VANA                  127u    /* camera_wide_avdd_ldo (legacy K90) */
 
 /* CCI0 v2 registers (base: 0x0ac7b000) */
 #define CCI_HW_VERSION                  0x000u
@@ -184,14 +205,20 @@ static vm_offset_t camnoc_nrt_base;
 static vm_offset_t cam_hf_qtb_base;
 static vm_offset_t mmss_noc_base;
 static vm_offset_t cam_spmi_core;
+static vm_offset_t cam_spmi_cnfg;
 static vm_offset_t cam_spmi_obsrv;
+static vm_offset_t cam_spmi_chnls;
 static vm_offset_t tlmm_base;
 static vm_offset_t cam_region_vbase;
 
 static uint16_t wide_chip_id = 0;
 static uint16_t front_chip_id = 0;
-static uint8_t wide_slave_addr = 0x36u;
+static uint16_t ultrawide_chip_id = 0;
+static uint16_t macro_chip_id = 0;
+static uint8_t wide_slave_addr = 0x1au;
 static uint8_t front_slave_addr = 0x10u;
+static uint8_t ultrawide_slave_addr = 0x1au;
+static uint8_t macro_slave_addr = 0x3du;
 static uint8_t wide_bus_mode = 0;       /* 0 = none, 1 = CCI0 M1, 2 = GPIO 115/116 OD I2C */
 static uint32_t cached_cpas_ver = 0;
 static uint32_t cached_cpas_cap = 0;
@@ -221,12 +248,16 @@ struct cam_vrm_rail {
 
 static const struct cam_vrm_rail cam_vrm_rails[] = {
 	{ "bobb2",  3296u, ANNIBALE_RPMH_MODE_AUTO, false }, /* pm_humu_bob2: rear camera BOB parent */
-	{ "ldom1",  1050u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm8010m_l1: PKR110 front IMX471 DVDD (1.05 V) */
-	{ "ldoi1",  1152u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_v8i_l1: rear wide OV50E DVDD (1.152 V) */
-	{ "ldom5",  1800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l5: front OV20B DOVDD (1.8 V, no mode reg) */
-	{ "ldob10", 1800u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_humu_l10: rear wide OV50E DOVDD (1.8 V) */
-	{ "ldom4",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l4: PKR110 front IMX471 AVDD (2.8 V, no mode reg) */
-	{ "ldob8",  3104u, ANNIBALE_RPMH_MODE_HPM,  true  }, /* pm_humu_l8: rear wide VCM AF (3.104 V, enabled only by back sensor sequence) */
+	{ "ldom1",  1050u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm8010m_l1: PKR110 Front IMX471 DVDD (1.05 V) */
+	{ "ldom2",  1100u, ANNIBALE_RPMH_MODE_HPM,  true  }, /* pm8010m_l2: PKR110 Main IMX906 DVDD (1.10 V) */
+	{ "ldoi1",  1200u, ANNIBALE_RPMH_MODE_HPM,  false }, /* pm_v8i_l1: PKR110 Ultrawide IMX355 DVDD (1.20 V) */
+	{ "ldom3",  2800u, ANNIBALE_RPMH_MODE_NONE, true  }, /* pm8010m_l3: PKR110 Main IMX906 AVDD (2.80 V) */
+	{ "ldom4",  2800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l4: PKR110 Front/UW/Macro AVDD (2.80 V) */
+	{ "ldom5",  1800u, ANNIBALE_RPMH_MODE_NONE, false }, /* pm8010m_l5: PKR110 shared DOVDD (1.80 V) */
+	{ "ldom6",  1800u, ANNIBALE_RPMH_MODE_NONE, true  }, /* pm8010m_l6: PKR110 Main IMX906 v_custom1 (1.80 V) */
+	{ "ldom7",  2800u, ANNIBALE_RPMH_MODE_NONE, true  }, /* pm8010m_l7: PKR110 Main IMX906 VAF (2.80 V) */
+	{ "ldob10", 1800u, ANNIBALE_RPMH_MODE_HPM,  false }, /* legacy K90 rear wide DOVDD */
+	{ "ldob8",  3104u, ANNIBALE_RPMH_MODE_HPM,  true  }, /* legacy K90 rear wide VCM AF */
 };
 
 static inline uint32_t
@@ -464,6 +495,92 @@ cam_spmi_front_ldo_probe(const char *tag)
 	}
 }
 
+static bool
+cam_spmi_pmic_gpio_set(uint8_t sid, uint8_t gpio_1based, bool high)
+{
+	if (cam_spmi_core == 0) {
+		cam_spmi_core = ml_io_map(CAM_SPMI_CORE_PHYS, CAM_SPMI_CORE_SIZE);
+	}
+	if (cam_spmi_cnfg == 0) {
+		cam_spmi_cnfg = ml_io_map(CAM_SPMI_CNFG_PHYS, CAM_SPMI_CNFG_SIZE);
+	}
+	if (cam_spmi_obsrv == 0) {
+		cam_spmi_obsrv = ml_io_map(CAM_SPMI_OBSRV_PHYS, CAM_SPMI_OBSRV_SIZE);
+	}
+	if (cam_spmi_chnls == 0) {
+		cam_spmi_chnls = ml_io_map(CAM_SPMI_CHNLS_PHYS, CAM_SPMI_CHNLS_SIZE);
+	}
+	if (cam_spmi_core == 0 || cam_spmi_cnfg == 0 || cam_spmi_obsrv == 0 || cam_spmi_chnls == 0 ||
+	    gpio_1based == 0 || (reg_rd(cam_spmi_core, 0u) & 0xf0000000u) != 0x70000000u) {
+		say("spmi_gpio: arbiter unavailable for sid=%u gpio=%u\n", sid, gpio_1based);
+		return false;
+	}
+	uint16_t ppid = (uint16_t)(((uint16_t)sid << 8) | (0x88u + (uint16_t)(gpio_1based - 1u)));
+	uint32_t f0 = reg_rd(cam_spmi_core, 4u) & 0x7ffu;
+	uint32_t f1 = reg_rd(cam_spmi_core, 8u) & 0x7ffu;
+	uint32_t max_apid = f0 + f1;
+	if (max_apid > 0x400u) {
+		max_apid = 0x400u;
+	}
+	uint32_t apid = UINT32_MAX;
+	for (uint32_t n = 0; n < max_apid; n++) {
+		uint32_t entry = reg_rd(cam_spmi_core, 0x2000u + 4u * n);
+		if (entry != 0 && ((entry >> 8) & 0xfffu) == ppid) {
+			apid = n;
+			break;
+		}
+	}
+	if (apid == UINT32_MAX) {
+		say("spmi_gpio: ppid=%#x apid missing (f0=%u f1=%u e0=%#x e1=%#x e2=%#x)\n",
+		    ppid, f0, f1, reg_rd(cam_spmi_core, 0x2000u),
+		    reg_rd(cam_spmi_core, 0x2004u), reg_rd(cam_spmi_core, 0x2008u));
+		return false;
+	}
+	uint32_t owner = reg_rd(cam_spmi_cnfg, 4u * apid) & 0x7u;
+	vm_offset_t wr_ch = cam_spmi_chnls + 0x1000UL * apid;
+	static const uint8_t regs[6] = { 0x40u, 0x41u, 0x42u, 0x44u, 0x45u, 0x46u };
+	uint8_t vals[6] = { 0x01u, 0x01u, 0x05u, high ? 0x80u : 0x00u, 0x02u, 0x80u };
+	bool ok = true;
+	annibale_spmi_lock();
+	for (size_t i = 0; i < 6u; i++) {
+		reg_wr(wr_ch, 0x10u, vals[i]);
+		reg_wr(wr_ch, 0x00u, ((uint32_t)regs[i] << 4)); /* COMMAND_WRITE, 1 byte */
+		uint32_t st = 0;
+		for (uint32_t t = 0; t < 500u; t++) {
+			st = reg_rd(wr_ch, 0x08u);
+			if ((st & 0xfu) != 0) {
+				break;
+			}
+		}
+		if ((st & 1u) == 0) {
+			say("spmi_gpio: ppid=%#x apid=%u owner=%u reg=%#x wr failed st=%#x\n",
+			    ppid, apid, owner, regs[i], st);
+			ok = false;
+			break;
+		}
+	}
+	annibale_spmi_unlock();
+	if (ok) {
+		vm_offset_t rd_ch = cam_spmi_obsrv + 0x20UL * apid;
+		uint32_t rst = 0, out_rd = 0;
+		annibale_spmi_lock();
+		reg_wr(rd_ch, 0x00u, (1u << 27) | (0x44u << 4));
+		for (uint32_t t = 0; t < 500u; t++) {
+			rst = reg_rd(rd_ch, 0x08u);
+			if ((rst & 0xfu) != 0) {
+				break;
+			}
+		}
+		if ((rst & 1u) != 0) {
+			out_rd = reg_rd(rd_ch, 0x18u) & 0xffu;
+		}
+		annibale_spmi_unlock();
+		say("spmi_gpio: ppid=%#x apid=%u owner=%u set=%u rd44=%#x rst=%#x\n",
+		    ppid, apid, owner, high ? 1u : 0u, out_rd, rst);
+	}
+	return ok;
+}
+
 #include "annibale_camera_diag.inc"
 
 /* CCI0 v2 Master 1 initialization (400 kHz Fast-Mode I2C on 19.2 MHz bi_tcxo) */
@@ -681,7 +798,7 @@ od_i2c_scl_high(uint32_t scl_pin)
 	tlmm_config_pin(scl_pin, 0, 3, 2, false, false);
 	for (uint32_t i = 0; i < 200; i++) {
 		if (tlmm_get_in(scl_pin)) {
-			delay_for_interval(4, NSEC_PER_USEC);
+			delay_for_interval(2, NSEC_PER_USEC);
 			return true;
 		}
 		delay_for_interval(1, NSEC_PER_USEC);
@@ -693,7 +810,7 @@ static void
 od_i2c_scl_low(uint32_t scl_pin)
 {
 	tlmm_config_pin(scl_pin, 0, 3, 2, true, false);
-	delay_for_interval(4, NSEC_PER_USEC);
+	delay_for_interval(2, NSEC_PER_USEC);
 }
 
 static bool
@@ -704,7 +821,7 @@ od_i2c_start(uint32_t sda_pin, uint32_t scl_pin)
 		return false;
 	}
 	od_i2c_sda(sda_pin, false);
-	delay_for_interval(4, NSEC_PER_USEC);
+	delay_for_interval(2, NSEC_PER_USEC);
 	od_i2c_scl_low(scl_pin);
 	return true;
 }
@@ -713,10 +830,10 @@ static void
 od_i2c_stop(uint32_t sda_pin, uint32_t scl_pin)
 {
 	od_i2c_sda(sda_pin, false);
-	delay_for_interval(4, NSEC_PER_USEC);
+	delay_for_interval(2, NSEC_PER_USEC);
 	(void)od_i2c_scl_high(scl_pin);
 	od_i2c_sda(sda_pin, true);
-	delay_for_interval(4, NSEC_PER_USEC);
+	delay_for_interval(2, NSEC_PER_USEC);
 }
 
 static bool
@@ -724,7 +841,7 @@ od_i2c_tx_byte(uint32_t sda_pin, uint32_t scl_pin, uint8_t b)
 {
 	for (int bit = 7; bit >= 0; bit--) {
 		od_i2c_sda(sda_pin, ((b >> bit) & 1) != 0);
-		delay_for_interval(3, NSEC_PER_USEC);
+		delay_for_interval(1, NSEC_PER_USEC);
 		if (!od_i2c_scl_high(scl_pin)) {
 			od_i2c_scl_low(scl_pin);
 			return false;
@@ -732,7 +849,7 @@ od_i2c_tx_byte(uint32_t sda_pin, uint32_t scl_pin, uint8_t b)
 		od_i2c_scl_low(scl_pin);
 	}
 	od_i2c_sda(sda_pin, true);
-	delay_for_interval(3, NSEC_PER_USEC);
+	delay_for_interval(1, NSEC_PER_USEC);
 	if (!od_i2c_scl_high(scl_pin)) {
 		od_i2c_scl_low(scl_pin);
 		return false;
@@ -821,6 +938,24 @@ od_i2c_read_bytes(uint32_t sda_pin, uint32_t scl_pin, uint8_t slave7, uint16_t r
 }
 
 static bool
+od_i2c_read8_reg8(uint32_t sda_pin, uint32_t scl_pin, uint8_t slave7, uint8_t reg, uint8_t *out_val)
+{
+	if (!od_i2c_start(sda_pin, scl_pin)) {
+		return false;
+	}
+	if (!od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)((slave7 << 1) | 0u)) ||
+	    !od_i2c_tx_byte(sda_pin, scl_pin, reg) ||
+	    !od_i2c_start(sda_pin, scl_pin) ||
+	    !od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)((slave7 << 1) | 1u))) {
+		od_i2c_stop(sda_pin, scl_pin);
+		return false;
+	}
+	bool ok = od_i2c_rx_byte(sda_pin, scl_pin, false, out_val);
+	od_i2c_stop(sda_pin, scl_pin);
+	return ok;
+}
+
+static bool
 od_i2c_write_bytes(uint32_t sda_pin, uint32_t scl_pin, uint8_t slave7, uint8_t b0, uint8_t b1,
     uint8_t b2, uint32_t len)
 {
@@ -831,6 +966,30 @@ od_i2c_write_bytes(uint32_t sda_pin, uint32_t scl_pin, uint8_t slave7, uint8_t b
 	    od_i2c_tx_byte(sda_pin, scl_pin, b0) &&
 	    od_i2c_tx_byte(sda_pin, scl_pin, b1) &&
 	    (len < 3 || od_i2c_tx_byte(sda_pin, scl_pin, b2));
+	od_i2c_stop(sda_pin, scl_pin);
+	return ok;
+}
+
+static bool
+od_i2c_write_reg(uint32_t sda_pin, uint32_t scl_pin, uint8_t slave7,
+    uint16_t reg, uint8_t addr_bytes, uint16_t val, uint8_t data_bytes)
+{
+	if (!od_i2c_start(sda_pin, scl_pin)) {
+		return false;
+	}
+	bool ok = od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)((slave7 << 1) | 0u));
+	if (ok && addr_bytes == 2u) {
+		ok = od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)(reg >> 8));
+	}
+	if (ok) {
+		ok = od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)(reg & 0xffu));
+	}
+	if (ok && data_bytes == 2u) {
+		ok = od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)(val >> 8));
+	}
+	if (ok) {
+		ok = od_i2c_tx_byte(sda_pin, scl_pin, (uint8_t)(val & 0xffu));
+	}
 	od_i2c_stop(sda_pin, scl_pin);
 	return ok;
 }
@@ -868,12 +1027,20 @@ cci0_apply_exposure(uint32_t exp_lines, uint32_t gain)
 
 /* Native modules use 16-bit register/data widths and 0x20 write addresses. */
 #define SENSOR_SLAVE7                 0x10u
+#define SENSOR_MAIN_SLAVE7            0x1au
+#define SENSOR_ULTRAWIDE_SLAVE7       0x1au
+#define SENSOR_MACRO_SLAVE7           0x3du
 #define WIDE_SENSOR_ID_REG            0x300au
 #define WIDE_SENSOR_ID_EXPECTED       0x5650u
 #define WIDE_SENSOR_ID_MASK           0x0000ffffu
 #define FRONT_SENSOR_ID_REG           0x0016u
 #define FRONT_SENSOR_ID_EXPECTED      0x0471u
 #define FRONT_SENSOR_ID_MASK          0x0000ffffu
+#define MAIN_SENSOR_ID_REG            0x0016u
+#define MAIN_SENSOR_ID_EXPECTED       0x0906u
+#define ULTRAWIDE_SENSOR_ID_REG       0x0016u
+#define ULTRAWIDE_SENSOR_ID_EXPECTED  0x0355u
+#define MACRO_SENSOR_ID_EXPECTED      0x002bu
 
 static bool
 sensor_id_matches(uint16_t raw, uint16_t expected, uint32_t mask)

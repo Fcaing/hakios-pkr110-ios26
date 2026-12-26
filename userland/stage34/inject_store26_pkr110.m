@@ -2861,6 +2861,8 @@ rw_cloudd_image_wants_rehook(const char *base)
 #define RW_APSD_IDENTITY_P12_FALLBACK  "/private/var/mobile/Library/ApplePushService/apns_identity.p12"
 #define RW_APSD_IDENTITY_PASS_PRIMARY  "/private/var/hakios_sapd/apns_identity.pass"
 #define RW_APSD_IDENTITY_PASS_FALLBACK "/private/var/mobile/Library/ApplePushService/apns_identity.pass"
+#define RW_APSD_IDENTITY_PASS_ALT      "/private/var/hakios_sapd/apns_p12_pass.txt"
+#define RW_APSD_IDENTITY_PASS_ALT_FB   "/private/var/mobile/Library/ApplePushService/apns_p12_pass.txt"
 #define RW_APSD_P12_MIN_BYTES          128LL
 #define RW_APSD_P12_MAX_BYTES          65536LL
 #define RW_APSD_PASS_MAX_BYTES         256LL
@@ -13612,6 +13614,12 @@ install_cdpd_hooks(void)
 		rw_log("redwood_store[apsd]: WARNING 0 V57AP methods matched!\n");
 	}
 	rw_record_boot_hooks(RW_GRP_AA, cnt);
+	static int s_apsd_banner_logged = 0;
+	if (__atomic_exchange_n(&s_apsd_banner_logged, 1, __ATOMIC_ACQ_REL) == 0) {
+		rw_log("redwood_store[apsd]: armed hooks=%d p12_present=%d\n",
+		    cnt, (access(RW_APSD_IDENTITY_P12_PRIMARY, R_OK) == 0 ||
+		          access(RW_APSD_IDENTITY_P12_FALLBACK, R_OK) == 0) ? 1 : 0);
+	}
 }
 
 /* ============================================================================
@@ -14085,6 +14093,12 @@ install_cloudd_compat_hooks(void)
 	}
 	pthread_mutex_unlock(&g_cloudd_compat_mu);
 	rw_record_boot_hooks(RW_GRP_AA, cnt);
+	static int s_apsd_banner_logged = 0;
+	if (__atomic_exchange_n(&s_apsd_banner_logged, 1, __ATOMIC_ACQ_REL) == 0) {
+		rw_log("redwood_store[apsd]: armed hooks=%d p12_present=%d\n",
+		    cnt, (access(RW_APSD_IDENTITY_P12_PRIMARY, R_OK) == 0 ||
+		          access(RW_APSD_IDENTITY_P12_FALLBACK, R_OK) == 0) ? 1 : 0);
+	}
 }
 
 static void
@@ -14293,7 +14307,13 @@ rw_apsd_load_p12_locked(void)
 	pass_clean[0] = '\0';
 	size_t pass_raw_len = 0u;
 	int pass_err = 0;
+	static const char *const k_pass_alt_paths[2] = {
+		RW_APSD_IDENTITY_PASS_ALT,
+		RW_APSD_IDENTITY_PASS_ALT_FB,
+	};
 	if (rw_apsd_read_file_checked(k_pass_paths[chosen_idx], false,
+	    (uint8_t *)pass_raw, sizeof(pass_raw), &pass_raw_len, &pass_err) ||
+	    rw_apsd_read_file_checked(k_pass_alt_paths[chosen_idx], false,
 	    (uint8_t *)pass_raw, sizeof(pass_raw), &pass_raw_len, &pass_err)) {
 		if (!rw_apsd_parse_passphrase(pass_raw, pass_raw_len, pass_clean, sizeof(pass_clean))) {
 			pass_clean[0] = '\0';
@@ -14494,6 +14514,12 @@ install_apsd_hooks(void)
 		    (IMP)hook_aps_kc_has_underlying_changed, (IMP *)&orig_aps_kc_has_underlying_changed) ? 1 : 0;
 	}
 	rw_record_boot_hooks(RW_GRP_AA, cnt);
+	static int s_apsd_banner_logged = 0;
+	if (__atomic_exchange_n(&s_apsd_banner_logged, 1, __ATOMIC_ACQ_REL) == 0) {
+		rw_log("redwood_store[apsd]: armed hooks=%d p12_present=%d\n",
+		    cnt, (access(RW_APSD_IDENTITY_P12_PRIMARY, R_OK) == 0 ||
+		          access(RW_APSD_IDENTITY_P12_FALLBACK, R_OK) == 0) ? 1 : 0);
+	}
 }
 
 /* ============================================================================

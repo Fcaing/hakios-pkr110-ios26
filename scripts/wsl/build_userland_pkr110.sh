@@ -91,6 +91,9 @@ TARGETS=(
     "var_clean|userland/tools/var_clean.c|||bin|"
     "vt_bind_setup|userland/vt_v2/vt_bind_setup.c|||bin|userland/vt_v2/vt_bind_setup.entitlements"
     "pkr_store_ctl|userland/stage34/pkr_store_ctl.c|-I$REPO/userland/stage34||bin|"
+    "pkr_cam_probe|userland/tools/pkr_cam_probe.c|-I$REPO/kernel/bsd/sys|-lm|bin|"
+    "spectra_test|userland/tools/spectra_test_pkr110.c|-I$REPO/kernel/bsd/sys||bin|"
+    "camera_avtest|userland/tools/camera_avtest.m|-fobjc-arc|-framework Foundation -framework AVFoundation -framework CoreMedia -framework CoreVideo -lobjc|bin|userland/tools/camera_avtest.entitlements"
     "redwood_fpdec|userland/stage34/redwood_fpdec.c|-I$REPO/userland/stage34||bin|"
     "redwood_gnssd|userland/stage37/redwood_gnssd.c|-I$REPO/userland/stage37|-framework Foundation -framework CoreFoundation -lobjc|bin|"
     "redwood-metal-primer|userland/redwood_metal_primer.mm|-std=c++17 -fobjc-arc|-framework Foundation -framework Metal -lobjc -lc++|bin|"
@@ -103,11 +106,13 @@ TARGETS=(
     "libannibale-fp26.dylib|userland/stage34/inject_fp26_pkr110.c||-dynamiclib -install_name /annibale/lib/libannibale-fp26.dylib -lobjc|dylib|"
     "libannibale-store26.dylib|userland/stage34/inject_store26_pkr110.m|-fobjc-arc|-dynamiclib -install_name /annibale/lib/libannibale-store26.dylib -framework Foundation -framework CoreFoundation -framework Security -lobjc|dylib|"
     "libannibale-camcap-compat.dylib|userland/camcap_compat.m||-dynamiclib -install_name /annibale/lib/libannibale-camcap-compat.dylib -framework Foundation -lobjc|dylib|"
+    "libannibale-media.dylib|userland/camera/inject_media.c userland/camera/camera_device.c userland/camera/camera_isp.c userland/camera/camera_isp_gpu.c userland/camera/cam3ad_client.c|-O3 -I$REPO/userland/camera -I$REPO/userland/cam3ad -I$REPO/userland -I$REPO/kernel/bsd/sys|-dynamiclib -install_name /annibale/lib/libannibale-media.dylib -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework IOSurface -lobjc -lMobileGestalt -Wl,-weak_library,$REPO/userland/stubs/CMCapture.tbd|dylib|"
     "libannibale-camapp.dylib|userland/inject_camera_app.c||-dynamiclib -install_name /annibale/lib/libannibale-camapp.dylib -framework CoreFoundation -lobjc|dylib|"
     "libannibale-vt.dylib|userland/vt_v2/iris_vt_plugin.c userland/vt_v2/iris_vt_decoder.c userland/vt_v2/iris_vt_encoder.c|-I$REPO/userland/vt_v2|-dynamiclib -install_name /annibale/lib/libannibale-vt.dylib -framework CoreFoundation -framework CoreMedia -framework CoreVideo -framework VideoToolbox|dylib|"
     "libannibale-appstore-corner.dylib|userland/appstore_corner_fix.c||-dynamiclib -install_name /annibale/lib/libannibale-appstore-corner.dylib -lobjc|dylib|"
     "libannibale-sb-compat.dylib|userland/sb_prox_guard.c||-dynamiclib -install_name /annibale/lib/libannibale-sb-compat.dylib -framework CoreFoundation -lobjc|dylib|"
     "libannibale-battery-health.dylib|userland/battery_health.m|-fobjc-arc -I$REPO/userland|-dynamiclib -install_name /annibale/lib/libannibale-battery-health.dylib -framework Foundation -framework CoreFoundation -lobjc|dylib|"
+    "libannibale-chrono26.dylib|userland/inject_chrono26.c||-dynamiclib -install_name /annibale/lib/libannibale-chrono26.dylib -framework CoreFoundation -framework ImageIO -framework VideoToolbox -lobjc|dylib|"
     "AnnibaleAudio|userland/audio_plugin.c|-I$REPO/userland -I$REPO/kernel/bsd/sys|-bundle -framework CoreFoundation|bundle|"
 )
 
@@ -370,6 +375,17 @@ if [ -f "$REPO/scripts/wsl/build_anisetted_pkr110.sh" ] && [ -f "$REPO/userland/
         ok_count=$((ok_count + 1))
     else
         echo "  [失败] redwood_anisetted (详见 build_anisetted_pkr110.sh 输出)"
+        fail_count=$((fail_count + 1))
+    fi
+fi
+
+if [ -f "$REPO/scripts/wsl/build_cam3ad_pkr110.sh" ] && [ -f "$REPO/userland/cam3ad/cam3ad_main.c" ]; then
+    if REPO="$REPO" WORK="$WORK" OUT_DIR="$OUT_DIR" THEOS_SDK="$THEOS_SDK" \
+       CCTOOLS="$CCTOOLS" LDID_BIN="$LDID_BIN" CC="$CC" LD_LIB_PATH="$LD_LIB_PATH" \
+       bash "$REPO/scripts/wsl/build_cam3ad_pkr110.sh"; then
+        ok_count=$((ok_count + 1))
+    else
+        echo "  [失败] cam3ad (详见 build_cam3ad_pkr110.sh 输出)"
         fail_count=$((fail_count + 1))
     fi
 fi

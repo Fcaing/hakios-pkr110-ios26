@@ -277,18 +277,25 @@ if (-not $SkipFirmware) {
         Pull-RootFile "tar -cf - -C / $rel" $destTar
     }
     $camDir = Join-Path $OutDir "camera"
-    $camFile = "com.qti.sensormodule.hummerFront.bin"
-    $camSrc = ""
-    foreach ($cand in @("/odm/lib64/camera/$camFile", "/vendor/lib64/camera/$camFile")) {
-        $exists = Invoke-RootCmd "test -f $cand && echo OK || echo NO"
-        if ($exists -eq "OK") { $camSrc = $cand; break }
-    }
-    if ($camSrc) {
-        New-Item -ItemType Directory -Force -Path $camDir | Out-Null
-        Write-Host "  正在拉取相机传感器模块 $camSrc -> camera\$camFile"
-        Pull-RootFile "cat $camSrc" (Join-Path $camDir $camFile)
-    } else {
-        Write-Host "  [跳过] 未在 /odm/lib64/camera 或 /vendor/lib64/camera 找到 $camFile"
+    $camFiles = @(
+        "com.qti.sensormodule.hummerFront.bin",
+        "com.qti.sensormodule.hummerMain.bin",
+        "com.qti.sensormodule.hummerWide.bin",
+        "com.qti.sensormodule.hummerMicro.bin"
+    )
+    foreach ($camFile in $camFiles) {
+        $camSrc = ""
+        foreach ($cand in @("/odm/lib64/camera/$camFile", "/vendor/lib64/camera/$camFile")) {
+            $exists = Invoke-RootCmd "test -f $cand && echo OK || echo NO"
+            if ($exists -eq "OK") { $camSrc = $cand; break }
+        }
+        if ($camSrc) {
+            New-Item -ItemType Directory -Force -Path $camDir | Out-Null
+            Write-Host "  正在拉取相机传感器模块 $camSrc -> camera\$camFile"
+            Pull-RootFile "cat $camSrc" (Join-Path $camDir $camFile)
+        } else {
+            Write-Host "  [跳过] 未在 /odm/lib64/camera 或 /vendor/lib64/camera 找到 $camFile"
+        }
     }
 }
 Write-Host "[PROGRESS] 100 | 手机固件与设备树拉取完成"

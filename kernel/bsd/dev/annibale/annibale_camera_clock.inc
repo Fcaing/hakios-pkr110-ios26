@@ -16,12 +16,18 @@
 #define CAM_PLL_LOCK             (1u << 31)
 #define CAM_PLL_VOTE_RUN         (1u << 25)
 #define CAM_RCG_FIELDS           (0x1fu | (7u << 8) | (3u << 12) | (1u << 20))
+#define CAMCC_PHY1_TIMER_CMD     0x10024u
+#define CAMCC_PHY1_TIMER_CBCR    0x1003cu
+#define CAMCC_PHY1_RX_CBCR       0x10040u
 #define CAMCC_PHY3_TIMER_CMD     0x10064u
 #define CAMCC_PHY3_TIMER_CBCR    0x1007cu
 #define CAMCC_PHY3_RX_CBCR       0x10080u
 #define CAMCC_PHY4_TIMER_CMD     0x10084u
 #define CAMCC_PHY4_TIMER_CBCR    0x1009cu
 #define CAMCC_PHY4_RX_CBCR       0x100a0u
+#define CAMCC_PHY5_TIMER_CMD     0x100a4u
+#define CAMCC_PHY5_TIMER_CBCR    0x100bcu
+#define CAMCC_PHY5_RX_CBCR       0x100c0u
 
 static bool cam_native_clocks_owned, cam_native_pll_changed, cam_crm_failed;
 static uint32_t cam_native_phy_supplies;
@@ -185,10 +191,14 @@ cam_native_clocks_up(void)
 	    ((counts >> 20) & 0xfu) == 0) {
 		return false;
 	}
-	bool back = cam_native_is_back_hw(cam_profile);
-	cam_native_rcgs[4].command = back ? CAMCC_PHY3_TIMER_CMD : CAMCC_PHY4_TIMER_CMD;
-	cam_native_branches[3] = back ? CAMCC_PHY3_TIMER_CBCR : CAMCC_PHY4_TIMER_CBCR;
-	cam_native_branches[4] = back ? CAMCC_PHY3_RX_CBCR : CAMCC_PHY4_RX_CBCR;
+	uint32_t s = cam_profile->sensor;
+	bool cphy_main = (s == 1u && !cam_native_is_imx471_m1(cam_profile));
+	cam_native_rcgs[4].command = (s == 3u) ? CAMCC_PHY1_TIMER_CMD :
+	    (s == 0u ? CAMCC_PHY3_TIMER_CMD : (cphy_main ? CAMCC_PHY5_TIMER_CMD : CAMCC_PHY4_TIMER_CMD));
+	cam_native_branches[3] = (s == 3u) ? CAMCC_PHY1_TIMER_CBCR :
+	    (s == 0u ? CAMCC_PHY3_TIMER_CBCR : (cphy_main ? CAMCC_PHY5_TIMER_CBCR : CAMCC_PHY4_TIMER_CBCR));
+	cam_native_branches[4] = (s == 3u) ? CAMCC_PHY1_RX_CBCR :
+	    (s == 0u ? CAMCC_PHY3_RX_CBCR : (cphy_main ? CAMCC_PHY5_RX_CBCR : CAMCC_PHY4_RX_CBCR));
 	for (size_t i = 0; i < sizeof(cam_native_pll_offsets) / sizeof(uint32_t); i++) {
 		cam_native_pll_saved[i] = reg_rd(camcc_base, cam_native_pll_offsets[i]);
 		if (cam_native_pll_saved[i] == UINT32_MAX) {
@@ -320,21 +330,63 @@ cam_native_clocks_down(void)
 	return true;
 }
 
+static void
+cam_sensor_bus_pins(const struct annibale_camera_profile *p, uint32_t *sda, uint32_t *scl, uint8_t *slave7)
+{
+	if (p != NULL && p->sensor == 1u && !cam_native_is_imx471_m1(p)) {
+		*sda = GPIO_CCI0_M1_SDA;
+		*scl = GPIO_CCI0_M1_SCL;
+		*slave7 = wide_slave_addr;
+	} else if (p != NULL && p->sensor == 3u) {
+		*sda = GPIO_CCI0_M0_SDA;
+		*scl = GPIO_CCI0_M0_SCL;
+		*slave7 = ultrawide_slave_addr;
+	} else if (p != NULL && p->sensor == 0u) {
+		*sda = GPIO_CCI1_M0_SDA;
+		*scl = GPIO_CCI1_M0_SCL;
+		*slave7 = macro_slave_addr;
+	} else {
+		*sda = GPIO_SE9_I2C_SDA;
+		*scl = GPIO_SE9_I2C_SCL;
+		*slave7 = front_slave_addr;
+	}
+}
+
 static bool
 cam_native_sensor_power(bool up)
 {
-	bool back = cam_native_is_back_hw(cam_profile);
+	uint32_t s = cam_profile->sensor;
+	bool is_main = (s == 1u && !cam_native_is_imx471_m1(cam_profile));
+	bool is_uw = (s == 3u);
+	bool is_macro = (s == 0u);
+	bool is_front = (!is_main && !is_uw && !is_macro);
 	const struct annibale_camera_power *power = cam_profile_power(up);
 	uint32_t count = up ? cam_profile->up_count : cam_profile->down_count;
+
+	if (up) {
+		/* Ensure I2C pins are claimed as open-drain GPIOs and MCLK pin is muxed to func 1. */
+		uint32_t sda, scl;
+		uint8_t sl;
+		cam_sensor_bus_pins(cam_profile, &sda, &scl, &sl);
+		tlmm_config_pin(sda, 0, 3, 2, false, false);
+		tlmm_config_pin(scl, 0, 3, 2, false, false);
+		uint32_t mclk_pin = is_main ? GPIO_WIDE_MCLK1 :
+		    (is_uw ? GPIO_WIDE_MCLK0 : (is_macro ? GPIO_MACRO_MCLK3 : GPIO_FRONT_MCLK4));
+		tlmm_config_pin(mclk_pin, 1, 0, 2, false, false);
+	}
+
 	for (uint32_t i = 0; i < count; i++) {
-		bool ok;
+		bool ok = true;
+		bool on = (power[i].value != 0);
 		switch (power[i].type) {
 		case 0: {
-			uint32_t command = back ? MCLKCC_MCLK1_CMD_RCGR : MCLKCC_MCLK4_CMD_RCGR;
+			uint32_t command = is_main ? MCLKCC_MCLK1_CMD_RCGR :
+			    (is_uw ? MCLKCC_MCLK0_CMD_RCGR : (is_macro ? MCLKCC_MCLK3_CMD_RCGR : MCLKCC_MCLK4_CMD_RCGR));
 			uint32_t config = command + 4u;
-			uint32_t branch = back ? MCLKCC_MCLK1_CBCR : MCLKCC_MCLK4_CBCR;
+			uint32_t branch = is_main ? MCLKCC_MCLK1_CBCR :
+			    (is_uw ? MCLKCC_MCLK0_CBCR : (is_macro ? MCLKCC_MCLK3_CBCR : MCLKCC_MCLK4_CBCR));
 			ok = power[i].value == 0 || power[i].value == 19200000u;
-			if (ok && power[i].value != 0) {
+			if (ok && on) {
 				ok = cam_native_rcg_write(mclkcc_base, command,
 				    (reg_rd(mclkcc_base, config) & ~CAM_RCG_FIELDS) | 1u, 2u) &&
 				    cbcr_enable(mclkcc_base, branch, true);
@@ -343,62 +395,67 @@ cam_native_sensor_power(bool up)
 			}
 			break;
 		}
-		case 1:
-			if (back) {
-				tlmm_config_pin(GPIO_WIDE_VANA, 0, 0, 2, true, power[i].value != 0);
-				ok = (reg_rd(tlmm_base, GPIO_WIDE_VANA * 0x1000u + 4u) & 2u) ==
-				    (power[i].value != 0 ? 2u : 0);
-			} else {
-				ok = annibale_rpmh_regulator("ldom4", 2800u, power[i].value != 0, ANNIBALE_RPMH_MODE_NONE);
-			}
+		case 1: /* VANA: Main=ldom3, Front/UW/Macro=ldom4 */
+			ok = annibale_rpmh_regulator(is_main ? "ldom3" : "ldom4", 2800u, on, ANNIBALE_RPMH_MODE_NONE);
 			break;
-		case 2:
-			ok = power[i].value == 0 ||
-			    (back ? power[i].value == 1u : (power[i].value == 1050000u || power[i].value == 1200000u));
-			ok = ok && annibale_rpmh_regulator(back ? "ldoi1" : "ldom1", back ? 1152u : 1050u,
-			    power[i].value != 0,
-			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
-			break;
-		case 3:
-			ok = annibale_rpmh_regulator(back ? "ldob10" : "ldom5", 1800u, power[i].value != 0,
-			    back && power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
-			break;
-		case 4:
-			if (!back) {
-				ok = false;
-				break;
-			}
-			if (power[i].value == 0 && !cam_vaf_powered) {
+		case 2: /* VDIG: Main=ldom2(1.1V), UW=ldoi1(1.2V), Front=ldom1(1.05V), Macro=none */
+			if (is_macro) {
 				ok = true;
-				break;
+			} else if (is_main) {
+				ok = annibale_rpmh_regulator("ldom2", 1100u, on, on ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
+			} else if (is_uw) {
+				ok = annibale_rpmh_regulator("ldoi1", 1200u, on, on ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
+			} else {
+				ok = annibale_rpmh_regulator("ldom1", 1050u, on, on ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
 			}
-			ok = annibale_rpmh_regulator("ldob8", 3104u, power[i].value != 0,
-			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_HPM : ANNIBALE_RPMH_MODE_NONE);
-			if (ok) {
-				cam_vaf_powered = power[i].value != 0;
+			break;
+		case 3: /* VIO: shared pm8010m_l5 (1.8V) across all 4 cameras */
+			ok = annibale_rpmh_regulator("ldom5", 1800u, on, ANNIBALE_RPMH_MODE_NONE);
+			break;
+		case 4: /* VAF: Main IMX906 uses pm8010m_l7 (2.8V) */
+			if (is_main) {
+				ok = annibale_rpmh_regulator("ldom7", 2800u, on, ANNIBALE_RPMH_MODE_NONE);
+				if (ok) {
+					cam_vaf_powered = on;
+				}
+			} else {
+				ok = true;
 			}
+			break;
+		case 6: /* v_custom1: Main IMX906 uses pm8010m_l6 (1.8V) */
+			ok = is_main ? annibale_rpmh_regulator("ldom6", 1800u, on, ANNIBALE_RPMH_MODE_NONE) : true;
+			break;
+		case 7: /* v_custom2 / OIS placeholder */
+			ok = true;
 			break;
 		case 14:
-			ok = back && (power[i].value == 0 || power[i].value == 3296000u) &&
-			    annibale_rpmh_regulator("bobb2", 3296u, power[i].value != 0,
-			    power[i].value != 0 ? ANNIBALE_RPMH_MODE_AUTO : ANNIBALE_RPMH_MODE_NONE);
+			ok = true;
 			break;
-		case 8: {
-			uint32_t pin = back ? GPIO_WIDE_RESET : GPIO_FRONT_RESET;
-			tlmm_config_pin(pin, 0, 0, 2, true, power[i].value != 0);
-			ok = (reg_rd(tlmm_base, pin * 0x1000u + 4u) & 2u) ==
-			    (power[i].value != 0 ? 2u : 0);
+		case 8: /* RESET: Main=PM8550VE@8 gpio5, Macro=PM8550VE@6 gpio5, UW=TLMM178, Front=TLMM7 */
+			if (is_main) {
+				ok = cam_spmi_pmic_gpio_set(8u, 5u, on) || !up;
+			} else if (is_macro) {
+				ok = cam_spmi_pmic_gpio_set(6u, 5u, on) || !up;
+			} else {
+				uint32_t pin = is_uw ? GPIO_ULTRAWIDE_RESET : GPIO_FRONT_RESET;
+				tlmm_config_pin(pin, 0, 0, 2, true, on);
+				ok = (reg_rd(tlmm_base, pin * 0x1000u + 4u) & 2u) == (on ? 2u : 0);
+			}
 			break;
-		}
 		default:
+			say("sensor %u unknown power type %u\n", s, power[i].type);
 			return false;
 		}
 		if (!ok) {
+			say("sensor %u power step %u type=%u val=%u failed (up=%u)\n",
+			    s, i, power[i].type, power[i].value, up ? 1u : 0u);
 			return false;
 		}
-		delay_for_interval(power[i].delay_ms, NSEC_PER_MSEC);
+		if (power[i].delay_ms != 0) {
+			delay_for_interval(power[i].delay_ms, NSEC_PER_MSEC);
+		}
 	}
-	if (!back && up) {
+	if (is_front && up) {
 		cam_mux_front_se9_od();
 		cam_spmi_front_ldo_probe("front-seq-up");
 	}
@@ -417,7 +474,8 @@ cam_native_apply_exposure_regs(bool force)
 {
 	if (cam_native_exposure_lines == 0 || cam_native_gain == 0 ||
 	    (!cam_native_is_ov20b_m4(cam_profile) && !cam_native_is_imx471_m1(cam_profile) &&
-	     !cam_native_is_ovx8000_m24(cam_profile))) {
+	     !cam_native_is_imx906_main(cam_profile) && !cam_native_is_imx355_uw(cam_profile) &&
+	     !cam_native_is_ov02b10_macro(cam_profile) && !cam_native_is_ovx8000_m24(cam_profile))) {
 		return true;
 	}
 	uint32_t fll = cam_native_frame_lines;
@@ -428,11 +486,52 @@ cam_native_apply_exposure_regs(bool force)
 	    gain == cam_native_applied_gain) {
 		return true;
 	}
-	if (cam_native_is_imx471_m1(cam_profile)) {
-		uint32_t g = MIN(MAX(gain, IMX471_M1_GAIN_UNITY), IMX471_M1_GAIN_MAX);
-		uint32_t gain_code = 1024u - (262144u / g);
-		if (gain_code > 960u) {
-			gain_code = 960u;
+	if (cam_native_is_ov02b10_macro(cam_profile)) {
+		uint32_t g = MIN(MAX(gain, OV02B10_M0_GAIN_UNITY), OV02B10_M0_GAIN_MAX);
+		uint8_t gain_reg = (uint8_t)MIN(MAX((g * 16u) / 256u, 16u), 248u);
+		const uint8_t ov_ops[][2] = {
+			{ 0xfdu, 0x01u },
+			{ 0x0eu, (uint8_t)((lines >> 8) & 0xffu) },
+			{ 0x0fu, (uint8_t)(lines & 0xffu) },
+			{ 0x22u, gain_reg },
+			{ 0xfeu, 0x02u },
+		};
+		for (size_t k = 0; k < sizeof(ov_ops) / sizeof(ov_ops[0]); k++) {
+			if (!od_i2c_write_reg(GPIO_CCI1_M0_SDA, GPIO_CCI1_M0_SCL, macro_slave_addr,
+			    ov_ops[k][0], 1u, ov_ops[k][1], 1u)) {
+				say("sensor %u exposure reg %#x failed\n", cam_profile->sensor, ov_ops[k][0]);
+				return false;
+			}
+			cam_native_exp_writes++;
+		}
+		cam_native_applied_frame_lines = fll;
+		cam_native_applied_exposure_lines = lines;
+		cam_native_applied_gain = gain;
+		return true;
+	}
+	if (cam_native_is_imx471_m1(cam_profile) || cam_native_is_imx906_main(cam_profile) ||
+	    cam_native_is_imx355_uw(cam_profile)) {
+		uint32_t sda, scl;
+		uint8_t slave7;
+		cam_sensor_bus_pins(cam_profile, &sda, &scl, &slave7);
+		uint32_t gmax = cam_native_is_imx906_main(cam_profile) ? IMX906_M1_GAIN_MAX : 4096u;
+		uint32_t g = MIN(MAX(gain, 256u), gmax);
+		uint32_t gain_code;
+		uint8_t gain_hi_mask;
+		if (cam_native_is_imx906_main(cam_profile)) {
+			/* IMX906 uses 14-bit analog gain: 16384 - (4194304 / g), verified from hummerMain.bin (0x1334). */
+			gain_code = 16384u - (4194304u / g);
+			if (gain_code > 15872u) {
+				gain_code = 15872u;
+			}
+			gain_hi_mask = 0x3fu;
+		} else {
+			/* IMX471 / IMX355 use 10-bit analog gain: 1024 - (262144 / g). */
+			gain_code = 1024u - (262144u / g);
+			if (gain_code > 960u) {
+				gain_code = 960u;
+			}
+			gain_hi_mask = 0x03u;
 		}
 		const struct {
 			uint16_t reg;
@@ -443,14 +542,12 @@ cam_native_apply_exposure_regs(bool force)
 			{ 0x0341u, (uint8_t)(fll & 0xffu) },
 			{ 0x0202u, (uint8_t)((lines >> 8) & 0xffu) },
 			{ 0x0203u, (uint8_t)(lines & 0xffu) },
-			{ 0x0204u, (uint8_t)((gain_code >> 8) & 0x03u) },
+			{ 0x0204u, (uint8_t)((gain_code >> 8) & gain_hi_mask) },
 			{ 0x0205u, (uint8_t)(gain_code & 0xffu) },
 			{ 0x0104u, 0x00u },
 		};
 		for (size_t k = 0; k < sizeof(imx_ops) / sizeof(imx_ops[0]); k++) {
-			if (!od_i2c_write_bytes(GPIO_SE9_I2C_SDA, GPIO_SE9_I2C_SCL, front_slave_addr,
-			    (uint8_t)(imx_ops[k].reg >> 8), (uint8_t)imx_ops[k].reg,
-			    imx_ops[k].val, 3u)) {
+			if (!od_i2c_write_reg(sda, scl, slave7, imx_ops[k].reg, 2u, imx_ops[k].val, 1u)) {
 				say("sensor %u exposure register %#x failed\n",
 				    cam_profile->sensor, imx_ops[k].reg);
 				return false;
@@ -534,34 +631,49 @@ cam_native_apply_exposure_regs(bool force)
 #define OVX8000_LENS_STEP       32u
 #define OVX8000_LENS_STEP_US    10800u  /* GT9764V AAC3: 9.8 ms with 0x06=0x40, 0x07=7, plus 1 ms settling margin. */
 
+#define IMX906_LENS_SLAVE       0x0cu
+#define IMX906_LENS_STEP        128u
+#define IMX906_LENS_STEP_US     2000u   /* AK7377 closed-loop Hall VCM settles in ~2 ms */
+
 static bool cam_native_lens_ready;
 
 static uint32_t
-cam_native_lens_next_step(uint32_t from, uint32_t to)
+cam_native_lens_next_step(uint32_t from, uint32_t to, uint32_t step)
 {
 	if (from < to) {
-		return MIN(from + OVX8000_LENS_STEP, to);
+		return MIN(from + step, to);
 	}
-	return (from - to > OVX8000_LENS_STEP) ? (from - OVX8000_LENS_STEP) : to;
+	return (from - to > step) ? (from - step) : to;
 }
 
 /* The lens from `from` to `to`; false on I2C error. */
 static bool
 cam_native_lens_walk(uint32_t from, uint32_t to)
 {
+	bool is_imx906 = cam_native_is_imx906_main(cam_profile);
+	uint32_t step = is_imx906 ? IMX906_LENS_STEP : OVX8000_LENS_STEP;
+	uint32_t step_us = is_imx906 ? IMX906_LENS_STEP_US : OVX8000_LENS_STEP_US;
 	uint32_t first = from, steps = 0;
 
 	while (from != to) {
-		uint32_t next = cam_native_lens_next_step(from, to);
+		uint32_t next = cam_native_lens_next_step(from, to, step);
+		bool ok;
 
-		if (!wide_bus_write(OVX8000_LENS_SLAVE, 0x03u, (uint8_t)(next >> 8), (uint8_t)next, 3u)) {
+		if (is_imx906) {
+			uint16_t raw16 = (uint16_t)((next & 0x3ffu) << 6);
+			ok = od_i2c_write_bytes(GPIO_CCI0_M1_SDA, GPIO_CCI0_M1_SCL,
+			    IMX906_LENS_SLAVE, 0x00u, (uint8_t)(raw16 >> 8), (uint8_t)(raw16 & 0xffu), 3u);
+		} else {
+			ok = wide_bus_write(OVX8000_LENS_SLAVE, 0x03u, (uint8_t)(next >> 8), (uint8_t)next, 3u);
+		}
+		if (!ok) {
 			return false;
 		}
 		cam_native_focus_steps++;
 		steps++;
 		from = next;
 		if (from != to) {
-			delay_for_interval(OVX8000_LENS_STEP_US, NSEC_PER_USEC);
+			delay_for_interval(step_us, NSEC_PER_USEC);
 		}
 	}
 	if (steps > 1u) {
@@ -573,11 +685,13 @@ cam_native_lens_walk(uint32_t from, uint32_t to)
 static void
 cam_native_apply_focus(bool force)
 {
+	uint32_t rest = cam_native_is_imx906_main(cam_profile) ? IMX906_FOCUS_REST : OVX8000_LENS_REST;
+
 	if (!cam_native_lens_ready || (!force && cam_native_focus == cam_native_applied_focus)) {
 		return;
 	}
 	if (!cam_native_lens_walk(cam_native_applied_focus == ANNIBALE_CAMERA_NO_FOCUS ?
-	    OVX8000_LENS_REST : cam_native_applied_focus, cam_native_focus)) {
+	    rest : cam_native_applied_focus, cam_native_focus)) {
 		say("lens position %u failed\n", cam_native_focus);
 		cam_native_lens_ready = false;
 		cam_native_applied_focus = ANNIBALE_CAMERA_NO_FOCUS;
@@ -609,6 +723,34 @@ cam_native_lens_up(void)
 {
 	static const uint8_t setup[][2] = { { 0x02u, 0x02u }, { 0x06u, 0x40u }, { 0x07u, 0x07u }, { 0x0bu, 0x03u } };
 
+	if (cam_native_is_imx906_main(cam_profile)) {
+		bool vaf_ok = annibale_rpmh_regulator("ldom7", 2800u, true, ANNIBALE_RPMH_MODE_NONE);
+		if (vaf_ok) {
+			cam_vaf_powered = true;
+		}
+		delay_for_interval(10000, NSEC_PER_USEC);
+		if (!od_i2c_write_bytes(GPIO_CCI0_M1_SDA, GPIO_CCI0_M1_SCL,
+		    IMX906_LENS_SLAVE, 0x02u, 0x00u, 0u, 2u)) {
+			say("imx906 lens set-up failed (0x0c nack, vaf=%u)\n", vaf_ok ? 1u : 0u);
+			cam_native_lens_ready = false;
+			cam_native_applied_focus = ANNIBALE_CAMERA_NO_FOCUS;
+			return;
+		}
+		delay_for_interval(5000, NSEC_PER_USEC);
+		cam_native_lens_ready = true;
+		cam_native_applied_focus = IMX906_FOCUS_REST;
+		say("imx906 lens: AK7377 active (0x0c, vaf=%u), moving to %u\n",
+		    vaf_ok ? 1u : 0u, cam_native_focus);
+		{
+			uint8_t ois_r00 = 0, ois_r01 = 0;
+			bool ois_ok0 = od_i2c_read8_reg8(GPIO_CCI0_M1_SDA, GPIO_CCI0_M1_SCL, 0x0eu, 0x00u, &ois_r00);
+			bool ois_ok1 = ois_ok0 && od_i2c_read8_reg8(GPIO_CCI0_M1_SDA, GPIO_CCI0_M1_SCL, 0x0eu, 0x01u, &ois_r01);
+			say("ois: dw9828 probe 0x0e ok=%u/%u r00=%#x r01=%#x\n",
+			    ois_ok0 ? 1u : 0u, ois_ok1 ? 1u : 0u, ois_r00, ois_r01);
+		}
+		cam_native_apply_focus(true);
+		return;
+	}
 	if (!cam_native_is_ovx8000_m24(cam_profile)) {
 		return;
 	}
@@ -635,6 +777,24 @@ cam_native_lens_up(void)
 static void
 cam_native_lens_down(void)
 {
+	if (cam_native_is_imx906_main(cam_profile)) {
+		if (cam_native_lens_ready && cam_native_applied_focus != ANNIBALE_CAMERA_NO_FOCUS &&
+		    cam_native_lens_walk(cam_native_applied_focus, IMX906_FOCUS_REST)) {
+			delay_for_interval(IMX906_LENS_STEP_US, NSEC_PER_USEC);
+		}
+		if (cam_native_lens_ready && od_i2c_write_bytes(GPIO_CCI0_M1_SDA, GPIO_CCI0_M1_SCL,
+		    IMX906_LENS_SLAVE, 0x02u, 0x40u, 0u, 2u)) {
+			delay_for_interval(200, NSEC_PER_USEC);
+		}
+		if (cam_vaf_powered) {
+			if (annibale_rpmh_regulator("ldom7", 2800u, false, ANNIBALE_RPMH_MODE_NONE)) {
+				cam_vaf_powered = false;
+			}
+		}
+		cam_native_lens_ready = false;
+		cam_native_applied_focus = ANNIBALE_CAMERA_NO_FOCUS;
+		return;
+	}
 	if (cam_native_lens_ready && cam_native_applied_focus != ANNIBALE_CAMERA_NO_FOCUS &&
 	    cam_native_lens_walk(cam_native_applied_focus, OVX8000_LENS_REST)) {
 		delay_for_interval(OVX8000_LENS_STEP_US, NSEC_PER_USEC);
@@ -652,23 +812,25 @@ cam_native_register_table(uint32_t table, uint32_t count)
 	if (table == 2u && !cam_native_apply_exposure_regs(true)) {
 		return false;
 	}
+	uint32_t sda, scl;
+	uint8_t slave7;
+	cam_sensor_bus_pins(cam_profile, &sda, &scl, &slave7);
 	const struct annibale_camera_register *entries = cam_profile_registers(table);
 	for (uint32_t i = 0; i < count; i++) {
 		if (entries[i].operation == 0xffu) {
 			continue;
 		}
-		bool ok = cam_native_is_back_hw(cam_profile) ?
-		    wide_bus_write(wide_slave_addr, (uint8_t)(entries[i].address >> 8),
-		    (uint8_t)entries[i].address, (uint8_t)entries[i].value, 3u) :
-		    od_i2c_write_bytes(GPIO_SE9_I2C_SDA, GPIO_SE9_I2C_SCL, front_slave_addr,
-		    (uint8_t)(entries[i].address >> 8), (uint8_t)entries[i].address,
-		    (uint8_t)entries[i].value, 3u);
+		uint8_t ab = entries[i].address_bytes == 1u ? 1u : 2u;
+		uint8_t db = entries[i].data_bytes == 2u ? 2u : 1u;
+		bool ok = od_i2c_write_reg(sda, scl, slave7, entries[i].address, ab, entries[i].value, db);
 		if (!ok) {
-			say("sensor %u register %#x failed in table %u at %u\n",
-			    cam_profile->sensor, entries[i].address, table, i);
+			say("sensor %u register %#x (ab=%u db=%u sl=%#x) failed in table %u at %u\n",
+			    cam_profile->sensor, entries[i].address, ab, db, slave7, table, i);
 			return false;
 		}
-		delay_for_interval(entries[i].delay_us, NSEC_PER_USEC);
+		if (entries[i].delay_us != 0) {
+			delay_for_interval(entries[i].delay_us, NSEC_PER_USEC);
+		}
 	}
 	return true;
 }

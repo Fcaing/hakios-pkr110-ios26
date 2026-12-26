@@ -205,6 +205,8 @@ def extract_phone_firmware(phone_pull: Path) -> dict[str, bytes]:
     wanted_single = {
         "gen80000_zap.mbn": ("vendor_firmware.tar", ("gen80000_zap.mbn",)),
         "vpu35_4v.mbn": ("vendor_firmware.tar", ("vpu35_4v.mbn",)),
+        "CAMERA_ICP.mbn": ("vendor_firmware.tar", ("CAMERA_ICP.mbn",)),
+        "CAMERA_ICP_1.mbn": ("vendor_firmware.tar", ("CAMERA_ICP_1.mbn",)),
         "gen80000_aqe.fw": ("vendor_firmware.tar", ("gen80000_aqe.fw",)),
         "gen80000_gmu.bin": ("vendor_firmware.tar", ("gen80000_gmu.bin",)),
         "gen80000_sqe.fw": ("vendor_firmware.tar", ("gen80000_sqe.fw",)),
@@ -290,8 +292,8 @@ def build_skeleton_from_tree(rootfs: Path) -> str:
 EXTRA_OS_DAEMONS = (
     "System/Library/LaunchDaemons/com.apple.BTServer.avrcp.plist",
     "System/Library/LaunchDaemons/com.apple.BTServer.le.plist",
-    "System/Library/LaunchDaemons/com.apple.mobileassetd.plist",
     "System/Library/LaunchDaemons/com.apple.avconferenced.plist",
+    "System/Library/LaunchDaemons/com.apple.duetexpertd.plist",
 )
 
 
@@ -364,6 +366,239 @@ def load_ios_inputs(ipsw_dir: Path, rel: Path, recipes: list[dict], work: Path) 
         return ios_bytes, skel
 
     raise RuntimeError(f"未在 {ipsw_dir} 找到解密 DMG (dmgs/*.dmg) 或已解包目录树 (rootfs, cryptex/os, cryptex/app)")
+
+
+
+_PATH_B1_ISP_FEATURES = set([   '10BitVideoHDRSupportedForProRes',
+    'BackgroundBlurSupported',
+    'BackgroundReplacementSupported',
+    'CaptureTimePhotoCurationSupported',
+    'CinematicFramingSupportedForContinuityCapture',
+    'CinematicVideoStabilizationExtendedEnhancedSupported',
+    'CinematicVideoStabilizationSupported',
+    'CinematicVideoSupported',
+    'ConfigureForDepthDataDelivery',
+    'ConfigureForDigitalFlashSupport',
+    'ConfigureForSISSupport',
+    'ConfigureForSoftISPSupport',
+    'ConfigureForSpatialOverCaptureSupport',
+    'ConfigureForStereoPhotoCaptureSupport',
+    'ContentAwareAWBSupported',
+    'ContentAwareEnhancementSupported',
+    'DeepFusionSupported',
+    'DeepZoomSupported',
+    'DeferredPhotoProcessingSupported',
+    'DigitalFlashRawNightModeSupported',
+    'DigitalFlashSupported',
+    'DynamicAspectRatioSupported',
+    'FaceAwareVideoStabilizationSupported',
+    'GainMapSupported',
+    'HDRSupported',
+    'IntelligentDistortionCorrectionSupported',
+    'IrisSupported',
+    'IrisVideoStabilizationSupported',
+    'LearnedFusionSupported',
+    'LearnedHRNRSupported',
+    'LearnedNRSupported',
+    'LensSmudgeDetectionSupported',
+    'MotionCompensatedTemporalFilteringSupported',
+    'MultiCamSupported',
+    'PocketDetectionSupported',
+    'PortraitAutoSuggestEnabled',
+    'PortraitAutoSuggestSupported',
+    'PreviewStabilizationSupported',
+    'ReactionEffectsSupported',
+    'ResponsiveShutterSupported',
+    'SISSupported',
+    'SWFRSupported',
+    'SemanticRenderingSupported',
+    'SensorOutputLargerThanImageCircle',
+    'SmartCropSupported',
+    'SmartFramingSupported',
+    'SmartStyleRenderingSupported',
+    'SpatialOverCaptureSupported',
+    'StagePreviewRenderingSupported',
+    'StereoPhotoCaptureSupported',
+    'StereoVideoCaptureSupported',
+    'StillImageGGMSupported',
+    'StudioAndContourPreviewRenderingSupported',
+    'StudioLightingSupported',
+    'SushiRawSupported',
+    'UltraHighResolutionZeroShutterLagSupported',
+    'UsesPacked10BitFirmwareStillImageOutputPixelFormat',
+    'VideoGreenGhostMitigationSupported',
+    'VideoGreenGhostOfflineMetadataEnabled',
+    'VideoSTFMetadataEnabled',
+    'VideoSTFMetadataSupported',
+    'VideoSTFSupported',
+    'VideoStabilizationAdaptiveOverscanSupported',
+    'VideoStabilizationSupported',
+    'ZeroShutterLagSupported',
+    'ZeroShutterLagWithDepthSupported',
+    'cinematicAudioCaptureSupported',
+    'faceTrackingSupported',
+    'geometricDistortionCorrection',
+    'geometricDistortionCorrectionForSmartCropEnabled',
+    'ispMBNRSupported',
+    'livePhotoVitalityScoringSupported',
+    'lowlightSingleFrameHighlightRecoverySupported',
+    'objectDetectionSupported',
+    'previewQualityAdjustedPhotoFilterRenderingSupported',
+    'quadraQSubProcessingSupported',
+    'realtimeFSDNetSupported',
+    'singleFrameHighlightRecoverySupported',
+    'smartCameraSupported',
+    'softISPSupported',
+    'visionDataDeliverySupported'])
+
+_PATH_B1_OMITTED_KEYS = set([   'ColorConstancyVersion',
+    'ColourConstancyParameters',
+    'DepthCompanionFormat',
+    'DepthDataDeliveryConfigurations',
+    'DepthDataFormats',
+    'MonocularStreamingDepth',
+    'PersonSemantics',
+    'PortraitAutoSuggest',
+    'PortraitSceneMonitoringParameters',
+    'PortraitSceneMonitoringParametersByZoomFactor',
+    'SWFRVersion',
+    'SemanticDevelopmentVersion',
+    'SemanticRenderingVersion',
+    'SmartStyleRenderingVersion',
+    'SubjectRelightingPreviewVersion',
+    'SupportedDepthDataFormats',
+    'SupportedSemanticSegmentationMatteURNs',
+    'stillImageDepthDataType'])
+
+_PATH_B1_ARKIT_BINNED = tuple(['1920x1440-Binned', '1080p60-Binned', '720p60-Binned'])
+
+
+def _without_isp_features(value, hits: list):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in _PATH_B1_OMITTED_KEYS:
+                hits.append(f"omit:{k}")
+                continue
+            if k in _PATH_B1_ISP_FEATURES:
+                if v not in (False, 0):
+                    hits.append(f"isp:{k}:{v}->False")
+                out[k] = False
+            else:
+                out[k] = _without_isp_features(v, hits)
+        return out
+    if isinstance(value, list):
+        return [_without_isp_features(v, hits) for v in value]
+    return value
+
+
+def _apply_path_b1_plist(obj, hits: list) -> None:
+    if isinstance(obj, dict):
+        for k in list(obj.keys()):
+            v = obj[k]
+            if k == "stillImageNoiseReductionAndFusionScheme" and isinstance(v, int) and not isinstance(v, bool) and v > 1:
+                obj[k] = 1
+                hits.append(f"{k}:{v}->1")
+            elif k == "CameraSensorOrientationCompensation" and isinstance(v, int) and not isinstance(v, bool) and v != 0:
+                obj[k] = 0
+                hits.append(f"{k}:{v}->0")
+            elif k in ("SmartFramingZoomFactorsByFieldOfView", "BaseZoomFactorOverridesByAspectRatio") and isinstance(v, dict):
+                for fk, fv in list(v.items()):
+                    if isinstance(fv, (int, float)) and not isinstance(fv, bool) and abs(float(fv) - 1.0) > 1e-6:
+                        v[fk] = 1.0
+                        hits.append(f"{k}.{fk}:{fv}->1.0")
+            elif k == "MaxContinuousZoomFactorForDepthDataDelivery" and isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) > 1.0 + 1e-6:
+                obj[k] = 1.0
+                hits.append(f"{k}:{v}->1.0")
+            elif k == "FastSwitchingMainCaptureStreamFormat":
+                del obj[k]
+                hits.append(f"del:{k}")
+            elif k == "HighResStillImageDimensions" and isinstance(v, list):
+                has_12mp = any(
+                    isinstance(d, dict) and d.get("Width") == 4032 and d.get("Height") == 3024 and "Flavor" not in d
+                    for d in v
+                )
+                if has_12mp:
+                    filtered = [
+                        d for d in v
+                        if not (isinstance(d, dict) and (d.get("Width", 0) > 4032 or d.get("Flavor", 0) in (1, 2)))
+                    ]
+                    if filtered and len(filtered) < len(v):
+                        obj[k] = filtered
+                        hits.append(f"{k}:{len(v)}->{len(filtered)}")
+                _apply_path_b1_plist(obj[k], hits)
+            elif (
+                k == "Photo"
+                and isinstance(v, dict)
+                and v.get("SensorWidth") == 4224
+                and v.get("SensorHeight") == 3024
+                and "FESCompanionFormats" in v
+            ):
+                hits.append(f"del:Photo.FESCompanionFormats({len(v['FESCompanionFormats'])})")
+                del v["FESCompanionFormats"]
+                _apply_path_b1_plist(v, hits)
+            elif (
+                k == "AVCaptureDevices"
+                and isinstance(v, list)
+                and len(v) > 0
+                and isinstance(v[0], dict)
+                and v[0].get("uniqueName") == "Back Camera"
+            ):
+                back_fmts = v[0].get("MultiStream", {}).get("AVCaptureDeviceFormats")
+                if isinstance(back_fmts, dict):
+                    for fname in _PATH_B1_ARKIT_BINNED:
+                        fdict = back_fmts.get(fname)
+                        if isinstance(fdict, dict) and fdict.get("MultiCamSupported") is not True:
+                            fdict["MultiCamSupported"] = True
+                            hits.append(f"arkit:{fname}.MultiCamSupported->True")
+                _apply_path_b1_plist(v, hits)
+            else:
+                _apply_path_b1_plist(v, hits)
+    elif isinstance(obj, list):
+        for item in obj:
+            _apply_path_b1_plist(item, hits)
+
+
+def _sanitize_cmcapture_v57_path_b1(v57_dir: Path) -> None:
+    if not v57_dir.is_dir():
+        return
+    total_hits = 0
+    touched_files = 0
+    for pp in sorted(v57_dir.glob("*.plist")):
+        orig = plistlib.loads(pp.read_bytes())
+        hits: list = []
+        cleaned = _without_isp_features(orig, hits)
+        _apply_path_b1_plist(cleaned, hits)
+        if cleaned != orig:
+            pp.write_bytes(plistlib.dumps(cleaned, fmt=plistlib.FMT_BINARY))
+            total_hits += len(hits)
+            touched_files += 1
+    avcs = v57_dir / "AVCaptureSession.plist"
+    if avcs.is_file():
+        doc = plistlib.loads(avcs.read_bytes())
+        arkit_allow = {
+            f".AVCaptureDevices[0].MultiStream.AVCaptureDeviceFormats.{fn}.MultiCamSupported"
+            for fn in _PATH_B1_ARKIT_BINNED
+        }
+        bad = []
+        def _audit(o, cur=""):
+            if isinstance(o, dict):
+                for k, v in o.items():
+                    cp = f"{cur}.{k}"
+                    if k in _PATH_B1_OMITTED_KEYS:
+                        bad.append(f"OMIT:{cp}")
+                    if k in _PATH_B1_ISP_FEATURES and v not in (False, 0):
+                        if cp not in arkit_allow or v is not True:
+                            bad.append(f"ISP:{cp}={v}")
+                    if k == "stillImageNoiseReductionAndFusionScheme" and isinstance(v, int) and not isinstance(v, bool) and v > 1:
+                        bad.append(f"SCHEME:{cp}={v}")
+                    _audit(v, cp)
+            elif isinstance(o, list):
+                for idx, item in enumerate(o):
+                    _audit(item, f"{cur}[{idx}]")
+        _audit(doc)
+        assert not bad, f"AVCaptureSession.plist failed Path B1 audit: {bad[:10]}"
+    say(f"已应用完整 CMCapture V57 Path B1 清洗与审计: files={touched_files} path_b1_overrides={total_hits}")
 
 
 def main() -> int:
@@ -458,6 +693,9 @@ def main() -> int:
 
         for r in non_cache:
             _apply_recipe(r)
+
+        # Sanitize staged CMCapture V57 plists to Path B1 (GNR single-frame still capture; no Photonic Engine crash)
+        _sanitize_cmcapture_v57_path_b1(staging / "lib/CMCaptureResources/V57")
 
         # Install extra Apple LaunchDaemons from user's os.dmg before rebuilding launchd.plist cache
         jobs_dir.mkdir(parents=True, exist_ok=True)
@@ -606,6 +844,10 @@ def main() -> int:
                 "hotd", "bb_ctl", "bb_net", "accel26-service", "cell26-service",
                 "loggrep", "cpu_top", "pandora_sink", "set_inject", "set_pref",
                 "net_bench", "var_clean", "vt_bind_setup", "pkr_store_ctl",
+                "pkr_cam_probe",
+                "spectra_test",
+                "cam3ad",
+                "camera_avtest",
                 "redwood_fpdec", "redwood_gnssd", "redwood-metal-primer",
                 "redwood_anisetted",
             )
@@ -645,6 +887,35 @@ def main() -> int:
             shutil.copy2(gpu2_dir / "redwood_anisetted", anisetted_dst)
             os.chmod(anisetted_dst, 0o755)
             say("警告: 未找到本地编译 redwood_anisetted，已回退到 v76 版本（不含 8099 SAP/Mescal）")
+
+        # Export all 4 real pkr110 camera sensor module .tab profiles if pulled from device
+        cam_pull_dir = args.repo / "inputs/phone-pull/camera"
+        cam_exp_py = args.repo / "scripts/wsl/export_pkr110_cams_tab.py"
+        if cam_pull_dir.is_dir() and cam_exp_py.is_file() and (cam_pull_dir / "com.qti.sensormodule.hummerFront.bin").is_file():
+            cam_tab_dst = staging / "etc/camera"
+            cam_tab_dst.mkdir(parents=True, exist_ok=True)
+            subprocess.run([
+                sys.executable, str(cam_exp_py),
+                "--cam-dir", str(cam_pull_dir),
+                "--out-dir", str(cam_tab_dst),
+            ], check=True)
+            for tf in cam_tab_dst.glob("*.tab"):
+                os.chmod(tf, 0o644)
+            say(f"已导出 4 颗真实相机 RWCTAB03 配置到 /annibale/etc/camera/")
+
+        cam_isp_py = args.repo / "scripts/wsl/export_pkr110_cams_isp.py"
+        if cam_pull_dir.is_dir() and cam_isp_py.is_file() and (cam_pull_dir / "com.qti.tuned.hummerMain.bin").is_file():
+            cam_isp_dst = staging / "etc/camera"
+            cam_isp_dst.mkdir(parents=True, exist_ok=True)
+            subprocess.run([
+                sys.executable, str(cam_isp_py),
+                "--cam-dir", str(cam_pull_dir),
+                "--out-dir", str(cam_isp_dst),
+            ], check=True)
+            isp_files = list(cam_isp_dst.glob("*.isp"))
+            for tf in isp_files:
+                os.chmod(tf, 0o644)
+            say(f"已导出 {len(isp_files)} 颗原厂相机 RWCISP02 调校参数到 /annibale/etc/camera/")
 
         # Install libEDR preference, metal-primer list, and required symlinks
         pref_dir = staging / "var/preferences"
@@ -686,6 +957,13 @@ def main() -> int:
                     skel_lines.append(line)
                     existing.add(line)
             var_skel.write_text("\n".join(skel_lines) + "\n", encoding="utf-8")
+
+        vcp_cfg = args.repo / "userland/camera/vcp_hevc.cfg"
+        if vcp_cfg.is_file():
+            dst = staging / "lib/vcp_hevc.cfg"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(vcp_cfg, dst)
+            os.chmod(dst, 0o644)
 
         primer_list = args.repo / "userland/etc/metal-primer-ui.list"
         if primer_list.is_file():

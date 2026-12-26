@@ -10,8 +10,9 @@ struct cam_phy_register {
 	uint16_t delay_us;
 };
 
-static vm_offset_t cam_phy3_base, cam_phy4_base;
+static vm_offset_t cam_phy1_base, cam_phy3_base, cam_phy4_base, cam_phy5_base;
 static bool cam_native_phy_configured;
+static uint32_t cam_native_phy_sensor = 0xffffffffu;
 
 static const struct cam_phy_register cam_phy4_dphy[] = {
 	{ 0x0e94, 0x00, 1u, 0u },
@@ -246,17 +247,37 @@ cam_native_phy_registers(vm_offset_t base, const struct cam_phy_register *table,
 	}
 }
 
+/* 1-lane D-PHY subset (common/clock 0x0e* + lane0 0x00*) for Macro OV02B10 on CSIPHY3 */
+static const struct cam_phy_register cam_phy_dphy_1ln[] = {
+	{ 0x0e94, 0x00, 1u, 0u }, { 0x0ea0, 0x00, 1u, 0u }, { 0x0e90, 0x0f, 1u, 0u }, { 0x0e98, 0x08, 1u, 0u }, { 0x0e94, 0x07, 1u, 209u },
+	{ 0x0094, 0x00, 1u, 0u }, { 0x00a0, 0x00, 1u, 0u }, { 0x0090, 0x0f, 1u, 0u }, { 0x0098, 0x08, 1u, 0u }, { 0x0094, 0x07, 1u, 209u },
+	{ 0x0e30, 0x00, 1u, 0u }, { 0x0e28, 0x04, 1u, 0u }, { 0x0e00, 0x80, 1u, 0u }, { 0x0e0c, 0xff, 1u, 0u }, { 0x0e38, 0x1f, 1u, 0u },
+	{ 0x0e2c, 0x01, 1u, 0u }, { 0x0e34, 0x0f, 1u, 0u }, { 0x0e1c, 0x0a, 1u, 0u }, { 0x0e14, 0x60, 1u, 0u }, { 0x0e3c, 0xb8, 1u, 0u },
+	{ 0x0e04, 0x0c, 1u, 0u }, { 0x0e20, 0x00, 1u, 0u }, { 0x0e08, 0x19, 4u, 0u }, { 0x0e10, 0x52, 1u, 0u },
+	{ 0x0030, 0x00, 1u, 0u }, { 0x0000, 0x8c, 1u, 0u }, { 0x0038, 0xfe, 1u, 0u }, { 0x002c, 0x01, 1u, 0u }, { 0x0034, 0x0f, 1u, 0u },
+	{ 0x001c, 0x0a, 1u, 0u }, { 0x0014, 0x60, 1u, 0u }, { 0x003c, 0xb8, 1u, 0u }, { 0x0004, 0x0c, 1u, 0u }, { 0x0020, 0x00, 1u, 0u },
+	{ 0x0008, 0x19, 4u, 0u }, { 0x0010, 0x52, 1u, 0u },
+	{ 0x0094, 0xd7, 64u, 0u }, { 0x005c, 0x00, 64u, 0u }, { 0x0060, 0xfd, 64u, 0u }, { 0x0064, 0x7f, 64u, 0u },
+};
+
 static bool
 cam_native_phy_up(void)
 {
-	if (cam_native_phy_configured) {
+	if (cam_native_phy_configured && cam_native_phy_sensor == cam_profile->sensor) {
 		return true;
 	}
-	bool cphy = cam_native_is_back_hw(cam_profile);
-	vm_offset_t *mapping = cphy ? &cam_phy3_base : &cam_phy4_base;
+	uint32_t s = cam_profile->sensor;
+	bool cphy = (s == 1u && !cam_native_is_imx471_m1(cam_profile));
+	bool dphy_1ln = (s == 0u);
+	bool use_ldoi3 = (s == 2u || cam_native_is_imx471_m1(cam_profile));
+	vm_offset_t *mapping = (s == 3u) ? &cam_phy1_base :
+	    (s == 0u ? &cam_phy3_base : (cphy ? &cam_phy5_base : &cam_phy4_base));
+	vm_offset_t phys = (s == 3u) ? CSIPHY1_PHYS :
+	    (s == 0u ? CSIPHY3_PHYS : (cphy ? CSIPHY5_PHYS : CSIPHY4_PHYS));
+	vm_size_t psz = (s == 3u) ? CSIPHY1_SIZE :
+	    (s == 0u ? CSIPHY3_SIZE : (cphy ? CSIPHY5_SIZE : CSIPHY4_SIZE));
 	if (*mapping == 0) {
-		*mapping = ml_io_map(cphy ? CSIPHY3_PHYS : CSIPHY4_PHYS,
-		    cphy ? CSIPHY3_SIZE : CSIPHY4_SIZE);
+		*mapping = ml_io_map(phys, psz);
 	}
 	vm_offset_t base = *mapping;
 	if (base == 0) {
@@ -266,8 +287,8 @@ cam_native_phy_up(void)
 		return false;
 	}
 	cam_native_phy_supplies |= 1u;
-	/* PHY3 uses L1F; PHY4 uses L3I in the annibale device tree. */
-	if (!annibale_rpmh_regulator(cphy ? "ldof1" : "ldoi3", 880u, true, ANNIBALE_RPMH_MODE_HPM)) {
+	/* pkr110.fdt: CSIPHY4 uses ldoi3; CSIPHY1/3/5 use ldof1 (pm_v8f_l1). */
+	if (!annibale_rpmh_regulator(use_ldoi3 ? "ldoi3" : "ldof1", 880u, true, ANNIBALE_RPMH_MODE_HPM)) {
 		return false;
 	}
 	cam_native_phy_supplies |= 2u;
@@ -275,10 +296,11 @@ cam_native_phy_up(void)
 	reg_wr(base, 0x1000u, 1u);
 	delay_for_interval(1, NSEC_PER_USEC);
 	if (!cam_poll(base, 0x1184u, 1u << 7, 1u << 7, 10000u)) {
+		say("phy sensor=%u phys=%#lx REFGEN timeout\n", s, (unsigned long)phys);
 		return false;
 	}
-	/* Native START enables lanes after REFGEN, then programs common and lane tables. */
-	reg_wr(base, 0x1014u, cphy ? 0x2au : 0xd5u);
+	uint32_t lane_en = cphy ? 0x2au : (dphy_1ln ? 0x81u : 0xd5u);
+	reg_wr(base, 0x1014u, lane_en);
 	reg_wr(base, 0x1084u, 0);
 	reg_wr(base, 0x108cu, 0x0eu);
 	delay_for_interval(1, NSEC_PER_USEC);
@@ -289,6 +311,9 @@ cam_native_phy_up(void)
 		    sizeof(cam_phy3_cphy_rate) / sizeof(cam_phy3_cphy_rate[0]));
 		cam_native_phy_registers(base, cam_phy3_cphy,
 		    sizeof(cam_phy3_cphy) / sizeof(cam_phy3_cphy[0]));
+	} else if (dphy_1ln) {
+		cam_native_phy_registers(base, cam_phy_dphy_1ln,
+		    sizeof(cam_phy_dphy_1ln) / sizeof(cam_phy_dphy_1ln[0]));
 	} else {
 		cam_native_phy_registers(base, cam_phy4_dphy,
 		    sizeof(cam_phy4_dphy) / sizeof(cam_phy4_dphy[0]));
@@ -309,23 +334,32 @@ cam_native_phy_up(void)
 	if (cphy) {
 		delay_for_interval(3048, NSEC_PER_USEC);
 	}
-	cam_native_phy_configured = reg_rd(base, 0x1014u) == (cphy ? 0x2au : 0xd5u) &&
+	cam_native_phy_configured = reg_rd(base, 0x1014u) == lane_en &&
 	    reg_rd(base, 0x1000u) == (cphy ? 0x0eu : 2u);
+	if (cam_native_phy_configured) {
+		cam_native_phy_sensor = s;
+	}
+	say("phy sensor=%u phys=%#lx lane_en=%#x ok=%u\n", s, (unsigned long)phys, lane_en,
+	    cam_native_phy_configured ? 1u : 0u);
 	return cam_native_phy_configured;
 }
 
 static bool
 cam_native_phy_down(void)
 {
-	bool cphy = cam_native_is_back_hw(cam_profile);
-	vm_offset_t base = cphy ? cam_phy3_base : cam_phy4_base;
+	uint32_t s = (cam_native_phy_sensor != 0xffffffffu) ? cam_native_phy_sensor :
+	    (cam_profile != NULL ? cam_profile->sensor : 2u);
+	bool cphy = (s == 1u && !cam_native_is_imx471_m1(cam_profile));
+	bool use_ldoi3 = (s == 2u || cam_native_is_imx471_m1(cam_profile));
+	vm_offset_t base = (s == 3u) ? cam_phy1_base :
+	    (s == 0u ? cam_phy3_base : (cphy ? cam_phy5_base : cam_phy4_base));
 	if (cam_native_phy_supplies != 0 && base != 0) {
 		reg_wr(base, 0x1014u, 0);
 		reg_wr(base, 0x1000u, 1u);
 		delay_for_interval(1, NSEC_PER_USEC);
 	}
 	if ((cam_native_phy_supplies & 2u) != 0) {
-		if (!annibale_rpmh_regulator(cphy ? "ldof1" : "ldoi3", 880u, false, ANNIBALE_RPMH_MODE_NONE)) {
+		if (!annibale_rpmh_regulator(use_ldoi3 ? "ldoi3" : "ldof1", 880u, false, ANNIBALE_RPMH_MODE_NONE)) {
 			return false;
 		}
 		cam_native_phy_supplies &= ~2u;
@@ -337,5 +371,6 @@ cam_native_phy_down(void)
 		cam_native_phy_supplies &= ~1u;
 	}
 	cam_native_phy_configured = false;
+	cam_native_phy_sensor = 0xffffffffu;
 	return true;
 }

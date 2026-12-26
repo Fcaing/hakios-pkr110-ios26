@@ -26,6 +26,7 @@ out/
 *.key
 id_rsa*
 id_ed25519*
+*.p12
 
 # OS / editor noise
 .DS_Store
@@ -40,6 +41,7 @@ inputs/*.apfs
 inputs/*.fdt
 inputs/*.dtb
 inputs/*.fd
+inputs/phone-pull
 tools/platform-tools/
 tools/python/
 tools/usb_driver/

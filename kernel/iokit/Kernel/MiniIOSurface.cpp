@@ -72,6 +72,8 @@ enum {
 	kSurfaceMethodRemoveValue       = 11,
 	kSurfaceMethodBindAccel         = 12,
 	kSurfaceMethodInit              = 13,
+	kSurfaceMethodSetNotify         = 17,
+	kSurfaceMethodUnsetNotify       = 18,
 	kSurfaceMethodLog               = 19,
 	kSurfaceMethodSetPurgeable      = 20,
 	kSurfaceMethodSetOwnership      = 21,
@@ -718,7 +720,8 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		bpe = planeCount ? s->planes[0].bytesPerElement : defaultBytesPerElement(format);
 	}
 	bpr = dictNumber(props, "IOSurfaceBytesPerRow", 0);
-	if (lossless && bpr < (uint64_t) width * 4) {
+	if (lossless) {
+		/* Discard compressed tile stride (e.g. 5376 B/row) so BGRA fits all 3 DPU ZC slots (5184 B/row). */
 		bpr = 0;
 	}
 	if (bpr == 0) {
@@ -905,6 +908,7 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 		s->backingOffset = parent->backingOffset;
 		s->backingLength = parent->backingLength;
 		s->kpixels = parent->kpixels;
+		s->useParent = parent;
 	}
 
 	info->allocSize = parent != NULL ? parent->info.allocSize : alloc;
@@ -944,6 +948,9 @@ surfaceCreate(OSDictionary * props, IOReturn * error, MiniIOSurface * parent = N
 	}
 	s->sid = sid;
 	s->holders = 1;
+	if (s->useParent != NULL) {
+		s->useParent->holders++;
+	}
 	info->sid = sid;
 	info->traceID = sid;
 	gSurfaceTable[sid] = s;                 /* the table owns the object until the last holder goes */
@@ -991,6 +998,11 @@ surfaceUnhold(MiniIOSurface * s)
 {
 	if (--s->holders != 0) {
 		return;
+	}
+	if (s->useParent != NULL) {
+		MiniIOSurface * p = s->useParent;
+		s->useParent = NULL;
+		surfaceUnhold(p);
 	}
 	gSurfaceTable[s->sid] = NULL;
 	gSurfaceCount--;
@@ -1187,11 +1199,15 @@ class IOSurfaceRootUserClient : public IOUserClient
 	OSArray *                       fCoreVideoBridgedKeys;
 	IOMemoryMap *                   fSharedEventMap;
 	struct minisurf_event_listener * fEventListeners;
+	bool                            fClosing;
 	IOExternalTrap                  fTraps[kSurfaceTrapCount];
 
 	struct minisurf_client_ref * findRef(uint32_t sid, bool detached);
 	struct minisurf_client_ref * addRef(MiniIOSurface * surface, IOReturn * error);
 	void dropRef(struct minisurf_client_ref * ref);
+	IOReturn methodSurfaceNotify(IOExternalMethodArguments * args, bool add);
+	static void deliverZeroUses(void);
+	void closeSurfaceRefs(void);
 	IOReturn returnSurface(struct minisurf_client_ref * ref, bool known, IOExternalMethodArguments * args);
 	IOMemoryMap * ensureSharedEventMap(void);
 	IOSurfaceSharedEventRight * copySharedEventRight(mach_port_name_t portName);
@@ -1254,6 +1270,7 @@ IOSurfaceRootUserClient::initWithTask(task_t owningTask, void * securityID, UInt
 	fCoreVideoBridgedKeys = NULL;
 	fSharedEventMap = NULL;
 	fEventListeners = NULL;
+	fClosing = false;
 	return true;
 }
 
@@ -1284,11 +1301,7 @@ IOReturn
 IOSurfaceRootUserClient::clientClose(void)
 {
 	dropEventListeners(0, true);
-	IOLockLock(gSurfaceLock);
-	while (fRefCount != 0) {
-		dropRef(&fRefs[fRefCount - 1]);
-	}
-	IOLockUnlock(gSurfaceLock);
+	closeSurfaceRefs();
 	if (!isInactive()) {
 		terminate();
 	}
@@ -1302,11 +1315,7 @@ IOSurfaceRootUserClient::free(void)
 	OSSafeReleaseNULL(fSharedEventMap);
 	if (fRefs != NULL) {
 		if (gSurfaceLock != NULL) {
-			IOLockLock(gSurfaceLock);
-			while (fRefCount != 0) {
-				dropRef(&fRefs[fRefCount - 1]);
-			}
-			IOLockUnlock(gSurfaceLock);
+			closeSurfaceRefs();
 		}
 		IODelete(fRefs, struct minisurf_client_ref, fRefCapacity);
 		fRefs = NULL;
@@ -1386,15 +1395,18 @@ IOSurfaceRootUserClient::addRef(MiniIOSurface * surface, IOReturn * error)
 	return ref;
 }
 
+#include "MiniIOSurfaceNotifier.inc"
+
 void
 IOSurfaceRootUserClient::dropRef(struct minisurf_client_ref * ref)
 {
 	MiniIOSurface * s = ref->surface;
 
 	for (unsigned c = 0; c < 2; c++) {
-		s->useCount[c] -= ref->use[c];
+		if (ref->use[c] != 0) {
+			changeSurfaceUse(s, c, -1);
+		}
 	}
-	s->shared()->useCount = (uint64_t) s->useCount[1] << 32 | s->useCount[0];
 	OSSafeReleaseNULL(ref->map);
 	OSSafeReleaseNULL(ref->pixelMap);
 	*ref = fRefs[--fRefCount];

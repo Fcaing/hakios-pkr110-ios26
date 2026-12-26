@@ -29,7 +29,8 @@
 #define PKR_STORE_COMPAT_PATH "/private/var/hakios_sapd/store_compat_all.txt"
 #define PKR_APNS_TOKEN_PATH   "/private/var/hakios_sapd/apns_token.txt"
 #define PKR_APNS_P12_PATH     "/private/var/hakios_sapd/apns_identity.p12"
-#define PKR_APNS_PASS_PATH    "/private/var/hakios_sapd/apns_p12_pass.txt"
+#define PKR_APNS_PASS_PATH    "/private/var/hakios_sapd/apns_identity.pass"
+#define PKR_APNS_PASS_ALT     "/private/var/hakios_sapd/apns_p12_pass.txt"
 #define PKR_FP_CRED_DIR       "/private/var/hakios/fairplay"
 #define PKR_FP_ARMED_PATH     "/private/var/containers/Bundle/Application/.rw_fpdec_armed"
 #define PKR_FP_DEV_PATH       "/dev/hakios_fp"
@@ -541,7 +542,8 @@ cmd_apns_status(void)
 {
 	bool p12_ok = false, p12_perm = false, pass_ok = false, pass_perm = false;
 	check_p12_file("apns_p12", PKR_APNS_P12_PATH, &p12_ok, &p12_perm);
-	check_p12_file("apns_pass", PKR_APNS_PASS_PATH, &pass_ok, &pass_perm);
+	const char *pass_path = (access(PKR_APNS_PASS_PATH, F_OK) == 0) ? PKR_APNS_PASS_PATH : PKR_APNS_PASS_ALT;
+	check_p12_file("apns_pass", pass_path, &pass_ok, &pass_perm);
 	char *tok_argv[3] = { "pkr_store_ctl", "apns-token", "status" };
 	(void)cmd_apns_token(3, tok_argv);
 	return (p12_ok && !p12_perm) ? 1 : 0;

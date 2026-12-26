@@ -88,7 +88,7 @@ cam_native_recoverable(uint32_t error)
 static bool
 cam_native_front_mode4(void)
 {
-	return cam_hw_mmio != 0 && front_chip_id == FRONT_SENSOR_ID_EXPECTED &&
+	return cam_hw_mmio != 0 &&
 	       cached_csid_ver == 0x30000004u && cached_ife_ver == 0x20050000u;
 }
 
@@ -96,7 +96,6 @@ static bool
 cam_native_back_mode24(void)
 {
 	return cam_hw_mmio != 0 &&
-	       (wide_chip_id == WIDE_SENSOR_ID_EXPECTED || front_chip_id == FRONT_SENSOR_ID_EXPECTED) &&
 	       cached_csid_ver == 0x30000004u && cached_ife_ver == 0x20050000u;
 }
 
@@ -240,14 +239,16 @@ cam_native_release(void)
 static int
 cam_native_prepare(void)
 {
-	bool back = cam_native_is_back_hw(cam_profile);
-	if (back ? !cam_native_back_mode24() : !cam_native_front_mode4()) {
+	uint32_t s = cam_profile->sensor;
+	bool is_main = (s == 1u && !cam_native_is_imx471_m1(cam_profile));
+	bool is_uw = (s == 3u);
+	bool is_macro = (s == 0u);
+	if (cached_csid_ver != 0x30000004u || cached_ife_ver != 0x20050000u) {
 		return ENXIO;
 	}
 	if (!cam_native_buffer()) {
 		return EOVERFLOW;
 	}
-	/* Shared clock rates are changed only after every path and writer is idle. */
 	if (!cam_native_idle()) {
 		return EBUSY;
 	}
@@ -258,28 +259,51 @@ cam_native_prepare(void)
 		return 0;
 	}
 	cam_native_sensor_powered = true;
-	/* Open's identity probe is powered down before applying the module's sequence. */
 	cam_native_lens_down();
 	if (!cam_native_sensor_power(false) || !cam_native_sensor_power(true)) {
 		return EIO;
 	}
 	cam_native_exposure_invalidate();
+	uint32_t sda, scl;
+	uint8_t slave7;
+	cam_sensor_bus_pins(cam_profile, &sda, &scl, &slave7);
 	uint16_t id = 0;
-	bool identified = back ?
-	    (wide_bus_mode == 1u ? cci0_m1_read16(wide_slave_addr, WIDE_SENSOR_ID_REG, &id) :
-	    (wide_bus_mode == 2u && od_i2c_read16_reg16(GPIO_CCI0_M1_SDA, GPIO_CCI0_M1_SCL,
-	    wide_slave_addr, WIDE_SENSOR_ID_REG, &id))) :
-	    od_i2c_read16_reg16(GPIO_SE9_I2C_SDA, GPIO_SE9_I2C_SCL,
-	    front_slave_addr, FRONT_SENSOR_ID_REG, &id);
-	if (!identified || id != (back ? WIDE_SENSOR_ID_EXPECTED : FRONT_SENSOR_ID_EXPECTED)) {
+	uint16_t expected = is_main ? MAIN_SENSOR_ID_EXPECTED :
+	    (is_uw ? ULTRAWIDE_SENSOR_ID_EXPECTED : (is_macro ? MACRO_SENSOR_ID_EXPECTED : FRONT_SENSOR_ID_EXPECTED));
+	bool identified = false;
+	if (is_macro) {
+		uint8_t hi = 0, lo = 0;
+		(void)od_i2c_write_reg(sda, scl, slave7, 0xfdu, 1u, 0x00u, 1u);
+		if (od_i2c_read8_reg8(sda, scl, slave7, 0x02u, &hi) &&
+		    od_i2c_read8_reg8(sda, scl, slave7, 0x03u, &lo)) {
+			id = (uint16_t)(((uint16_t)hi << 8) | lo);
+			identified = true;
+		}
+	} else {
+		uint16_t id_reg = is_main ? MAIN_SENSOR_ID_REG :
+		    (is_uw ? ULTRAWIDE_SENSOR_ID_REG : FRONT_SENSOR_ID_REG);
+		identified = od_i2c_read16_reg16(sda, scl, slave7, id_reg, &id);
+	}
+	say("prepare sensor=%u bus=(sda=%u scl=%u sl=%#x) identified=%u chip_id=%#06x expected=%#06x\n",
+	    s, sda, scl, slave7, identified ? 1u : 0u, id, expected);
+	if (!identified || id != expected) {
 		return ENXIO;
+	}
+	if (is_main) {
+		wide_chip_id = id;
+	} else if (is_uw) {
+		ultrawide_chip_id = id;
+	} else if (is_macro) {
+		macro_chip_id = id;
+	} else {
+		front_chip_id = id;
 	}
 	if (!cam_native_register_table(0u, cam_profile->init_count) ||
 	    !cam_native_register_table(1u, cam_profile->mode_count)) {
 		return EIO;
 	}
-	cam_native_eeprom_load();
 	cam_native_lens_up();
+	cam_native_eeprom_load();
 	cam_native_initialized = true;
 	return 0;
 }
@@ -309,9 +333,14 @@ cam_native_configure(void)
 	csid_wr(0x1218u, 0);
 	csid_wr(0x1220u, UINT32_MAX);
 	csid_wr(0x1230u, 1u);
-	bool back = cam_native_is_back_hw(cam_profile);
+	uint32_t s = cam_profile->sensor;
+	bool cphy = (s == 1u && !cam_native_is_imx471_m1(cam_profile));
+	/* pkr110.fdt csiphy-sd-index: Macro=3 (sel 4), Main=5 (sel 6), Front=4 (sel 5), Ultrawide=1 (sel 2) */
+	uint32_t phy_sel = (s == 0u) ? 4u : (cphy ? 6u : (s == 3u ? 2u : 5u));
 	uint32_t receive = (cam_profile->lane_count - 1u) | (cam_profile->lane_assign << 4) |
-	    ((back ? 4u : 5u) << 20) | (back ? 1u << 24 : 0);
+	    (phy_sel << 20) | (cphy ? (1u << 24) : 0);
+	say("configure sensor=%u phy_sel=%u cphy=%u lanes=%u settle=%u rx_cfg0=%#x\n",
+	    s, phy_sel, cphy ? 1u : 0u, cam_profile->lane_count, cam_profile->settle_count, receive);
 	csid_wr(CAM980_RX_CFG0, receive);
 	csid_wr(CAM980_RX_CFG1, (1u << 6) | 1u);
 	/* Native RAW10 -> MIPI RAW10: decode 2, packing 1; timestamp strobe 2. */

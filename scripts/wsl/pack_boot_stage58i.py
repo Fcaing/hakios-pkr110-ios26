@@ -21,7 +21,7 @@ DEFAULT_CMDLINE = (
     "cam=5 bt=4 pcie_bt_en=1 pcie=10 pcie_power=1 pcie_peach=1 "
     "pcie_sleep_clock=board pcie_smps_hpm=1 pcie_aop_pdc=1 pcie_rddm=1 "
     "wifi_hostcap=1 wifi_mlo=1 wifi_station=1 wifi_max_mhz=5900 wifi_ba=1 "
-    "wifi_quiet=1 frontcamrot=270 modem=3 bb=1 qcom-usb-debug=1 qcom-usb-ctl=1 "
+    "wifi_quiet=1 frontcamrot=0 modem=3 bb=1 qcom-usb-debug=1 qcom-usb-ctl=1 "
     "m2v-dyn-fb=1 tu-autotune=4 tu-rt-h=0 psci_idle=1 fb_idle_probe=3 "
     "ufs_native_auto_hibern8=1 psci_cl5=1 gpu-prime-delay=35 c0off=1 fb_queue=1"
 )
@@ -29,7 +29,7 @@ DEFAULT_CMDLINE = (
 REQ_TOKENS = (
     "m2v-dyn-fb=1", "tu-autotune=4", "fb_beat=0", "fb_queue=1", "dadascan_zc=1",
     "fbwidth=1290", "fbheight=2796", "qcom-usb-debug=1", "cam=5",
-    "frontcamrot=270", "gpu-prime-delay=35", "c0off=1",
+    "frontcamrot=0", "gpu-prime-delay=35", "c0off=1",
     "bt=4", "pcie_bt_en=1", "modem=3", "bb=1",
 )
 

@@ -862,7 +862,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	print("identity %s\n", id->name);
 	if (front_cam_rotation_isp >= 0) {
-		print("front-cam-rotation-isp %d (K90 mounting angle)\n", front_cam_rotation_isp);
+		print("front-cam-rotation-isp %d (pkr110 IMX471 flip=0x3 mounting angle)\n", front_cam_rotation_isp);
 	}
 	struct dt_writer w = { .base = (uint8_t *)dt_pa, .cur = (uint8_t *)dt_pa, .depth = 0 };
 	uint64_t cntfrq = READ_SYSREG(CNTFRQ_EL0);

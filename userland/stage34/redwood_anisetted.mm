@@ -3415,7 +3415,15 @@ bind_loopback_listener(uint16_t port, bool fatal)
 	sa.sin_family = AF_INET;
 	sa.sin_port = htons(port);
 	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+	int bind_rc = -1;
+	for (int attempt = 0; attempt < 50; attempt++) {
+		bind_rc = bind(fd, (struct sockaddr *)&sa, sizeof(sa));
+		if (bind_rc == 0) break;
+		if (errno != EADDRNOTAVAIL && errno != ENETDOWN) break;
+		struct timespec nap = { 0, 100000000L };
+		(void)nanosleep(&nap, NULL);
+	}
+	if (bind_rc != 0) {
 		fprintf(stderr, "[redwood_anisetted] bind 127.0.0.1:%u %s: %s\n",
 		    (unsigned)port, fatal ? "failed" : "skipped", strerror(errno));
 		close(fd);
@@ -3484,31 +3492,31 @@ main(int argc, char **argv)
 		setvbuf(stderr, NULL, _IONBF, 0);
 	}
 
+	fprintf(stderr, "[redwood_anisetted] main start (up=%.2fs)\n",
+	    rw_ani_monotonic_ms() / 1000.0);
+
+	int lfd = -1;
+	int sap_fd = -1;
 	std::vector<uint8_t> init_pb, init_spb;
 	apple_auth::HardwareId init_hw{};
-	if (!sap_only) {
+	if (sap_only) {
+		sap_fd = bind_loopback_listener(RW_ANI_SAP_PORT, true);
+		if (sap_fd < 0) return 2;
+		fprintf(stderr, "[redwood_anisetted] SAP1-only listening on 127.0.0.1:%u (apple-auth %s, up=%.2fs)\n",
+		    (unsigned)RW_ANI_SAP_PORT, apple_auth::version(), rw_ani_monotonic_ms() / 1000.0);
+	} else {
+		lfd = bind_loopback_listener(port, true);
+		if (lfd < 0) return 2;
+		sap_fd = bind_loopback_listener(RW_ANI_SAP_PORT, false);
+		fprintf(stderr, "[redwood_anisetted] listening on 127.0.0.1:%u%s state_dir=%s (apple-auth %s, up=%.2fs)\n",
+		    (unsigned)port, (sap_fd >= 0) ? " + 8099" : "",
+		    g_state.state_dir.c_str(), apple_auth::version(), rw_ani_monotonic_ms() / 1000.0);
 		@autoreleasepool {
 			pthread_mutex_lock(&g_state.mu);
 			g_state.load_meta_from_disk_locked(init_pb, init_spb);
 			init_hw = g_state.hw;
 			pthread_mutex_unlock(&g_state.mu);
 		}
-	}
-
-	int lfd = -1;
-	int sap_fd = -1;
-	if (sap_only) {
-		sap_fd = bind_loopback_listener(RW_ANI_SAP_PORT, true);
-		if (sap_fd < 0) return 2;
-		fprintf(stderr, "[redwood_anisetted] SAP1-only listening on 127.0.0.1:%u (apple-auth %s)\n",
-		    (unsigned)RW_ANI_SAP_PORT, apple_auth::version());
-	} else {
-		lfd = bind_loopback_listener(port, true);
-		if (lfd < 0) return 2;
-		sap_fd = bind_loopback_listener(RW_ANI_SAP_PORT, false);
-		fprintf(stderr, "[redwood_anisetted] listening on 127.0.0.1:%u%s state_dir=%s (apple-auth %s)\n",
-		    (unsigned)port, (sap_fd >= 0) ? " + 8099" : "",
-		    g_state.state_dir.c_str(), apple_auth::version());
 		if (!init_pb.empty() || !init_spb.empty()) {
 			AsyncImportCtx *actx = new AsyncImportCtx();
 			actx->hw = init_hw;

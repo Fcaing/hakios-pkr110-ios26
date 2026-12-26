@@ -2667,6 +2667,9 @@ __attribute__((constructor))
 static void ann_metal_compat_init(void) {
     ann_apply_caenv_bootargs();
     const char *init_prog = getprogname();
+    if (init_prog && (strncmp(init_prog, "WidgetRenderer", 14) == 0 || strstr(init_prog, "Widget") != NULL)) {
+        setenv("NB_SINGLE_SAMPLE", "1", 0);
+    }
     if (init_prog && strcmp(init_prog, "backboardd") == 0) {
         setenv("CA_DISPLAY_EDR_HEADROOM", "1", 0);
         setenv("CA_FRAMEBUFFER_EDR_HEADROOM", "1", 0);
@@ -2700,7 +2703,7 @@ static void ann_metal_compat_init(void) {
     const char *prog = getprogname();
     if (prog && (strcmp(prog, "backboardd") == 0 || strcmp(prog, "SpringBoard") == 0 ||
                  strcmp(prog, "Aweme") == 0 || strcmp(prog, "bili-universal") == 0 ||
-                 strcmp(prog, "com.apple.WebKit.GPU") == 0 || strcmp(prog, "mtlb_audit") == 0)) {
+                 strcmp(prog, "com.apple.WebKit.GPU") == 0 || strcmp(prog, "WidgetRenderer_Default") == 0 || strcmp(prog, "mtlb_audit") == 0)) {
         ann_console_log("annibale-metal-compat[%s]: init MESA_MAX=%s hooks=%d%d%d%d nb=%d blit=%d pui=%d\n",
                         prog, getenv("MESA_SHADER_CACHE_MAX_SIZE") ?: "",
                         orig_newLibFile != NULL, orig_newLibURL != NULL,

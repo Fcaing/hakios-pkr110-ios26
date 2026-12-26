@@ -27,8 +27,12 @@
 	</dict>
 	<key>Label</key>
 	<string>com.redwood.anisetted</string>
+	<key>LowPriorityBackgroundIO</key>
+	<false/>
+	<key>LowPriorityIO</key>
+	<false/>
 	<key>ProcessType</key>
-	<string>Adaptive</string>
+	<string>Interactive</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/annibale/bin/redwood_anisetted</string>

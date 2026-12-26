@@ -175,6 +175,14 @@ iris_enc_dims_supported(int32_t width, int32_t height)
 	if ((uint64_t)width * (uint64_t)height > 4096ULL * 2160ULL) {
 		return false;
 	}
+	/* Route common 4:3/3:4 HEIC still photo dimensions cleanly to VCPHEVC. */
+	int32_t hi = width > height ? width : height;
+	int32_t lo = width > height ? height : width;
+	if ((hi == 4032 && lo == 3024) || (hi == 4096 && lo == 3072) ||
+	    (hi == 3264 && lo == 2448) || (hi == 2304 && lo == 1728) ||
+	    (hi == 2016 && lo == 1512)) {
+		return false;
+	}
 	return true;
 }
 
@@ -1619,8 +1627,9 @@ iris_vt_enc_apply_property_locked(struct iris_vt_encoder *enc, CFStringRef key, 
 		}
 		if (CFGetTypeID(val) == CFStringGetTypeID()) {
 			CFStringRef ps = (CFStringRef)val;
-			/* Always reject 4:2:2 10-bit profiles so callers needing 4:2:2 fall back cleanly */
-			if (CFStringFind(ps, CFSTR("Main42210"), 0).location != kCFNotFound) {
+			/* Reject 4:2:2 10-bit and HEVC MainStill profiles so still HEIC routes to VCPHEVC */
+			if (CFStringFind(ps, CFSTR("Main42210"), 0).location != kCFNotFound ||
+			    CFStringFind(ps, CFSTR("MainStill"), 0).location != kCFNotFound) {
 				return kVTPropertyNotSupportedErr;
 			}
 			bool want_10 = (CFStringFind(ps, CFSTR("Main10"), 0).location != kCFNotFound);
@@ -1986,6 +1995,10 @@ iris_vt_enc_start_session(CFTypeRef encoder, VTEncoderSessionRef session,
 	struct iris_vt_encoder *enc = (struct iris_vt_encoder *)CMBaseObjectGetDerivedStorage(encoder);
 	if (enc == NULL || session == NULL) {
 		return paramErr;
+	}
+	const char *prog = getprogname();
+	if (prog != NULL && strcmp(prog, "deferredmediad") == 0) {
+		return kVTCouldNotFindVideoEncoderErr;
 	}
 	if (!iris_enc_spec_allows_hw(encoder_specification, enc->iris_codec)) {
 		return kVTCouldNotFindVideoEncoderErr;

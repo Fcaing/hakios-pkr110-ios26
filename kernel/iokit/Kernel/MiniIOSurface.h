@@ -79,6 +79,8 @@ public:
 	struct minisurf_plane           planes[MINISURF_MAX_PLANES];
 	OSDictionary *                  values;
 	uint32_t                        valuesSerializedSize;
+	MiniIOSurface *                 useParent;      /* held while a child can charge use to its parent */
+	MiniIOSurface *                 nextZero;       /* held for out-of-lock notification delivery */
 	uint32_t                        useCount[2];
 	uint32_t                        purgeable;
 	bool                            traced;         /* made by a program of boot-arg surftrace_of: its ports are said too */
@@ -94,6 +96,8 @@ public:
 		backing = NULL;
 		backingOffset = backingLength = 0;
 		valuesSerializedSize = 0;
+		useParent = NULL;
+		nextZero = NULL;
 		splashMem = NULL;
 		splashPa = 0;
 		splashBytes = 0;

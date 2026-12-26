@@ -1112,9 +1112,11 @@ errno_t
 annibale_apple80211_ioctl(u_long command, void *data)
 {
 	static unsigned said;
+	static unsigned curr_net_enxio_said;
 	struct apple80211req *request = data;
 	char who[32] = "?", what[200] = "";
 	bool is_set = command == SIOCSA80211;
+	bool suppress_log = false;
 	int error;
 
 	if (command != SIOCSA80211 && command != SIOCGA80211) {
@@ -1123,8 +1125,17 @@ annibale_apple80211_ioctl(u_long command, void *data)
 	proc_selfname(who, sizeof(who));
 	error = is_set ? set(request, what, sizeof(what)) : get(request);
 	note(request, is_set, error);
+	if (!is_set && request->req_type == 103) {
+		if (error == 0) {
+			curr_net_enxio_said = 0;
+		} else if (error == ENXIO) {
+			if (++curr_net_enxio_said > 2) {
+				suppress_log = true;
+			}
+		}
+	}
 	/* (a request that is repeated for ever is said a few hundred times) */
-	if (said < 800) {
+	if (!suppress_log && said < 800) {
 		said++;
 		printf("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s", who, is_set ? "sets" : "gets", request->req_type,
 		    type_name(request->req_type), request->req_val, request->req_len, what, error == 0 ? "answered\n" : error ==
